@@ -123,6 +123,9 @@ async fn cmd_run(project: &Path, base_url: Option<String>) -> Result<()> {
         cfg.model.base_url = url;
     }
     cfg.validate()?;
+    for role in cfg.unused_agents() {
+        tracing::warn!("[agents] entry `{role}` is not used by any chain stage (dead config)");
+    }
     let workspace = workspace_for(project)?;
     let store = AgentStore::load(&workspace.join("agents"), &cfg)?;
     let db = Db::open(&db_path_for(project)?)?;

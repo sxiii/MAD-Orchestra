@@ -87,6 +87,16 @@ pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
         Err(e) => checks.push(Check::error(format!("agents/: {e:#}"))),
     }
 
+    let unused = cfg.unused_agents();
+    if unused.is_empty() {
+        checks.push(Check::ok("no unused [agents] entries"));
+    } else {
+        checks.push(Check::warn(format!(
+            "unused [agents] entries (not in any chain stage): {}",
+            unused.join(", ")
+        )));
+    }
+
     let db_path = workspace.join("orchestra.db");
     if db_path.exists() {
         match crate::Db::open(&db_path) {
@@ -181,6 +191,34 @@ stages = ["manager"]
             checks
                 .iter()
                 .any(|c| c.severity == Severity::Warn && c.message.contains("127.0.0.1:1")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn unused_agent_entry_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("agents/manager")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "# Manager\n").unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\n\
+             [agents.manager]\nvariant = \"x\"\n\
+             [agents.zombie]\ntemperature = 0.1\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.severity == Severity::Warn && c.message.contains("zombie")),
+            "{checks:?}"
+        );
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("agents.manager") && c.severity == Severity::Warn),
             "{checks:?}"
         );
     }

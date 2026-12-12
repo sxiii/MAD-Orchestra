@@ -244,6 +244,18 @@ impl ProjectConfig {
         Ok(())
     }
 
+    /// Roles configured under `[agents]` that no chain stage uses
+    /// (dead config, worth warning about).
+    pub fn unused_agents(&self) -> Vec<String> {
+        let used: std::collections::HashSet<String> =
+            self.chain.stages().iter().flat_map(|s| s.roles()).collect();
+        self.agents
+            .keys()
+            .filter(|role| !used.contains(*role))
+            .cloned()
+            .collect()
+    }
+
     /// Variant selected for `role` (None if the agent has no selection).
     pub fn variant_of(&self, role: &str) -> Option<&str> {
         self.agents.get(role)?.variant.as_deref()
@@ -482,6 +494,49 @@ stages = ["a"]
 "#
         )
         .is_err());
+    }
+
+    #[test]
+    fn flags_unused_agents() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager", ["scorer", "critic"]]
+[agents.manager]
+variant = "task-driven"
+[agents.developer]
+temperature = 0.5
+[agents.zombie]
+node = "box2"
+[nodes.box2]
+base_url = "http://10.0.0.2:8080/v1"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.unused_agents(),
+            vec!["developer".to_string(), "zombie".to_string()]
+        );
+    }
+
+    #[test]
+    fn no_unused_agents_when_all_used() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager"]
+[agents.manager]
+variant = "task-driven"
+"#,
+        )
+        .unwrap();
+        assert!(cfg.unused_agents().is_empty());
     }
 
     #[test]

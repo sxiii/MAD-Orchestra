@@ -22,6 +22,8 @@ are listed at the bottom.
 - [x] E2E test against fake_engine.py — `tests/e2e.rs` (oneshot + streaming)
 - [x] DB migration versioning — `schema_meta` table stamped at v1
 - [x] Packaging — `packaging/mad-orchestra.service` systemd unit
+- [x] Config lint: flag `[agents]` entries that no chain stage uses (dead config;
+      `doctor` warns, `run` logs) (2026-12-12)
 
 ## Deferred (by design)
 
@@ -36,12 +38,10 @@ are listed at the bottom.
 
 - [ ] Per-iteration artifact snapshots (git commit per iteration of PLAN/STATE).
 - [ ] Benchmark mode — measure tokens/sec and stage latency per iteration.
-- [ ] `mad-orchestra doctor` — preflight project.toml, agent files, engine reachability.
 - [ ] `mad-orchestra notes` — CLI to list DB notes read-only.
-
-- [ ] Config lint: flag `[agents]` entries that no chain stage uses (dead config).
 
 - [ ] `mad-orchestra export` — dump runs/notes/scores as JSON for external tooling.
 
+- [ ] Structured (JSON) log output option for run logs (`run --json-logs`).
 - [ ] Graceful SIGINT during `run`: stop after the current stage, keep committed state.
 - [ ] Warn (not fail) when a chain stage references an unknown agent role.

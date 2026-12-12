@@ -35,6 +35,8 @@ are listed at the bottom.
       `offset` field on `RunFilter`/`NoteFilter` + `page_clause` helper (2026-12-12)
 - [x] Warn (not fail) when a chain stage references an unknown agent role —
       `AgentStore::unknown_stage_roles`, runtime warn+skip, doctor warning (2026-12-12)
+- [x] API query params for `/notes` and `/runs` (`?to=`, `?from=`, `?iteration=`,
+      `?role=`, `?failed=`, `?limit=`, `?offset=`) reusing `Db::query_*` filters (2026-12-12)
 
 ## Deferred (by design)
 
@@ -63,3 +65,7 @@ are listed at the bottom.
       before injecting into prompts (saves context budget).
 - [ ] Per-stage token usage aggregation in `export` (sum prompt/completion
       tokens by role and iteration).
+- [ ] Token usage in `runs` human-readable output (`--tokens` column; DB
+      already stores `prompt_tokens`/`completion_tokens`).
+- [ ] Config parse errors: surface toml span/line info instead of raw message.
+- [ ] `serve`: log each API request (method, path, status) via tracing.

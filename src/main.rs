@@ -152,17 +152,18 @@ enum Command {
     },
     /// Maintain the project database: `vacuum` reclaims free pages,
     /// `integrity-check` runs SQLite's PRAGMA integrity_check, `stats` shows
-    /// the db file size and per-table row counts (`--json` for stats emits a
-    /// machine-readable object instead), `analyze` refreshes the query
-    /// planner statistics, and `maintain` runs the full cleanup bundle
-    /// (integrity check + vacuum + analyze, then a stats summary).
+    /// the db file size and per-table row counts, `analyze` refreshes the
+    /// query planner statistics, and `maintain` runs the full cleanup bundle
+    /// (integrity check + vacuum + analyze, then a stats summary); `--json`
+    /// emits a machine-readable object for `stats` and `maintain`.
     Db {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
         /// Maintenance action to perform.
         action: DbAction,
-        /// Emit JSON instead of the human-readable output (`db stats` only).
+        /// Emit JSON instead of the human-readable output (`db stats` and
+        /// `db maintain` only).
         #[arg(long)]
         json: bool,
     },
@@ -834,8 +835,8 @@ fn report_checks(checks: &[mad_orchestra::doctor::Check]) -> Result<()> {
 /// Run database maintenance: VACUUM (report file size before/after) or
 /// PRAGMA integrity_check (exit non-zero when the db reports a problem).
 fn cmd_db(project: &Path, action: DbAction, json: bool) -> Result<()> {
-    if json && action != DbAction::Stats {
-        anyhow::bail!("--json is only supported for `db stats`");
+    if json && action != DbAction::Stats && action != DbAction::Maintain {
+        anyhow::bail!("--json is only supported for `db stats`/`db maintain`");
     }
     let db_path = db_path_for(project)?;
     let db = mad_orchestra::Db::open(&db_path)?;
@@ -867,29 +868,57 @@ fn cmd_db(project: &Path, action: DbAction, json: bool) -> Result<()> {
             if result != "ok" {
                 anyhow::bail!("integrity check reported problems, aborting maintain: {result}");
             }
-            println!("integrity check: ok");
+            if !json {
+                println!("integrity check: ok");
+            }
             let before = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
             db.vacuum()?;
             let after = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
-            println!(
-                "vacuum complete ({} -> {} bytes)",
-                human_bytes(before),
-                human_bytes(after)
-            );
+            if !json {
+                println!(
+                    "vacuum complete ({} -> {} bytes)",
+                    human_bytes(before),
+                    human_bytes(after)
+                );
+            }
             db.analyze()?;
-            println!("analyze complete (planner statistics refreshed)");
+            if !json {
+                println!("analyze complete (planner statistics refreshed)");
+            }
             let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
             let pages = db.page_info()?;
-            println!("db file: {}", human_bytes(size));
-            for (table, count) in db.table_counts()? {
-                println!("{table}: {count}");
+            if json {
+                let mut tables = serde_json::Map::new();
+                for (table, count) in db.table_counts()? {
+                    tables.insert(table.to_string(), serde_json::json!(count));
+                }
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "db_path": db_path.display().to_string(),
+                        "integrity": "ok",
+                        "vacuum_before_bytes": before,
+                        "vacuum_after_bytes": after,
+                        "db_file_bytes": size,
+                        "page_size": pages.page_size,
+                        "page_count": pages.page_count,
+                        "freelist_count": pages.freelist_count,
+                        "freelist_bytes": pages.freelist_bytes,
+                        "tables": tables,
+                    }))?
+                );
+            } else {
+                println!("db file: {}", human_bytes(size));
+                for (table, count) in db.table_counts()? {
+                    println!("{table}: {count}");
+                }
+                println!(
+                    "pages: {} ({} free, {} reclaimable)",
+                    pages.page_count,
+                    pages.freelist_count,
+                    human_bytes(pages.freelist_bytes.max(0) as u64)
+                );
             }
-            println!(
-                "pages: {} ({} free, {} reclaimable)",
-                pages.page_count,
-                pages.freelist_count,
-                human_bytes(pages.freelist_bytes.max(0) as u64)
-            );
         }
         DbAction::Stats => {
             let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);

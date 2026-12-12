@@ -90,6 +90,9 @@ are listed at the bottom.
       vacuum/stats maintenance via `Db::analyze` (2026-12-12) (2026-12-12)
 - [x] `db maintain` — one-shot integrity check + vacuum + analyze bundle
       finishing with a stats summary (2026-12-12)
+- [x] `db maintain --json` — machine-readable bundle summary for cron jobs
+      (`integrity`, `vacuum_before_bytes`/`vacuum_after_bytes`, page metrics,
+      `tables`) (2026-12-12)
 
 ## Deferred (by design)
 
@@ -150,6 +153,6 @@ are listed at the bottom.
       paginated consumers know how many pages exist.
 - [ ] `doctor` check for `[model]` pointing at a non-loopback host with no
       `MAD_API_KEY` set (plain-HTTP remote engine warning).
+- [ ] `/export` API endpoint mirroring the CLI `export` JSON for remote tooling.
 - [ ] `db prune --older-than <n>` — drop runs/notes/scores older than N
       iterations to cap db growth on long projects.
-- [ ] `db maintain --json` — machine-readable bundle summary for cron jobs.

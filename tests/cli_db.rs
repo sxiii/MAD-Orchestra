@@ -169,16 +169,33 @@ fn maintain_runs_full_bundle_and_leaves_db_healthy() {
 }
 
 #[test]
-fn json_flag_rejected_for_maintain() {
+fn maintain_json_reports_machine_readable_bundle() {
     let dir = scaffold();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
         .args(["db", "maintain", "--json", "--project"])
         .arg(dir.path().join("project.toml"))
         .output()
         .expect("running mad-orchestra db maintain --json");
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("db stats"), "stderr: {stderr}");
+    assert!(
+        out.status.success(),
+        "maintain --json failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let value: serde_json::Value =
+        serde_json::from_str(stdout.trim()).expect("stdout is valid JSON");
+    assert_eq!(value["integrity"].as_str().unwrap(), "ok");
+    assert!(value["vacuum_before_bytes"].as_u64().unwrap() > 0);
+    assert!(value["vacuum_after_bytes"].as_u64().unwrap() > 0);
+    assert!(value["db_file_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(value["tables"]["runs"].as_i64().unwrap(), 1);
+    assert!(value["db_path"].as_str().unwrap().contains("orchestra.db"));
+    assert!(value["page_size"].as_i64().unwrap() > 0);
+    assert!(value["page_count"].as_i64().unwrap() >= 1);
+    // The database must still be healthy and usable afterwards.
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    assert_eq!(db.integrity_check().unwrap(), "ok");
+    assert_eq!(db.all_runs().unwrap().len(), 1);
 }
 
 #[test]

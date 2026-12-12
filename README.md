@@ -71,7 +71,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `vacuum` would help; `--json` emits a machine-readable object);
   `mad-orchestra db analyze` refreshes SQLite's query-planner statistics;
   `mad-orchestra db maintain` bundles the full cleanup (integrity check,
-  vacuum, analyze) and finishes with a stats summary.
+  vacuum, analyze) and finishes with a stats summary (`--json` emits a
+  machine-readable bundle summary for cron jobs).
 
 ## Try it in 30 seconds (no GPU needed)
 

@@ -45,6 +45,10 @@ enum Command {
         /// Append per-run token usage (prompt/completion) and a total line.
         #[arg(long)]
         tokens: bool,
+        /// Emit JSON (runs/notes/scores/token_totals, same shape as `export`)
+        /// instead of the human-readable overview.
+        #[arg(long)]
+        json: bool,
     },
     /// List notes from the project database (read-only).
     Notes {
@@ -185,7 +189,11 @@ async fn run() -> Result<()> {
             }
         }
         Command::Init { dir } => cmd_init(&dir),
-        Command::Show { project, tokens } => cmd_show(&project, tokens),
+        Command::Show {
+            project,
+            tokens,
+            json,
+        } => cmd_show(&project, tokens, json),
         Command::Notes {
             project,
             to,
@@ -540,8 +548,14 @@ variant = "default"
     Ok(())
 }
 
-fn cmd_show(project: &Path, tokens: bool) -> Result<()> {
+fn cmd_show(project: &Path, tokens: bool, json: bool) -> Result<()> {
     let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
+    if json {
+        // Machine-readable overview: same shape as `export` (runs, notes,
+        // scores, token_totals).
+        println!("{}", serde_json::to_string_pretty(&db.export_json()?)?);
+        return Ok(());
+    }
     println!("== runs ==");
     let runs = db.all_runs()?;
     for r in &runs {

@@ -55,7 +55,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   per-run prompt/completion usage plus a total line.
 - **Run/score overview** — `mad-orchestra show` prints all runs, notes, and
   scores; `show --tokens` appends per-run token usage and a total line (same
-  as `runs --tokens`).
+  as `runs --tokens`); `show --json` emits the machine-readable overview
+  (runs/notes/scores/token_totals) with the same shape as `export`.
 - **Shell completions** — `mad-orchestra completions <shell>` prints a
   bash/zsh/fish completion script.
 - **Dry run** — `mad-orchestra run --dry-run` prints the resolved chain,

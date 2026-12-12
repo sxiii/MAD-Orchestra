@@ -70,6 +70,8 @@ are listed at the bottom.
       reqwest (2026-12-12)
 - [x] `run --dry-run` — print the resolved chain, agents, variants, and node
       assignments without touching the engine or DB (2026-12-12)
+- [x] `mad-orchestra show --json` — machine-readable overview output
+      (runs/notes/scores/token_totals) mirroring the `export` shape (2026-12-12)
 
 ## Deferred (by design)
 
@@ -102,8 +104,8 @@ are listed at the bottom.
 - [ ] `doctor --fix` hints: suggest the exact project.toml edit per warning.
 - [ ] `run --max-iterations` one-shot cap: run at most N iterations from the
       current DB state, for long projects driven interactively.
-- [ ] `mad-orchestra show --json` — machine-readable overview output
-      (runs/notes/scores) mirroring the `export` shape.
+- [ ] `show`/`show --json` filters (`--role`, `--iteration`) — the overview
+      always dumps the whole db; use the listing commands for narrow views.
 - [ ] `show`: score trend line — when scores exist for several iterations,
       print the delta vs the previous iteration.
 - [ ] `db` subcommand: `vacuum`/`integrity-check` maintenance on the SQLite

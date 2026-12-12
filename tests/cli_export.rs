@@ -458,3 +458,86 @@ fn export_warns_and_omits_pipeline_when_config_invalid() {
     );
     assert_eq!(value["notes"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn export_notes_only_keeps_notes_section() {
+    // Seed runs + a score so the filter has something to drop.
+    let dir = scaffold();
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let r = mad_orchestra::AgentResult {
+        summary: "s".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(1, 0, "manager", None, Ok(&r), Some((5, 10)))
+        .unwrap();
+    db.insert_score(1, "manager", 0.5).unwrap();
+    drop(db);
+
+    let stdout = export_cmd(dir.path(), &["--notes-only"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    assert_eq!(value["notes"].as_array().unwrap().len(), 1);
+    assert!(value.get("runs").is_none(), "runs section must be dropped");
+    assert!(
+        value.get("scores").is_none(),
+        "scores section must be dropped"
+    );
+    // Metadata sections stay (self-describing dump).
+    assert!(value["token_totals"].is_array());
+    assert!(value["pipeline"].is_object());
+}
+
+#[test]
+fn export_runs_only_keeps_runs_section() {
+    let dir = scaffold();
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let r = mad_orchestra::AgentResult {
+        summary: "s".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(1, 0, "manager", None, Ok(&r), Some((5, 10)))
+        .unwrap();
+    drop(db);
+
+    let stdout = export_cmd(dir.path(), &["--runs-only"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    assert_eq!(value["runs"].as_array().unwrap().len(), 1);
+    assert!(
+        value.get("notes").is_none(),
+        "notes section must be dropped"
+    );
+    assert!(
+        value.get("scores").is_none(),
+        "scores section must be dropped"
+    );
+    assert!(value["token_totals"].is_array());
+}
+
+#[test]
+fn export_section_filters_conflict() {
+    // --notes-only/--runs-only/--tokens-only are mutually exclusive.
+    let dir = scaffold();
+    for args in [
+        vec!["--notes-only", "--runs-only"],
+        vec!["--notes-only", "--tokens-only"],
+        vec!["--runs-only", "--tokens-only"],
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+            .args(["export", "--project"])
+            .arg(dir.path().join("project.toml"))
+            .args(&args)
+            .output()
+            .expect("running mad-orchestra export");
+        assert!(
+            !out.status.success(),
+            "conflicting args {args:?} must be rejected"
+        );
+    }
+}

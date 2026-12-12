@@ -97,7 +97,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   with `--role`), and `--since <n>` dumps cumulatively from iteration `n`
   onward (`iteration >= n`; conflicts with `--role`/`--iteration`). A
   `--tokens-only` skips the runs/notes/scores bodies and dumps just
-  `token_totals` (fast cost audit); a missing or invalid `project.toml` is
+  `token_totals` (fast cost audit); `--notes-only` / `--runs-only` keep
+  just the notes or runs body section (both conflict with `--tokens-only`
+  and each other); a missing or invalid `project.toml` is
   not fatal: the data sections are still dumped, the `pipeline` section is
   omitted, and a warning goes to stderr.
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,

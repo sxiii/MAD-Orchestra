@@ -275,6 +275,10 @@ are listed at the bottom.
       filter for the `runs` listing (`RunFilter::search` + `escape_like`,
       honored by `count_runs`) and the matching `?search=` API param;
       db/CLI/API tests (2026-12-12)
+- [x] `export --notes-only` / `--runs-only` section filters, mirroring
+      `--tokens-only` (mutually exclusive; `token_totals`/`pipeline`/
+      `schema_version` stay); `cmd_export` refactored to an `ExportArgs`
+      bundle (2026-12-12)
 
 ## Deferred (by design)
 
@@ -292,8 +296,8 @@ are listed at the bottom.
 - [ ] `doctor` check for PLAN.md/STATE.md missing or untracked in a git
       workspace (snapshot mode would commit nothing silently)
 - [ ] `--quiet` global flag — suppress info-level CLI logs for CI usage
-- [ ] `export --notes-only` / `--runs-only` section filters, mirroring
-      `--tokens-only`, for targeted cost/audit dumps
+- [ ] `/export` API parity for the CLI section filters (`?notes_only=`,
+      `?runs_only=`, plus `?tokens_only=` already there)
 - [ ] `serve --token-file <path>` — read `MAD_UI_TOKEN` from a file so long
       tokens need not sit in the process environment
 - [ ] `run --only-iteration <n>` — re-run a single iteration for debugging

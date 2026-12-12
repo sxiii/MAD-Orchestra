@@ -234,6 +234,14 @@ enum Command {
         /// audit on large dbs).
         #[arg(long)]
         tokens_only: bool,
+        /// Dump just the `notes` section (drops runs and scores); conflicts
+        /// with `--tokens-only` and `--runs-only`.
+        #[arg(long, conflicts_with_all = ["tokens_only", "runs_only"])]
+        notes_only: bool,
+        /// Dump just the `runs` section (drops notes and scores); conflicts
+        /// with `--tokens-only` and `--notes-only`.
+        #[arg(long, conflicts_with_all = ["tokens_only", "notes_only"])]
+        runs_only: bool,
     },
     /// Wipe the database and STATE.md for a fresh run (PLAN.md is kept).
     Reset {
@@ -452,16 +460,20 @@ async fn run(cli: Cli) -> Result<()> {
             since,
             out,
             tokens_only,
+            notes_only,
+            runs_only,
             ..
-        } => cmd_export(
-            &project,
+        } => cmd_export(&ExportArgs {
+            project: &project,
             compact,
-            role.as_deref(),
+            role: role.as_deref(),
             iteration,
             since,
-            out.as_deref(),
+            out: out.as_deref(),
             tokens_only,
-        ),
+            notes_only,
+            runs_only,
+        }),
         Command::Reset { project } => cmd_reset(&project),
         Command::Db {
             project,
@@ -1221,15 +1233,22 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
     Ok(())
 }
 
-fn cmd_export(
-    project: &Path,
+/// Argument bundle for [`cmd_export`] (kept in a struct to stay under the
+/// clippy argument-count limit).
+struct ExportArgs<'a> {
+    project: &'a Path,
     compact: bool,
-    role: Option<&str>,
+    role: Option<&'a str>,
     iteration: Option<u32>,
     since: Option<u32>,
-    out: Option<&Path>,
+    out: Option<&'a Path>,
     tokens_only: bool,
-) -> Result<()> {
+    notes_only: bool,
+    runs_only: bool,
+}
+
+fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
+    let project = args.project;
     // The data dump works even when project.toml is missing or invalid —
     // only the `pipeline` section is then omitted (with a warning below).
     // Fall back to the db next to the project file for db-path resolution.
@@ -1238,21 +1257,31 @@ fn cmd_export(
         Err(_) => project_dir_fallback(project).join("orchestra.db"),
     };
     let db = mad_orchestra::Db::open(&db_path)?;
-    let mut value = if let Some(role) = role {
+    let mut value = if let Some(role) = args.role {
         db.export_json_role(role)?
-    } else if let Some(iteration) = iteration {
+    } else if let Some(iteration) = args.iteration {
         db.export_json_iteration(iteration)?
-    } else if let Some(since) = since {
+    } else if let Some(since) = args.since {
         db.export_json_since(since)?
     } else {
         db.export_json()?
     };
-    if tokens_only {
-        // Fast cost audit: drop the body sections, keep just token_totals.
+    // Section filters (mutually exclusive per the CLI): `--tokens-only` keeps
+    // just token_totals; `--notes-only`/`--runs-only` keep one body section.
+    let drop: &[&str] = if args.tokens_only {
+        &["runs", "notes", "scores"]
+    } else if args.notes_only {
+        &["runs", "scores"]
+    } else if args.runs_only {
+        &["notes", "scores"]
+    } else {
+        &[]
+    };
+    if !drop.is_empty() {
         if let Some(obj) = value.as_object_mut() {
-            obj.remove("runs");
-            obj.remove("notes");
-            obj.remove("scores");
+            for key in drop {
+                obj.remove(*key);
+            }
         }
     }
     // Tie the dump to its db schema so external tools can detect a dump
@@ -1275,12 +1304,12 @@ fn cmd_export(
             eprintln!("warning: cannot read pipeline config, omitting `pipeline` section: {err}");
         }
     }
-    let text = if compact {
+    let text = if args.compact {
         serde_json::to_string(&value)?
     } else {
         serde_json::to_string_pretty(&value)?
     };
-    match out {
+    match args.out {
         Some(path) => {
             std::fs::write(path, format!("{text}\n"))
                 .with_context(|| format!("writing export to {}", path.display()))?;

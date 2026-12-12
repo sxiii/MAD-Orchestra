@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::types::Note;
 
 /// A stored run record.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Run {
     pub id: i64,
     pub iteration: u32,
@@ -25,7 +25,7 @@ pub struct Run {
 }
 
 /// A stored score.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Score {
     pub id: i64,
     pub iteration: u32,
@@ -34,7 +34,7 @@ pub struct Score {
 }
 
 /// A stored note with provenance.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct StoredNote {
     pub id: i64,
     pub iteration: u32,
@@ -346,6 +346,17 @@ impl Db {
         Ok(rows)
     }
 
+    /// Full export of runs, notes, and scores as JSON — for external
+    /// tooling (`mad-orchestra export`). Newest first, same ordering as
+    /// the individual `all_*` queries.
+    pub fn export_json(&self) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({
+            "runs": self.all_runs()?,
+            "notes": self.all_notes()?,
+            "scores": self.all_scores()?,
+        }))
+    }
+
     /// All notes, newest first.
     pub fn all_notes(&self) -> Result<Vec<StoredNote>> {
         let mut stmt = self
@@ -480,6 +491,41 @@ mod tests {
             latest,
             vec![("developer".to_string(), 0.9), ("tester".to_string(), 0.7)]
         );
+    }
+
+    #[test]
+    fn export_json_contains_runs_notes_scores() {
+        let db = Db::open_memory().unwrap();
+        let r = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&r), Some((5, 10)))
+            .unwrap();
+        db.insert_notes(
+            1,
+            "manager",
+            &[Note {
+                to: "developer".into(),
+                body: "go".into(),
+            }],
+        )
+        .unwrap();
+        db.insert_score(1, "scorer", 0.5).unwrap();
+
+        let v = db.export_json().unwrap();
+        assert_eq!(v["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(v["notes"].as_array().unwrap().len(), 1);
+        assert_eq!(v["scores"].as_array().unwrap().len(), 1);
+        assert_eq!(v["runs"][0]["role"], "manager");
+        assert_eq!(v["runs"][0]["prompt_tokens"], 5);
+        assert_eq!(v["notes"][0]["from_role"], "manager");
+        assert_eq!(v["notes"][0]["to_role"], "developer");
+        assert_eq!(v["scores"][0]["score"], 0.5);
     }
 
     #[test]

@@ -39,6 +39,12 @@ enum Command {
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
     },
+    /// Dump runs, notes, and scores as JSON (for external tooling).
+    Export {
+        /// Path to project.toml.
+        #[arg(long, default_value = "project.toml")]
+        project: PathBuf,
+    },
     /// Wipe the database and STATE.md for a fresh run (PLAN.md is kept).
     Reset {
         /// Path to project.toml.
@@ -84,6 +90,7 @@ async fn run() -> Result<()> {
         Command::Run { project, base_url } => cmd_run(&project, base_url).await,
         Command::Init { dir } => cmd_init(&dir),
         Command::Show { project } => cmd_show(&project),
+        Command::Export { project } => cmd_export(&project),
         Command::Reset { project } => cmd_reset(&project),
         Command::Doctor { project, no_engine } => cmd_doctor(&project, !no_engine),
         Command::Serve { project, addr } => {
@@ -249,6 +256,12 @@ fn cmd_show(project: &Path) -> Result<()> {
     for s in db.all_scores()? {
         println!("  #{} iter{} {}: {:.2}", s.id, s.iteration, s.role, s.score);
     }
+    Ok(())
+}
+
+fn cmd_export(project: &Path) -> Result<()> {
+    let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
+    println!("{}", serde_json::to_string_pretty(&db.export_json()?)?);
     Ok(())
 }
 

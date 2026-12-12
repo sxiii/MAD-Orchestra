@@ -24,6 +24,7 @@ are listed at the bottom.
 - [x] Packaging — `packaging/mad-orchestra.service` systemd unit
 - [x] Config lint: flag `[agents]` entries that no chain stage uses (dead config;
       `doctor` warns, `run` logs) (2026-12-12)
+- [x] `mad-orchestra export` — dump runs/notes/scores as JSON for external tooling (2026-12-12)
 
 ## Deferred (by design)
 
@@ -40,8 +41,8 @@ are listed at the bottom.
 - [ ] Benchmark mode — measure tokens/sec and stage latency per iteration.
 - [ ] `mad-orchestra notes` — CLI to list DB notes read-only.
 
-- [ ] `mad-orchestra export` — dump runs/notes/scores as JSON for external tooling.
-
 - [ ] Structured (JSON) log output option for run logs (`run --json-logs`).
+- [ ] `mad-orchestra notes --to <role>` — filter notes by recipient/sender/iteration.
+- [ ] `export --pretty/--compact` flag and `--out <file>` for the JSON dump.
 - [ ] Graceful SIGINT during `run`: stop after the current stage, keep committed state.
 - [ ] Warn (not fail) when a chain stage references an unknown agent role.

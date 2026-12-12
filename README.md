@@ -32,6 +32,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 - **Role proposals** — agents can propose new roles, written to `proposals/`
   as drafts for human review (never auto-added to the chain).
 - **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores` over Axum.
+- **JSON export** — `mad-orchestra export` dumps runs, notes, and scores for
+  external tooling.
 
 ## Try it in 30 seconds (no GPU needed)
 
@@ -70,6 +72,9 @@ cargo build --release
 
 # inspect results
 ./target/release/mad-orchestra show
+
+# machine-readable dump of runs/notes/scores
+./target/release/mad-orchestra export
 
 # preflight checks (config, agent files, engine reachability)
 ./target/release/mad-orchestra doctor

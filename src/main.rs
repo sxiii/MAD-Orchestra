@@ -353,6 +353,11 @@ enum Command {
         /// when given, `/` serves that site instead of the embedded page.
         #[arg(long)]
         site: Option<PathBuf>,
+        /// Read the `/api/*` control token from this file (trimmed contents;
+        /// takes precedence over the `MAD_UI_TOKEN` env var) so long tokens
+        /// need not sit in the process environment.
+        #[arg(long)]
+        token_file: Option<PathBuf>,
     },
     /// Print a shell completion script (install it per your shell's docs).
     Completions {
@@ -538,7 +543,10 @@ async fn run(cli: Cli) -> Result<()> {
             project,
             addr,
             site,
-        } => mad_orchestra::api::serve(&project, &addr, site.as_deref()).await,
+            token_file,
+        } => {
+            mad_orchestra::api::serve(&project, &addr, site.as_deref(), token_file.as_deref()).await
+        }
         Command::Completions { shell } => cmd_completions(shell),
     }
 }

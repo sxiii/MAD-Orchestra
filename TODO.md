@@ -303,6 +303,11 @@ are listed at the bottom.
       and `notes --sort` (client-side after pagination; newest-first
       default, oldest-iteration-first `iteration`, highest-first `score`);
       CLI test `scores_sort_orders_listings` (2026-12-13)
+- [x] `serve --token-file <path>` — read the `/api/*` control token from a
+      file (trimmed contents) instead of the `MAD_UI_TOKEN` env var; takes
+      precedence over the env, missing/empty file is a hard error so an
+      explicit token request never silently disables auth (`resolve_ui_token`;
+      e2e test `serve_token_file_gates_api`) (2026-12-13)
 
 ## Deferred (by design)
 
@@ -321,8 +326,8 @@ are listed at the bottom.
       workspace (snapshot mode would commit nothing silently)
 - [ ] `--quiet` global flag — suppress info-level CLI logs for CI usage
 
-- [ ] `serve --token-file <path>` — read `MAD_UI_TOKEN` from a file so long
-      tokens need not sit in the process environment
+- [ ] `run --variant <role>=<variant>` — one-off CLI override of a role's
+      selected variant, for quick experiments without editing project.toml
 - [ ] `run --only-iteration <n>` — re-run a single iteration for debugging
       without rewinding the chain
 
@@ -362,4 +367,8 @@ are listed at the bottom.
       doesn't stall the whole chain
 - [ ] API `?sort=` param parity for `/runs`, `/notes`, `/scores` — same
       sort enums as the CLI `--sort` flags, for UI/API consumers
-
+- [ ] `serve --max-body-bytes <n>` — reject oversized request bodies (the
+      write endpoints — config editor, notes, run options — are the only
+      JSON-body routes; bounds memory on exposed binds)
+- [ ] `serve --json-logs` — parity with `run --json-logs` for the daemon,
+      so control-plane logs can feed the same CI dashboards

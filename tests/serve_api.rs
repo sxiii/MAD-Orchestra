@@ -64,7 +64,9 @@ fn serve_control_api_over_http() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, None).await.expect("api::serve");
+        api::serve(&project, &addr, None, None)
+            .await
+            .expect("api::serve");
     });
 
     let client = reqwest::blocking::Client::new();
@@ -146,7 +148,7 @@ fn serve_serves_built_site_at_root() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, Some(site.path()))
+        api::serve(&project, &addr, Some(site.path()), None)
             .await
             .expect("api::serve");
     });
@@ -183,7 +185,9 @@ fn serve_serves_health_runs_notes_scores_over_http() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, None).await.expect("api::serve");
+        api::serve(&project, &addr, None, None)
+            .await
+            .expect("api::serve");
     });
 
     let client = reqwest::blocking::Client::new();
@@ -324,4 +328,64 @@ fn serve_serves_health_runs_notes_scores_over_http() {
     let ctype = res.headers()["content-type"].to_str().unwrap().to_string();
     assert!(ctype.contains("text/html"), "got {ctype}");
     assert!(res.text().unwrap().contains("MAD-Orchestra"));
+}
+
+#[test]
+fn serve_token_file_gates_api() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+    let project = dir.path().join("project.toml");
+    // Token lives in a file, not the environment (`serve --token-file`).
+    let token_file = dir.path().join("ui_token");
+    std::fs::write(&token_file, "filetoken\n").unwrap();
+    let addr = format!("127.0.0.1:{}", free_port());
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let base = format!("http://{addr}");
+    rt.spawn(async move {
+        api::serve(&project, &addr, None, Some(token_file.as_path()))
+            .await
+            .expect("api::serve");
+    });
+
+    let client = reqwest::blocking::Client::new();
+    for _ in 0..200 {
+        if client
+            .get(format!("{base}/health"))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    // Read-only routes stay open; /api/* is gated by the file's token
+    // (trailing newline trimmed, so the raw contents are not the token).
+    let res = client.get(format!("{base}/health")).send().unwrap();
+    assert_eq!(res.status(), 200);
+    let res = client.get(format!("{base}/api/run")).send().unwrap();
+    assert_eq!(res.status(), 401);
+    let res = client
+        .get(format!("{base}/api/run"))
+        .header("authorization", "Bearer wrongtoken")
+        .send()
+        .unwrap();
+    assert_eq!(res.status(), 401);
+    let res = client
+        .get(format!("{base}/api/run"))
+        .header("authorization", "Bearer filetoken")
+        .send()
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    // EventSource-style query token works too.
+    let res = client
+        .get(format!("{base}/api/run?token=filetoken"))
+        .send()
+        .unwrap();
+    assert_eq!(res.status(), 200);
 }

@@ -85,8 +85,10 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   carry per-stage benchmarks (latency + tokens/sec when reported); `/health`
   reports version and run state. SIGINT during `serve` gracefully stops an
   active run and drains it before exiting. `/api/*` is gated by
-  `MAD_UI_TOKEN` (Bearer header or `?token=` for EventSource, compared in
-  constant time) when set; a non-loopback bind without a token warns.
+  `MAD_UI_TOKEN` or `serve --token-file <path>` (the file wins; trimmed
+  contents, missing/empty file is an error), sent as a Bearer header or
+  `?token=` for EventSource, compared in constant time) when set; a
+  non-loopback bind without a token warns.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration), a `schema_version` stamp from the db's `schema_meta` table, a
@@ -211,8 +213,9 @@ cargo build --release
 ./target/release/mad-orchestra db integrity-check
 
 # serve the API + embedded UI at / (default 127.0.0.1:7878; use --addr
-# 0.0.0.0:7878 to bind all interfaces). Set MAD_UI_TOKEN to gate /api/*
-# when exposing beyond loopback.
+# 0.0.0.0:7878 to bind all interfaces). Set MAD_UI_TOKEN — or pass
+# --token-file <path> (file contents, wins over the env var) — to gate
+# /api/* when exposing beyond loopback.
 ./target/release/mad-orchestra serve
 
 # serve the full control-center UI instead (build it once; needs the

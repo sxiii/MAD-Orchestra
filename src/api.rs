@@ -37,7 +37,8 @@ pub struct ApiState {
     /// Built UI site root (cargo-leptos output); when set, `/` serves the
     /// site's index.html and static files instead of the embedded page.
     pub site: Option<PathBuf>,
-    /// Bearer token required by `/api/*` when set (`MAD_UI_TOKEN`).
+    /// Bearer token required by `/api/*` when set (`MAD_UI_TOKEN` or
+    /// `serve --token-file`).
     pub token: Option<String>,
 }
 
@@ -1197,14 +1198,36 @@ async fn doctor_api(State(state): State<Arc<ApiState>>) -> axum::response::Respo
     }
 }
 
+/// Resolve the `/api/*` control token. `token_file` (`serve
+/// --token-file`) wins over `MAD_UI_TOKEN`: the file's trimmed contents
+/// become the token, and a missing or empty file is an error — an explicit
+/// request for a token must not silently disable auth. Without a token
+/// file, a non-empty `MAD_UI_TOKEN` env var is used as before.
+pub fn resolve_ui_token(token_file: Option<&std::path::Path>) -> Result<Option<String>> {
+    if let Some(path) = token_file {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("reading token file {}", path.display()))?;
+        let token = raw.trim();
+        if token.is_empty() {
+            anyhow::bail!("token file {} is empty", path.display());
+        }
+        return Ok(Some(token.to_string()));
+    }
+    Ok(std::env::var("MAD_UI_TOKEN")
+        .ok()
+        .filter(|v| !v.trim().is_empty()))
+}
+
 /// Bind and serve until the process is signalled. `project` is the
 /// project.toml path; the db is resolved from it (best-effort: a broken
 /// config still serves, falling back to the db next to the project file).
-/// `MAD_UI_TOKEN` (non-empty) gates the `/api/*` control endpoints.
+/// The `/api/*` control endpoints are gated by `MAD_UI_TOKEN` (non-empty)
+/// or `token_file` (`--token-file`), which takes precedence.
 pub async fn serve(
     project: &std::path::Path,
     addr: &str,
     site: Option<&std::path::Path>,
+    token_file: Option<&std::path::Path>,
 ) -> Result<()> {
     let dir = project
         .parent()
@@ -1222,9 +1245,15 @@ pub async fn serve(
     };
     let db_path = workspace.join("orchestra.db");
     let db = Db::open(&db_path).context("opening db for api")?;
-    let token = std::env::var("MAD_UI_TOKEN")
-        .ok()
-        .filter(|v| !v.trim().is_empty());
+    let token = resolve_ui_token(token_file)?;
+    if let Some(path) = token_file {
+        if token.is_some() {
+            tracing::info!("UI control token loaded from {}", path.display());
+        }
+        if std::env::var("MAD_UI_TOKEN").is_ok_and(|v| !v.trim().is_empty()) {
+            tracing::warn!("--token-file takes precedence over MAD_UI_TOKEN");
+        }
+    }
     if token.is_none() && !is_loopback_addr(addr) {
         tracing::warn!(
             "serving on non-loopback {addr} without MAD_UI_TOKEN — \
@@ -1597,6 +1626,37 @@ mod tests {
         assert!(!token_matches("secret", "secrett")); // length differs
         assert!(!token_matches("secret", ""));
         assert!(token_matches("", ""));
+    }
+
+    #[test]
+    fn resolve_ui_token_reads_file_trimmed_and_rejects_bad_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui_token");
+        // Trailing newline/whitespace in the file is trimmed.
+        std::fs::write(&file, "filetoken\n").unwrap();
+        assert_eq!(
+            super::resolve_ui_token(Some(&file)).unwrap().as_deref(),
+            Some("filetoken")
+        );
+        // An empty (or whitespace-only) token file is an error, not silent.
+        std::fs::write(&file, "  \n").unwrap();
+        assert!(super::resolve_ui_token(Some(&file)).is_err());
+        // A missing token file is an error too.
+        assert!(super::resolve_ui_token(Some(&dir.path().join("nope")))
+            .unwrap_err()
+            .to_string()
+            .contains("reading token file"));
+    }
+
+    #[test]
+    fn resolve_ui_token_without_file_falls_back_to_env() {
+        // No token file: the env var is the only source. (MAD_UI_TOKEN is
+        // not set in the test environment; a whitespace-only value counts
+        // as unset, mirroring `serve`'s historical behaviour.)
+        if std::env::var("MAD_UI_TOKEN").is_ok() {
+            return; // tolerate a stray env var rather than fail the test
+        }
+        assert!(super::resolve_ui_token(None).unwrap().is_none());
     }
 
     #[tokio::test]

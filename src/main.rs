@@ -317,6 +317,17 @@ fn db_path_for(project: &Path) -> Result<PathBuf> {
     Ok(workspace_for(project)?.join("orchestra.db"))
 }
 
+/// Parent directory of the project file, for commands that can work without
+/// a readable config (e.g. `export` warns and omits its `pipeline` section
+/// instead of failing). The `root` override is unavailable in that case.
+fn project_dir_fallback(project: &Path) -> PathBuf {
+    project
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf()
+}
+
 async fn cmd_run(project: &Path, base_url: Option<String>) -> Result<()> {
     use mad_orchestra::{
         config::{AgentStore, ProjectConfig},
@@ -774,7 +785,14 @@ fn cmd_export(
     since: Option<u32>,
     out: Option<&Path>,
 ) -> Result<()> {
-    let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
+    // The data dump works even when project.toml is missing or invalid —
+    // only the `pipeline` section is then omitted (with a warning below).
+    // Fall back to the db next to the project file for db-path resolution.
+    let db_path = match mad_orchestra::config::ProjectConfig::load(project) {
+        Ok(_) => db_path_for(project)?,
+        Err(_) => project_dir_fallback(project).join("orchestra.db"),
+    };
+    let db = mad_orchestra::Db::open(&db_path)?;
     let mut value = if let Some(role) = role {
         db.export_json_role(role)?
     } else if let Some(iteration) = iteration {

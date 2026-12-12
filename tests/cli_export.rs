@@ -364,3 +364,64 @@ fn export_still_works_when_pipeline_section_present() {
     assert!(value["notes"].as_array().unwrap().len() == 1);
     assert!(value["token_totals"].is_array());
 }
+
+/// Run export and return (stdout, stderr); the process must exit 0.
+fn export_cmd_full(dir: &std::path::Path, extra: &[&str]) -> (String, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["export", "--project"])
+        .arg(dir.join("project.toml"))
+        .args(extra)
+        .output()
+        .expect("running mad-orchestra export");
+    assert!(
+        out.status.success(),
+        "export failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn export_warns_and_omits_pipeline_when_config_missing() {
+    // Scaffold with data, then remove project.toml: the dump must still
+    // contain every data section, warn on stderr, and omit `pipeline`.
+    let dir = scaffold();
+    std::fs::remove_file(dir.path().join("project.toml")).unwrap();
+    let (stdout, stderr) = export_cmd_full(dir.path(), &[]);
+    assert!(
+        stderr.contains("warning"),
+        "expected a warning on stderr, got: {stderr:?}"
+    );
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    assert!(
+        value.get("pipeline").is_none(),
+        "`pipeline` section must be omitted without project.toml"
+    );
+    assert_eq!(value["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(value["runs"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn export_warns_and_omits_pipeline_when_config_invalid() {
+    // Broken TOML behaves like a missing one: warn, omit `pipeline`, dump data.
+    let dir = scaffold();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "this is not = valid toml [[",
+    )
+    .unwrap();
+    let (stdout, stderr) = export_cmd_full(dir.path(), &[]);
+    assert!(
+        stderr.contains("warning"),
+        "expected a warning on stderr, got: {stderr:?}"
+    );
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    assert!(
+        value.get("pipeline").is_none(),
+        "`pipeline` section must be omitted"
+    );
+    assert_eq!(value["notes"].as_array().unwrap().len(), 1);
+}

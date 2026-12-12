@@ -47,7 +47,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   narrows the dump to one agent role (its runs, authored notes, scores, and
   token totals), `--iteration <n>` narrows it to one iteration (conflicts
   with `--role`), and `--since <n>` dumps cumulatively from iteration `n`
-  onward (`iteration >= n`; conflicts with `--role`/`--iteration`).
+  onward (`iteration >= n`; conflicts with `--role`/`--iteration`). A
+  missing or invalid `project.toml` is not fatal: the data sections are still
+  dumped, the `pipeline` section is omitted, and a warning goes to stderr.
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
   filterable by `--to`, `--from`, `--iteration`, and `--limit` (with `--offset`
   for pagination); `--json` emits a machine-readable array.

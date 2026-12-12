@@ -96,6 +96,10 @@ are listed at the bottom.
 - [x] `export` includes a self-describing `pipeline` section (resolved chain
       stages + iteration count from project.toml; omitted with a warning if
       the config can't be loaded) (2026-12-12)
+- [x] Export test: warn-and-omit path — export with a missing/invalid
+      project.toml emits the warning and still dumps data sections; required
+      fixing a hard-fail where db-path resolution loaded the config eagerly
+      (now falls back to the db next to project.toml) (2026-12-12)
 
 ## Deferred (by design)
 
@@ -106,8 +110,9 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] Export test: warn-and-omit path — `export` with a missing/invalid
-      project.toml should emit the warning and still dump data sections.
+- [ ] Extend the best-effort db-path fallback (from the export warn-and-omit
+      fix) to read-only listings (`show`/`runs`/`notes`) so they work with a
+      broken project.toml too.
 
 - [ ] Web UI over the read-only API (runs timeline, notes graph, scores).
 

@@ -111,6 +111,10 @@ enum Command {
         /// token totals).
         #[arg(long)]
         role: Option<String>,
+        /// Narrow the dump to one iteration (runs, notes, scores, token
+        /// totals); conflicts with `--role`.
+        #[arg(long, conflicts_with = "role")]
+        iteration: Option<u32>,
     },
     /// Wipe the database and STATE.md for a fresh run (PLAN.md is kept).
     Reset {
@@ -202,9 +206,16 @@ async fn run() -> Result<()> {
             project,
             compact,
             role,
+            iteration,
             out,
             ..
-        } => cmd_export(&project, compact, role.as_deref(), out.as_deref()),
+        } => cmd_export(
+            &project,
+            compact,
+            role.as_deref(),
+            iteration,
+            out.as_deref(),
+        ),
         Command::Reset { project } => cmd_reset(&project),
         Command::Validate { project } => cmd_validate(&project),
         Command::Doctor { project, no_engine } => cmd_doctor(&project, !no_engine),
@@ -522,11 +533,18 @@ fn cmd_notes(
     Ok(())
 }
 
-fn cmd_export(project: &Path, compact: bool, role: Option<&str>, out: Option<&Path>) -> Result<()> {
+fn cmd_export(
+    project: &Path,
+    compact: bool,
+    role: Option<&str>,
+    iteration: Option<u32>,
+    out: Option<&Path>,
+) -> Result<()> {
     let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
-    let value = match role {
-        Some(role) => db.export_json_role(role)?,
-        None => db.export_json()?,
+    let value = match (role, iteration) {
+        (Some(role), _) => db.export_json_role(role)?,
+        (None, Some(iteration)) => db.export_json_iteration(iteration)?,
+        (None, None) => db.export_json()?,
     };
     let text = if compact {
         serde_json::to_string(&value)?

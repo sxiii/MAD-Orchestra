@@ -479,6 +479,20 @@ impl Db {
         }))
     }
 
+    /// Export narrowed to a single iteration — same shape and newest-first
+    /// ordering as [`Db::export_json`], but limited to runs, notes, scores,
+    /// and token totals from that iteration only.
+    pub fn export_json_iteration(&self, iteration: u32) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({
+            "runs": self.query_runs(&RunFilter { iteration: Some(iteration), ..Default::default() })?,
+            "notes": self.query_notes(&NoteFilter { iteration: Some(iteration), ..Default::default() })?,
+            "scores": self.all_scores()?.into_iter()
+                .filter(|s| s.iteration == iteration).collect::<Vec<_>>(),
+            "token_totals": self.token_totals()?.into_iter()
+                .filter(|t| t.iteration == iteration).collect::<Vec<_>>(),
+        }))
+    }
+
     /// Token usage aggregated per (iteration, role) — one row per stage that
     /// ran. NULL token counts count as 0; ordered by iteration then role.
     pub fn token_totals(&self) -> Result<Vec<TokenTotal>> {
@@ -785,6 +799,65 @@ mod tests {
 
         // Unknown role yields empty sections, same shape.
         let empty = db.export_json_role("nobody").unwrap();
+        assert_eq!(empty["runs"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["notes"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["scores"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["token_totals"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn export_json_iteration_narrows_to_one_iteration() {
+        let db = Db::open_memory().unwrap();
+        let r = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(0, 0, "manager", None, Ok(&r), Some((5, 10)))
+            .unwrap();
+        db.insert_run(1, 0, "manager", None, Ok(&r), Some((7, 3)))
+            .unwrap();
+        db.insert_notes(
+            0,
+            "manager",
+            &[Note {
+                to: "developer".into(),
+                body: "start here".into(),
+            }],
+        )
+        .unwrap();
+        db.insert_notes(
+            1,
+            "manager",
+            &[Note {
+                to: "developer".into(),
+                body: "keep going".into(),
+            }],
+        )
+        .unwrap();
+        db.insert_score(0, "manager", 0.5).unwrap();
+        db.insert_score(1, "manager", 0.9).unwrap();
+
+        let v = db.export_json_iteration(1).unwrap();
+        let runs = v["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["iteration"], 1);
+        let notes = v["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["body"], "keep going");
+        let scores = v["scores"].as_array().unwrap();
+        assert_eq!(scores.len(), 1);
+        assert_eq!(scores[0]["score"], 0.9);
+        let totals = v["token_totals"].as_array().unwrap();
+        assert_eq!(totals.len(), 1);
+        assert_eq!(totals[0]["iteration"], 1);
+        assert_eq!(totals[0]["prompt_tokens"], 7);
+
+        // Unknown iteration yields empty sections, same shape.
+        let empty = db.export_json_iteration(42).unwrap();
         assert_eq!(empty["runs"].as_array().unwrap().len(), 0);
         assert_eq!(empty["notes"].as_array().unwrap().len(), 0);
         assert_eq!(empty["scores"].as_array().unwrap().len(), 0);

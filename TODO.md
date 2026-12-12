@@ -61,6 +61,9 @@ are listed at the bottom.
 - [x] `export --role <role>` — narrow the dump to one agent role (its runs,
       authored notes, scores, and token totals) via `Db::export_json_role`
       (2026-12-12)
+- [x] `export --iteration <n>` — narrow the dump to one iteration (runs, notes,
+      scores, token totals) via `Db::export_json_iteration`; conflicts with
+      `--role` (2026-12-12)
 
 ## Deferred (by design)
 
@@ -97,11 +100,13 @@ are listed at the bottom.
       current DB state, for long projects driven interactively.
 - [ ] `mad-orchestra show --json` — machine-readable overview output
       (runs/notes/scores) mirroring the `export` shape.
-- [ ] `export --role <role>` — narrow the dump (runs + token_totals) to one
-      agent role.
 - [ ] `show`: score trend line — when scores exist for several iterations,
       print the delta vs the previous iteration.
-- [ ] `export --iteration <n>` — narrow the dump to one iteration (mirrors
-      `--role`).
 - [ ] `db` subcommand: `vacuum`/`integrity-check` maintenance on the SQLite
       file after long runs.
+- [ ] `export --since <iteration>` — cumulative dump from an iteration onward
+      (generalizes `--iteration`).
+- [ ] `runs --sort <field>` — order the listing by tokens/role instead of the
+      default newest-first id order.
+- [ ] Test `serve` endpoints end-to-end (spin up `api::serve`, hit `/health`,
+      `/runs?role=`, `/notes?to=` with a real client).

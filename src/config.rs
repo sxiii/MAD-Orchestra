@@ -33,6 +33,44 @@ fn default_max_tokens() -> u64 {
     2048
 }
 
+/// Environment variable overriding `[model] base_url`.
+pub const ENV_BASE_URL: &str = "MAD_BASE_URL";
+/// Environment variable overriding `[model] api_key` (keeps secrets out of
+/// `project.toml`).
+pub const ENV_API_KEY: &str = "MAD_API_KEY";
+
+/// Which `[model]` settings an environment override replaces.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EnvOverrides {
+    pub base_url: bool,
+    pub api_key: bool,
+}
+
+impl EnvOverrides {
+    /// True when at least one override is in effect.
+    pub fn any(&self) -> bool {
+        self.base_url || self.api_key
+    }
+
+    /// Human-readable lines explaining the effective `[model]` source, for
+    /// `doctor`/`validate` output.
+    pub fn describe(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.base_url {
+            out.push(format!("model.base_url overridden by ${ENV_BASE_URL}"));
+        }
+        if self.api_key {
+            out.push(format!("model.api_key taken from ${ENV_API_KEY}"));
+        }
+        out
+    }
+}
+
+/// Treat an all-whitespace env value as unset (shell `export FOO=` noise).
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|v| !v.trim().is_empty())
+}
+
 /// One remote engine node (future multi-machine support): stages reference
 /// it as `role@node`.
 #[derive(Debug, Clone, Deserialize)]
@@ -216,10 +254,45 @@ impl ProjectConfig {
     pub fn load(path: &std::path::Path) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let cfg: Self =
+        let mut cfg: Self =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        cfg.apply_env_overrides();
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    /// Apply [`ENV_BASE_URL`] / [`ENV_API_KEY`] overrides from the process
+    /// environment. Empty values are ignored; CLI `--base-url` still wins
+    /// (callers apply it after loading).
+    pub fn apply_env_overrides(&mut self) -> EnvOverrides {
+        self.apply_env_overrides_with(|key| std::env::var(key).ok())
+    }
+
+    /// Same as [`apply_env_overrides`](Self::apply_env_overrides) with an
+    /// injectable env lookup (for tests).
+    pub fn apply_env_overrides_with(
+        &mut self,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> EnvOverrides {
+        let mut applied = EnvOverrides::default();
+        if let Some(url) = non_empty(lookup(ENV_BASE_URL)) {
+            self.model.base_url = url;
+            applied.base_url = true;
+        }
+        if let Some(key) = non_empty(lookup(ENV_API_KEY)) {
+            self.model.api_key = Some(key);
+            applied.api_key = true;
+        }
+        applied
+    }
+
+    /// Overrides currently in effect, derived from the process environment —
+    /// lets `doctor`/`validate` say where `[model]` values really came from.
+    pub fn active_env_overrides(&self) -> EnvOverrides {
+        EnvOverrides {
+            base_url: non_empty(std::env::var(ENV_BASE_URL).ok()).is_some(),
+            api_key: non_empty(std::env::var(ENV_API_KEY).ok()).is_some(),
+        }
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -696,6 +769,60 @@ iterations = 3
         )
         .unwrap();
         assert_eq!(cfg.warn_large_iterations(), None);
+    }
+
+    #[test]
+    fn env_overrides_replace_base_url_and_api_key() {
+        let mut cfg: ProjectConfig = toml::from_str(MINIMAL).unwrap();
+        let env = [
+            (ENV_BASE_URL, "http://10.1.2.3:9000/v1".to_string()),
+            (ENV_API_KEY, "s3cret".to_string()),
+        ];
+        let applied = cfg.apply_env_overrides_with(|k| {
+            env.iter()
+                .find(|(name, _)| *name == k)
+                .map(|(_, v)| v.clone())
+        });
+        assert_eq!(
+            applied,
+            EnvOverrides {
+                base_url: true,
+                api_key: true
+            }
+        );
+        assert_eq!(cfg.model.base_url, "http://10.1.2.3:9000/v1");
+        assert_eq!(cfg.model.api_key.as_deref(), Some("s3cret"));
+        assert_eq!(
+            applied.describe(),
+            vec![
+                "model.base_url overridden by $MAD_BASE_URL".to_string(),
+                "model.api_key taken from $MAD_API_KEY".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_env_values_are_ignored() {
+        let mut cfg: ProjectConfig = toml::from_str(MINIMAL).unwrap();
+        let applied = cfg.apply_env_overrides_with(|k| {
+            if k == ENV_BASE_URL {
+                Some("   ".to_string())
+            } else {
+                None
+            }
+        });
+        assert!(!applied.any());
+        assert_eq!(cfg.model.base_url, "http://127.0.0.1:8080/v1");
+        assert_eq!(cfg.model.api_key, None);
+    }
+
+    #[test]
+    fn no_env_overrides_is_a_noop() {
+        let mut cfg: ProjectConfig = toml::from_str(MINIMAL).unwrap();
+        let applied = cfg.apply_env_overrides_with(|_| None);
+        assert!(!applied.any());
+        assert!(applied.describe().is_empty());
+        assert_eq!(cfg.model.base_url, "http://127.0.0.1:8080/v1");
     }
 
     #[test]

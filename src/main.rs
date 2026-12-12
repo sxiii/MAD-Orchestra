@@ -244,6 +244,9 @@ async fn cmd_run(project: &Path, base_url: Option<String>) -> Result<()> {
     if let Some(n) = cfg.warn_large_iterations() {
         tracing::warn!("chain.iterations = {n} — unusually large, check for typos");
     }
+    for line in cfg.active_env_overrides().describe() {
+        tracing::info!("{line}");
+    }
     let workspace = workspace_for(project)?;
     let store = AgentStore::load(&workspace.join("agents"), &cfg)?;
     for role in store.unknown_stage_roles(&cfg) {

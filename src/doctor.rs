@@ -122,6 +122,10 @@ pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
         )));
     }
 
+    for line in cfg.active_env_overrides().describe() {
+        checks.push(Check::ok(line));
+    }
+
     let db_path = workspace.join("orchestra.db");
     if db_path.exists() {
         match crate::Db::open(&db_path) {
@@ -189,6 +193,9 @@ pub fn validate(project: &Path) -> Result<Vec<Check>> {
         checks.push(Check::warn(format!(
             "chain.iterations = {n} — unusually large, check for typos"
         )));
+    }
+    for line in cfg.active_env_overrides().describe() {
+        checks.push(Check::ok(line));
     }
     checks.push(Check::ok(
         "config-only check (no agents/, database, or engine)",

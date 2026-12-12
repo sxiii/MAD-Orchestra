@@ -50,6 +50,9 @@ are listed at the bottom.
       `["manager", "manager"]`) at config validation — `ProjectConfig::validate` (2026-12-12)
 - [x] Warn on absurdly large `chain.iterations` (e.g. > 100) — catches typos
       that waste engine time; `doctor`/`validate` warning (2026-12-12)
+- [x] Env-var overrides for `[model] base_url` / `api_key` (`MAD_BASE_URL`,
+      `MAD_API_KEY`) applied in `ProjectConfig::load`; `doctor`/`validate`/`run`
+      report which values came from the environment (2026-12-12)
 
 ## Deferred (by design)
 
@@ -81,6 +84,7 @@ are listed at the bottom.
 - [ ] `doctor`/`validate` `--json` output for CI dashboards.
 - [ ] `run --dry-run` — print the resolved chain, agents, variants, and node
       assignments without touching the engine or DB.
-- [ ] Env-var overrides for `[model] base_url` / `api_key` (e.g. `MAD_BASE_URL`,
-      `MAD_API_KEY`) so secrets stay out of project.toml.
 
+- [ ] Env-var overrides for `[nodes]` too (e.g. `MAD_NODE_<NAME>_URL`), so
+      remote hosts stay out of project.toml like the `[model]` ones.
+- [ ] `doctor --fix` hints: suggest the exact project.toml edit per warning.

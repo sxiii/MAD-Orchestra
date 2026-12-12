@@ -29,6 +29,10 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 - **Remote nodes** — `[nodes]` config lets stages target other machines'
   MAD-Engine instances (`node = "box2"` per agent).
 - **SSE streaming** — optional `streaming = true` for long runs.
+- **Env overrides** — `MAD_BASE_URL` / `MAD_API_KEY` replace the `[model]`
+  `base_url` / `api_key` at load time (empty values ignored), so hosts and
+  secrets stay out of `project.toml`; `run --base-url` still wins. `doctor`
+  and `validate` report which values came from the environment.
 - **Role proposals** — agents can propose new roles, written to `proposals/`
   as drafts for human review (never auto-added to the chain).
 - **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores` over Axum.
@@ -120,6 +124,7 @@ model = "qwen4-35b-a3b"
 temperature = 0.7
 max_tokens = 2048
 streaming = false        # SSE streaming (engine must support it)
+# base_url / api_key can also come from $MAD_BASE_URL / $MAD_API_KEY
 
 [chain]
 # strings run sequentially; arrays run concurrently as one group

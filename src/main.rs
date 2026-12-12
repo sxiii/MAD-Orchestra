@@ -23,6 +23,8 @@ enum DbAction {
     Vacuum,
     /// Check database file health (`PRAGMA integrity_check`).
     IntegrityCheck,
+    /// Show the database file size and per-table row counts.
+    Stats,
 }
 
 #[derive(Subcommand)]
@@ -140,7 +142,8 @@ enum Command {
         project: PathBuf,
     },
     /// Maintain the project database: `vacuum` reclaims free pages,
-    /// `integrity-check` runs SQLite's PRAGMA integrity_check.
+    /// `integrity-check` runs SQLite's PRAGMA integrity_check, `stats` shows
+    /// the db file size and per-table row counts.
     Db {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
@@ -824,6 +827,13 @@ fn cmd_db(project: &Path, action: DbAction) -> Result<()> {
                 println!("integrity check: ok");
             } else {
                 anyhow::bail!("integrity check reported problems: {result}");
+            }
+        }
+        DbAction::Stats => {
+            let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+            println!("db file: {}", human_bytes(size));
+            for (table, count) in db.table_counts()? {
+                println!("{table}: {count}");
             }
         }
     }

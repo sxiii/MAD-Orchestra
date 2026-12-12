@@ -72,6 +72,22 @@ fn vacuum_succeeds_and_reports_sizes() {
 }
 
 #[test]
+fn stats_reports_size_and_row_counts() {
+    let dir = scaffold();
+    let out = db_cmd(dir.path(), "stats");
+    assert!(
+        out.status.success(),
+        "stats failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("db file:"), "stdout: {stdout}");
+    assert!(stdout.contains("runs: 1"), "stdout: {stdout}");
+    assert!(stdout.contains("notes: 0"), "stdout: {stdout}");
+    assert!(stdout.contains("schema_meta: 1"), "stdout: {stdout}");
+}
+
+#[test]
 fn unknown_action_is_rejected() {
     let dir = scaffold();
     let out = db_cmd(dir.path(), "defragment");

@@ -357,6 +357,24 @@ impl Db {
             .context("vacuuming database")
     }
 
+    /// Row counts for the main tables, in a stable order
+    /// (runs, notes, scores, state, schema_meta).
+    pub fn table_counts(&self) -> Result<Vec<(&'static str, i64)>> {
+        const TABLES: [&str; 5] = ["runs", "notes", "scores", "state", "schema_meta"];
+        TABLES
+            .iter()
+            .map(|table| {
+                let count = self
+                    .conn
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .with_context(|| format!("counting rows in {table}"))?;
+                Ok((*table, count))
+            })
+            .collect()
+    }
+
     /// Set a state key.
     pub fn set_state(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
@@ -1168,5 +1186,32 @@ mod tests {
             .unwrap();
         db.vacuum().unwrap();
         assert_eq!(db.integrity_check().unwrap(), "ok");
+    }
+
+    #[test]
+    fn table_counts_tracks_rows() {
+        let db = Db::open_memory().unwrap();
+        let counts: Vec<_> = db.table_counts().unwrap().into_iter().collect();
+        assert_eq!(
+            counts,
+            vec![
+                ("runs", 0),
+                ("notes", 0),
+                ("scores", 0),
+                ("state", 0),
+                ("schema_meta", 1)
+            ]
+        );
+        let ok = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+        let counts: Vec<_> = db.table_counts().unwrap().into_iter().collect();
+        assert_eq!(counts[0], ("runs", 1));
     }
 }

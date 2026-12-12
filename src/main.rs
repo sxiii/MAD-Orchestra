@@ -25,6 +25,8 @@ enum DbAction {
     IntegrityCheck,
     /// Show the database file size and per-table row counts.
     Stats,
+    /// Refresh SQLite's query-planner statistics (`ANALYZE`).
+    Analyze,
 }
 
 #[derive(Subcommand)]
@@ -148,7 +150,8 @@ enum Command {
     /// Maintain the project database: `vacuum` reclaims free pages,
     /// `integrity-check` runs SQLite's PRAGMA integrity_check, `stats` shows
     /// the db file size and per-table row counts (`--json` for stats emits a
-    /// machine-readable object instead).
+    /// machine-readable object instead), and `analyze` refreshes the query
+    /// planner statistics.
     Db {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
@@ -850,6 +853,10 @@ fn cmd_db(project: &Path, action: DbAction, json: bool) -> Result<()> {
             } else {
                 anyhow::bail!("integrity check reported problems: {result}");
             }
+        }
+        DbAction::Analyze => {
+            db.analyze()?;
+            println!("analyze complete (planner statistics refreshed)");
         }
         DbAction::Stats => {
             let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);

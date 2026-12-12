@@ -408,6 +408,15 @@ impl Db {
         })
     }
 
+    /// `ANALYZE` — refresh SQLite's query-planner statistics so plans stay
+    /// good after large data changes (a cheap companion to `vacuum`/`stats`).
+    pub fn analyze(&self) -> Result<()> {
+        self.conn
+            .execute_batch("ANALYZE;")
+            .context("analyzing database")?;
+        Ok(())
+    }
+
     /// Set a state key.
     pub fn set_state(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(

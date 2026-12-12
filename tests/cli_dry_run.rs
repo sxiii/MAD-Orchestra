@@ -1,0 +1,166 @@
+//! CLI test: `mad-orchestra run --dry-run` — prints resolved config without
+//! touching the engine or database.
+
+fn dry_run_cmd(dir: &std::path::Path) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--dry-run", "--project"])
+        .arg(dir.join("project.toml"))
+        .output()
+        .expect("running mad-orchestra run --dry-run")
+}
+
+#[test]
+fn dry_run_prints_model_chain_and_exits_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "qwen4-35b-a3b"
+temperature = 0.7
+max_tokens = 2048
+
+[chain]
+stages = ["manager", "developer"]
+iterations = 3
+
+[agents.manager]
+variant = "task-driven"
+"#,
+    )
+    .unwrap();
+
+    let out = dry_run_cmd(dir.path());
+    assert!(
+        out.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+
+    // Model section
+    assert!(stdout.contains("== model =="), "{stdout}");
+    assert!(stdout.contains("127.0.0.1:8080"), "{stdout}");
+    assert!(stdout.contains("qwen4-35b-a3b"), "{stdout}");
+
+    // Chain section
+    assert!(stdout.contains("== chain (3 iterations) =="), "{stdout}");
+    assert!(stdout.contains("manager"), "{stdout}");
+    assert!(stdout.contains("developer"), "{stdout}");
+
+    // Variant shown
+    assert!(stdout.contains("variant=task-driven"), "{stdout}");
+
+    // Context/retry sections present
+    assert!(stdout.contains("== context =="), "{stdout}");
+    assert!(stdout.contains("== retry =="), "{stdout}");
+}
+
+#[test]
+fn dry_run_shows_nodes_and_group_stages() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "m"
+
+[chain]
+stages = ["manager", ["scorer", "critic"], "verifyer"]
+iterations = 1
+
+[agents.critic]
+node = "box2"
+
+[nodes.box2]
+base_url = "http://10.0.0.2:8080/v1"
+"#,
+    )
+    .unwrap();
+
+    let out = dry_run_cmd(dir.path());
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+
+    // Parallel group shown
+    assert!(stdout.contains("(parallel)"), "{stdout}");
+    assert!(stdout.contains("scorer"), "{stdout}");
+    assert!(stdout.contains("critic"), "{stdout}");
+
+    // Node section
+    assert!(stdout.contains("== nodes =="), "{stdout}");
+    assert!(stdout.contains("box2"), "{stdout}");
+    assert!(stdout.contains("10.0.0.2"), "{stdout}");
+
+    // Node assignment shown on critic
+    assert!(stdout.contains("node=box2"), "{stdout}");
+}
+
+#[test]
+fn dry_run_does_not_create_db() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:1/v1"
+model = "m"
+[chain]
+stages = ["manager"]
+"#,
+    )
+    .unwrap();
+
+    let out = dry_run_cmd(dir.path());
+    assert!(out.status.success());
+
+    // No database should be created
+    assert!(!dir.path().join("orchestra.db").exists());
+    assert!(!dir.path().join("PLAN.md").exists());
+    assert!(!dir.path().join("STATE.md").exists());
+}
+
+#[test]
+fn dry_run_warns_about_unused_agents_and_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:1/v1"
+model = "m"
+[chain]
+stages = ["manager"]
+iterations = 1
+[agents.zombie]
+temperature = 0.1
+[nodes.unused_node]
+base_url = "http://10.0.0.99:8080/v1"
+"#,
+    )
+    .unwrap();
+
+    let out = dry_run_cmd(dir.path());
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("== warnings =="), "{stdout}");
+    assert!(stdout.contains("zombie"), "{stdout}");
+    assert!(stdout.contains("unused_node"), "{stdout}");
+}
+
+#[test]
+fn dry_run_invalid_config_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "[model]\nbase_url = \"http://x/v1\"\nmodel = \"m\"\n[chain]\nstages = []\n",
+    )
+    .unwrap();
+
+    let out = dry_run_cmd(dir.path());
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error"), "{stderr}");
+}

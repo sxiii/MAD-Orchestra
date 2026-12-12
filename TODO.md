@@ -68,6 +68,8 @@ are listed at the bottom.
       `api::serve` on a real TCP port over a seeded file db and queries
       `/health`, `/runs?role=`, `/runs?failed=`, `/notes?to=`, `/scores` with
       reqwest (2026-12-12)
+- [x] `run --dry-run` — print the resolved chain, agents, variants, and node
+      assignments without touching the engine or DB (2026-12-12)
 
 ## Deferred (by design)
 
@@ -94,8 +96,6 @@ are listed at the bottom.
 - [ ] `--since <iteration|date>` time-window filter for `runs`/`notes`
       listings and the matching API params.
 - [ ] `doctor`/`validate` `--json` output for CI dashboards.
-- [ ] `run --dry-run` — print the resolved chain, agents, variants, and node
-      assignments without touching the engine or DB.
 
 - [ ] Env-var overrides for `[nodes]` too (e.g. `MAD_NODE_<NAME>_URL`), so
       remote hosts stay out of project.toml like the `[model]` ones.
@@ -116,3 +116,5 @@ are listed at the bottom.
       port options beyond the current default.
 - [ ] API pagination smoke test over a large seeded db (e.g. 1k runs via
       `/runs?limit=&offset=`) to catch slow-scan regressions.
+- [ ] `run --stop-on-error` — halt the pipeline on the first failed stage
+      instead of continuing (useful for debugging).

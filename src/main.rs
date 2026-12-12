@@ -26,6 +26,10 @@ enum Command {
         /// Override model base URL (e.g. http://127.0.0.1:8080/v1).
         #[arg(long)]
         base_url: Option<String>,
+        /// Print the resolved chain, agents, variants, and nodes without
+        /// touching the engine or database, then exit.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Scaffold an agents/ directory and project.toml template.
     Init {
@@ -169,7 +173,17 @@ async fn main() {
 
 async fn run() -> Result<()> {
     match Cli::parse().command {
-        Command::Run { project, base_url } => cmd_run(&project, base_url).await,
+        Command::Run {
+            project,
+            base_url,
+            dry_run,
+        } => {
+            if dry_run {
+                cmd_dry_run(&project, base_url.as_deref())
+            } else {
+                cmd_run(&project, base_url).await
+            }
+        }
         Command::Init { dir } => cmd_init(&dir),
         Command::Show { project, tokens } => cmd_show(&project, tokens),
         Command::Notes {
@@ -304,6 +318,167 @@ async fn cmd_run(project: &Path, base_url: Option<String>) -> Result<()> {
         report.iterations_run, report.stages_ok, report.stages_failed, report.stages_skipped
     );
     let _ = workspace;
+    Ok(())
+}
+
+/// Print the resolved chain, agents, variants, and node assignments without
+/// touching the engine or database. Useful for CI and debugging config.
+fn cmd_dry_run(project: &Path, base_url_override: Option<&str>) -> Result<()> {
+    use mad_orchestra::config::{AgentStore, ProjectConfig};
+
+    let mut cfg = ProjectConfig::load(project)?;
+    if let Some(url) = base_url_override {
+        cfg.model.base_url = url.to_string();
+    }
+    cfg.validate()?;
+
+    // --- model section ---
+    println!("== model ==");
+    println!("  base_url: {}", cfg.model.base_url);
+    println!("  model: {}", cfg.model.model);
+    println!("  temperature: {}", cfg.model.temperature);
+    println!("  max_tokens: {}", cfg.model.max_tokens);
+    println!("  streaming: {}", cfg.model.streaming);
+    if cfg.model.api_key.is_some() {
+        println!("  api_key: <set>");
+    }
+
+    // --- env overrides ---
+    for line in cfg.active_env_overrides().describe() {
+        println!("  (env) {line}");
+    }
+
+    // --- chain section ---
+    println!("\n== chain ({} iterations) ==", cfg.chain.iterations);
+    let stages = cfg.chain.stages();
+    for (i, stage) in stages.iter().enumerate() {
+        match stage {
+            mad_orchestra::config::Stage::One(role) => {
+                let sel = cfg.selection_of(role);
+                let variant = sel.and_then(|s| s.variant.as_deref());
+                let node = sel.and_then(|s| s.node.as_deref());
+                let temp = sel.and_then(|s| s.temperature);
+                let mt = sel.and_then(|s| s.max_tokens);
+                let mut parts = Vec::new();
+                if let Some(v) = variant {
+                    parts.push(format!("variant={v}"));
+                }
+                if let Some(n) = node {
+                    parts.push(format!("node={n}"));
+                }
+                if let Some(t) = temp {
+                    parts.push(format!("temp={t}"));
+                }
+                if let Some(mt) = mt {
+                    parts.push(format!("max_tokens={mt}"));
+                }
+                let extra = if parts.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", parts.join(", "))
+                };
+                println!("  stage {}: {role}{extra}", i + 1);
+            }
+            mad_orchestra::config::Stage::Group(roles) => {
+                println!("  stage {} (parallel): [{}]", i + 1, roles.join(", "));
+                for role in roles {
+                    let sel = cfg.selection_of(role);
+                    let variant = sel.and_then(|s| s.variant.as_deref());
+                    let node = sel.and_then(|s| s.node.as_deref());
+                    let temp = sel.and_then(|s| s.temperature);
+                    let mut parts = Vec::new();
+                    if let Some(v) = variant {
+                        parts.push(format!("variant={v}"));
+                    }
+                    if let Some(n) = node {
+                        parts.push(format!("node={n}"));
+                    }
+                    if let Some(t) = temp {
+                        parts.push(format!("temp={t}"));
+                    }
+                    let extra = if parts.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  ({})", parts.join(", "))
+                    };
+                    println!("    - {role}{extra}");
+                }
+            }
+        }
+    }
+
+    // --- nodes section ---
+    if !cfg.nodes.is_empty() {
+        println!("\n== nodes ==");
+        for (name, node) in &cfg.nodes {
+            println!("  {name}: {} (streaming={})", node.base_url, node.streaming);
+        }
+    }
+
+    // --- context budget ---
+    println!("\n== context ==");
+    println!(
+        "  note_max_chars={}, state_max_chars={}, state_max_entries={}, note_ttl={:?}",
+        cfg.context.note_max_chars,
+        cfg.context.state_max_chars,
+        cfg.context.state_max_entries,
+        cfg.context.note_ttl_iterations,
+    );
+
+    // --- retry ---
+    println!("\n== retry ==");
+    println!(
+        "  attempts={}, delay_ms={}",
+        cfg.retry.attempts, cfg.retry.delay_ms
+    );
+
+    // --- agent status ---
+    let workspace = workspace_for(project)?;
+    let agents_dir = workspace.join("agents");
+    if agents_dir.is_dir() {
+        let store = AgentStore::load(&agents_dir, &cfg)?;
+        let unknown = store.unknown_stage_roles(&cfg);
+        println!("\n== agents on disk ==");
+        for (name, desc) in store.roster() {
+            let sel = cfg.selection_of(&name);
+            let variant = sel.and_then(|s| s.variant.as_deref());
+            let has_variant = if let Some(v) = variant {
+                format!(" (variant: {v})")
+            } else {
+                String::new()
+            };
+            println!("  {name}{has_variant}: {desc}");
+        }
+        if !unknown.is_empty() {
+            println!(
+                "\n  WARNING: stages reference roles not on disk: {}",
+                unknown.join(", ")
+            );
+        }
+    } else {
+        println!("\n== agents on disk ==\n  (no agents/ directory)");
+    }
+
+    // --- warnings ---
+    let unused_agents = cfg.unused_agents();
+    let unused_nodes = cfg.unused_nodes();
+    if !unused_agents.is_empty()
+        || !unused_nodes.is_empty()
+        || cfg.warn_large_iterations().is_some()
+    {
+        println!("\n== warnings ==");
+        for role in &unused_agents {
+            println!("  [agents] `{role}` is not used by any chain stage");
+        }
+        for node in &unused_nodes {
+            println!("  [nodes] `{node}` is not selected by any agent");
+        }
+        if let Some(n) = cfg.warn_large_iterations() {
+            println!("  chain.iterations = {n} (unusually large)");
+        }
+    }
+
+    // Don't touch the DB or PLAN.md — dry-run is read-only.
     Ok(())
 }
 

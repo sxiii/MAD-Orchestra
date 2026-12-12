@@ -58,6 +58,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   as `runs --tokens`).
 - **Shell completions** — `mad-orchestra completions <shell>` prints a
   bash/zsh/fish completion script.
+- **Dry run** — `mad-orchestra run --dry-run` prints the resolved chain,
+  agents, variants, and node assignments without touching the engine or
+  database; useful for CI and config debugging.
 
 ## Try it in 30 seconds (no GPU needed)
 
@@ -105,6 +108,9 @@ cargo build --release
 
 # config-only check (parse + lint; no agents/, db, or engine — CI-friendly)
 ./target/release/mad-orchestra validate
+
+# preview the resolved chain without running anything
+./target/release/mad-orchestra run --dry-run
 
 # serve the read-only API (default 127.0.0.1:7878)
 ./target/release/mad-orchestra serve

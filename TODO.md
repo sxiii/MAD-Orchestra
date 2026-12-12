@@ -31,6 +31,8 @@ are listed at the bottom.
 - [x] `export --pretty/--compact` flag and `--out <file>` for the JSON dump (2026-12-12)
 - [x] `mad-orchestra runs` — filtered run listing (`--role`, `--iteration`,
       `--failed`, `--limit`, `--json`), via new `Db::query_runs` (2026-12-12)
+- [x] Pagination (`--offset`) for `runs`/`notes` listings on large databases —
+      `offset` field on `RunFilter`/`NoteFilter` + `page_clause` helper (2026-12-12)
 
 ## Deferred (by design)
 
@@ -52,6 +54,5 @@ are listed at the bottom.
 
 - [ ] Graceful SIGINT during `run`: stop after the current stage, keep committed state.
 
-- [ ] Pagination (`--offset`) for `runs`/`notes` listings on large databases.
 - [ ] Warn (not fail) when a chain stage references an unknown agent role.
 - [ ] Shell completions via `clap_complete` (`mad-orchestra completions <shell>`).

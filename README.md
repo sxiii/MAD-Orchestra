@@ -36,11 +36,11 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   external tooling; pretty by default (`--compact` for one line), `--out <file>`
   writes to a file instead of stdout.
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
-  filterable by `--to`, `--from`, `--iteration`, and `--limit`; `--json`
-  emits a machine-readable array.
-- **Run browsing** — `mad-orchestra runs` lists DB runs read-only,
-  filterable by `--role`, `--iteration`, `--failed`, and `--limit`; `--json`
-  emits a machine-readable array.
+  filterable by `--to`, `--from`, `--iteration`, and `--limit` (with `--offset`
+  for pagination); `--json` emits a machine-readable array.
+- **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
+  by `--role`, `--iteration`, `--failed`, and `--limit` (with `--offset` for
+  pagination); `--json` emits a machine-readable array.
 
 ## Try it in 30 seconds (no GPU needed)
 

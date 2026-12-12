@@ -54,6 +54,8 @@ pub struct NoteFilter<'a> {
     pub iteration: Option<u32>,
     /// Keep only the newest N matches.
     pub limit: Option<usize>,
+    /// Skip the newest N matches before `limit` applies (pagination).
+    pub offset: Option<usize>,
 }
 
 /// Filters for [`Db::query_runs`] — all optional, combined with AND.
@@ -68,6 +70,20 @@ pub struct RunFilter<'a> {
     pub failed: Option<bool>,
     /// Keep only the newest N matches.
     pub limit: Option<usize>,
+    /// Skip the newest N matches before `limit` applies (pagination).
+    pub offset: Option<usize>,
+}
+
+/// SQL `LIMIT`/`OFFSET` clause for a paginated query, newest-match ordering
+/// semantics: `offset` skips the newest rows first. `LIMIT -1` means "no cap"
+/// in SQLite, so `offset` alone still works.
+fn page_clause(limit: Option<usize>, offset: Option<usize>) -> Option<String> {
+    match (limit, offset) {
+        (Some(n), Some(o)) => Some(format!("LIMIT {n} OFFSET {o}")),
+        (None, Some(o)) => Some(format!("LIMIT -1 OFFSET {o}")),
+        (Some(n), None) => Some(format!("LIMIT {n}")),
+        (None, None) => None,
+    }
 }
 
 /// Persisted pipeline state (skip flags, iteration markers, digests).
@@ -375,7 +391,8 @@ impl Db {
 
     /// Filtered run listing for `mad-orchestra runs` (read-only). Newest
     /// first (same ordering as [`Db::all_runs`]); when `limit` is set, only
-    /// the newest `limit` matches are kept.
+    /// the newest `limit` matches are kept, and `offset` skips the newest
+    /// matches before that (pagination).
     pub fn query_runs(&self, filter: &RunFilter<'_>) -> Result<Vec<Run>> {
         let mut conds: Vec<String> = vec!["1=1".to_string()];
         let mut params: Vec<String> = Vec::new();
@@ -392,26 +409,14 @@ impl Db {
             // failed=true keeps ok=0 rows; failed=false keeps ok=1 rows.
             params.push(u8::from(!failed).to_string());
         }
-        let (sql, params) = match filter.limit {
-            Some(n) => (
-                format!(
-                    "SELECT id, iteration, stage, role, variant, ok, summary, error,
-                                    prompt_tokens, completion_tokens
-                             FROM runs WHERE {} ORDER BY id DESC LIMIT {n}",
-                    conds.join(" AND ")
-                ),
-                params,
-            ),
-            None => (
-                format!(
-                    "SELECT id, iteration, stage, role, variant, ok, summary, error,
-                                    prompt_tokens, completion_tokens
-                             FROM runs WHERE {} ORDER BY id DESC",
-                    conds.join(" AND ")
-                ),
-                params,
-            ),
-        };
+        let page = page_clause(filter.limit, filter.offset);
+        let sql = format!(
+            "SELECT id, iteration, stage, role, variant, ok, summary, error,
+                            prompt_tokens, completion_tokens
+                     FROM runs WHERE {} ORDER BY id DESC{}",
+            conds.join(" AND "),
+            page.as_deref().map(|c| format!(" {c}")).unwrap_or_default()
+        );
         let mut stmt = self.conn.prepare(&sql).context("preparing query_runs")?;
         let param_refs: Vec<&dyn rusqlite::types::ToSql> = params
             .iter()
@@ -449,7 +454,8 @@ impl Db {
     }
 
     /// Filtered note listing for `mad-orchestra notes` (read-only). Chronological
-    /// order; when `limit` is set, the newest `limit` matches are kept.
+    /// order; when `limit` is set, the newest `limit` matches are kept, and
+    /// `offset` skips the newest matches before that (pagination).
     /// `to` matches notes addressed to the role plus broadcasts (`to_role = ''`),
     /// same delivery semantics as [`Db::notes_for`].
     pub fn query_notes(&self, filter: &NoteFilter<'_>) -> Result<Vec<StoredNote>> {
@@ -471,15 +477,14 @@ impl Db {
             "SELECT id, iteration, from_role, to_role, body FROM notes WHERE {}",
             conds.join(" AND ")
         );
-        let (sql, params) = match filter.limit {
-            Some(n) => (
-                format!(
-                    "SELECT * FROM ({inner} ORDER BY iteration DESC, id DESC LIMIT {n})
-                     ORDER BY iteration ASC, id ASC"
-                ),
-                params,
-            ),
-            None => (format!("{inner} ORDER BY iteration ASC, id ASC"), params),
+        let page = page_clause(filter.limit, filter.offset);
+        let sql = if let Some(page) = &page {
+            format!(
+                "SELECT * FROM ({inner} ORDER BY iteration DESC, id DESC {page})
+                 ORDER BY iteration ASC, id ASC"
+            )
+        } else {
+            format!("{inner} ORDER BY iteration ASC, id ASC")
         };
         let mut stmt = self.conn.prepare(&sql).context("preparing query_notes")?;
         let param_refs: Vec<&dyn rusqlite::types::ToSql> = params
@@ -757,6 +762,29 @@ mod tests {
             .unwrap();
         assert_eq!(capped.len(), 1);
         assert_eq!(capped[0].body, "c");
+
+        // Offset skips the newest matches; result stays chronological.
+        let paged = db
+            .query_notes(&NoteFilter {
+                limit: Some(1),
+                offset: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(paged.len(), 1);
+        assert_eq!(paged[0].body, "b");
+
+        // Offset without limit skips only the newest matches.
+        let skipped = db
+            .query_notes(&NoteFilter {
+                offset: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            skipped.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
     }
 
     #[test]
@@ -836,6 +864,25 @@ mod tests {
             })
             .unwrap();
         assert_eq!(capped.iter().map(|r| r.id).collect::<Vec<_>>(), [3, 2]);
+
+        // Offset skips the newest matches; order stays newest first.
+        let paged = db
+            .query_runs(&RunFilter {
+                limit: Some(1),
+                offset: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(paged.iter().map(|r| r.id).collect::<Vec<_>>(), [2]);
+
+        // Offset without limit skips only the newest matches.
+        let skipped = db
+            .query_runs(&RunFilter {
+                offset: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(skipped.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 1]);
     }
 
     #[test]

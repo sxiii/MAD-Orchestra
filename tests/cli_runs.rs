@@ -102,3 +102,22 @@ fn runs_human_listing_and_empty_case() {
     let stdout = runs_cmd(dir.path(), &["--role", "nobody"]);
     assert!(stdout.contains("no runs match the filters"));
 }
+
+#[test]
+fn runs_offset_paginates() {
+    let dir = scaffold();
+    // --offset alone skips the newest match.
+    let stdout = runs_cmd(dir.path(), &["--json", "--offset", "1"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = runs.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["id"], 2);
+    assert_eq!(arr[1]["id"], 1);
+
+    // --limit with --offset paginates newest-first.
+    let stdout = runs_cmd(dir.path(), &["--json", "--limit", "1", "--offset", "1"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = runs.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], 2);
+}

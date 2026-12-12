@@ -56,6 +56,9 @@ enum Command {
         /// Keep only the newest N matches.
         #[arg(long)]
         limit: Option<usize>,
+        /// Skip the newest N matches before `--limit` applies (pagination).
+        #[arg(long)]
+        offset: Option<usize>,
         /// Emit JSON instead of the human-readable listing.
         #[arg(long)]
         json: bool,
@@ -77,6 +80,9 @@ enum Command {
         /// Keep only the newest N matches.
         #[arg(long)]
         limit: Option<usize>,
+        /// Skip the newest N matches before `--limit` applies (pagination).
+        #[arg(long)]
+        offset: Option<usize>,
         /// Emit JSON instead of the human-readable listing.
         #[arg(long)]
         json: bool,
@@ -147,16 +153,26 @@ async fn run() -> Result<()> {
             from,
             iteration,
             limit,
+            offset,
             json,
-        } => cmd_notes(&project, to, from, iteration, limit, json),
+        } => cmd_notes(&project, to, from, iteration, limit, offset, json),
         Command::Runs {
             project,
             role,
             iteration,
             failed,
             limit,
+            offset,
             json,
-        } => cmd_runs(&project, role.as_deref(), iteration, failed, limit, json),
+        } => cmd_runs(
+            &project,
+            role.as_deref(),
+            iteration,
+            failed,
+            limit,
+            offset,
+            json,
+        ),
         Command::Export {
             project,
             compact,
@@ -345,6 +361,7 @@ fn cmd_runs(
     iteration: Option<u32>,
     failed: bool,
     limit: Option<usize>,
+    offset: Option<usize>,
     json: bool,
 ) -> Result<()> {
     use mad_orchestra::db::RunFilter;
@@ -355,6 +372,7 @@ fn cmd_runs(
         iteration,
         failed: if failed { Some(true) } else { None },
         limit,
+        offset,
     };
     let runs = db.query_runs(&filter)?;
     if json {
@@ -376,6 +394,7 @@ fn cmd_notes(
     from: Option<String>,
     iteration: Option<u32>,
     limit: Option<usize>,
+    offset: Option<usize>,
     json: bool,
 ) -> Result<()> {
     use mad_orchestra::db::NoteFilter;
@@ -386,6 +405,7 @@ fn cmd_notes(
         from: from.as_deref(),
         iteration,
         limit,
+        offset,
     };
     let notes = db.query_notes(&filter)?;
     if json {

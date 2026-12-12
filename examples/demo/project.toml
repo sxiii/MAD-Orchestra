@@ -1,0 +1,18 @@
+# Demo project for MAD-Orchestra — runs against examples/fake_engine.py
+# (or point base_url at a real MAD-Engine instance).
+
+[model]
+base_url = "http://127.0.0.1:8099/v1"
+model = "qwen4-35b-a3b"
+temperature = 0.7
+max_tokens = 1024
+
+[chain]
+stages = ["manager", "developer", "tester", "deployer", "verifyer", "scorer", "critic"]
+iterations = 2
+
+[agents.manager]
+variant = "task-driven"
+
+[agents.scorer]
+variant = "strict"

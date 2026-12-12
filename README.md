@@ -20,6 +20,29 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions.
   tolerant parser fallback.
 - **Read-only HTTP API** — `/health`, `/runs`, `/notes` over Axum.
 
+## Try it in 30 seconds (no GPU needed)
+
+A fake MAD-Engine (`examples/fake_engine.py`) plus a demo project
+(`examples/demo/`, 7 agents with variants) let you exercise the whole
+orchestrator locally:
+
+```sh
+cargo build --release
+
+# terminal 1: start the fake engine
+python3 examples/fake_engine.py
+
+# terminal 2: run the demo
+./target/release/mad-orchestra run --project examples/demo/project.toml
+./target/release/mad-orchestra show --project examples/demo/project.toml
+cat examples/demo/STATE.md
+```
+
+You should see 2 iterations × 7 stages, notes flowing between agents
+(manager → developer → tester), the `task-driven`/`strict` variants in use,
+and one stage skipped in iteration 2 (the verifyer's `skip_next` flag).
+To clean up between runs: `rm examples/demo/orchestra.db* examples/demo/STATE.md`.
+
 ## Quick start
 
 ```sh

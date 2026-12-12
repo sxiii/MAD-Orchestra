@@ -53,6 +53,8 @@ are listed at the bottom.
 - [x] Env-var overrides for `[model] base_url` / `api_key` (`MAD_BASE_URL`,
       `MAD_API_KEY`) applied in `ProjectConfig::load`; `doctor`/`validate`/`run`
       report which values came from the environment (2026-12-12)
+- [x] Shell completions via `clap_complete` — `mad-orchestra completions
+      <shell>` prints a bash/zsh/fish/etc. script (2026-12-12)
 
 ## Deferred (by design)
 
@@ -88,3 +90,5 @@ are listed at the bottom.
 - [ ] Env-var overrides for `[nodes]` too (e.g. `MAD_NODE_<NAME>_URL`), so
       remote hosts stay out of project.toml like the `[model]` ones.
 - [ ] `doctor --fix` hints: suggest the exact project.toml edit per warning.
+- [ ] `run --max-iterations` one-shot cap: run at most N iterations from the
+      current DB state, for long projects driven interactively.

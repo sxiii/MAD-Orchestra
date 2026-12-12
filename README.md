@@ -52,6 +52,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 - **Run/score overview** — `mad-orchestra show` prints all runs, notes, and
   scores; `show --tokens` appends per-run token usage and a total line (same
   as `runs --tokens`).
+- **Shell completions** — `mad-orchestra completions <shell>` prints a
+  bash/zsh/fish completion script.
 
 ## Try it in 30 seconds (no GPU needed)
 
@@ -102,6 +104,9 @@ cargo build --release
 
 # serve the read-only API (default 127.0.0.1:7878)
 ./target/release/mad-orchestra serve
+
+# shell completions (bash/zsh/fish/…): install per your shell's docs
+./target/release/mad-orchestra completions bash
 ```
 
 ## Project layout

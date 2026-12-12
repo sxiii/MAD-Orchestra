@@ -138,6 +138,11 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:7878")]
         addr: String,
     },
+    /// Print a shell completion script (install it per your shell's docs).
+    Completions {
+        /// Target shell (e.g. bash, zsh, fish).
+        shell: clap_complete::Shell,
+    },
 }
 
 #[tokio::main]
@@ -202,7 +207,15 @@ async fn run() -> Result<()> {
             let db_path = db_path_for(&project)?;
             mad_orchestra::api::serve(&db_path, &addr).await
         }
+        Command::Completions { shell } => cmd_completions(shell),
     }
+}
+
+/// Print a completion script for the requested shell to stdout.
+fn cmd_completions(shell: clap_complete::Shell) -> Result<()> {
+    let mut cmd = <Cli as clap::CommandFactory>::command();
+    clap_complete::generate(shell, &mut cmd, "mad-orchestra", &mut std::io::stdout());
+    Ok(())
 }
 
 /// Workspace root for a project: its `root` key, else the config's directory.

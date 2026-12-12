@@ -47,6 +47,18 @@ enum RunSort {
     Role,
 }
 
+/// Sort order for the `notes` listing.
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq, Default)]
+enum NoteSort {
+    /// Default: chronological (oldest first).
+    #[default]
+    Id,
+    /// Reverse-chronological: newest iteration first.
+    Iteration,
+    /// Alphabetical by recipient role (broadcasts first), then newest first.
+    To,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Run the chain for the given project.
@@ -119,6 +131,9 @@ enum Command {
         /// Case-insensitive substring of the note body or recipient role.
         #[arg(long)]
         search: Option<String>,
+        /// Sort order for the listing (applied after `--limit`/`--offset`).
+        #[arg(long, value_enum, default_value = "id")]
+        sort: NoteSort,
         /// Keep only the newest N matches.
         #[arg(long)]
         limit: Option<usize>,
@@ -390,6 +405,7 @@ async fn run(cli: Cli) -> Result<()> {
             iteration,
             since,
             search,
+            sort,
             limit,
             offset,
             json,
@@ -402,6 +418,7 @@ async fn run(cli: Cli) -> Result<()> {
                 iteration,
                 since,
                 search: search.as_deref(),
+                sort,
                 limit,
                 offset,
                 json,
@@ -1136,6 +1153,7 @@ struct NotesArgs<'a> {
     iteration: Option<u32>,
     since: Option<u32>,
     search: Option<&'a str>,
+    sort: NoteSort,
     limit: Option<usize>,
     offset: Option<usize>,
     json: bool,
@@ -1155,7 +1173,14 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
         limit: args.limit,
         offset: args.offset,
     };
-    let notes = db.query_notes(&filter)?;
+    let mut notes = db.query_notes(&filter)?;
+    match args.sort {
+        NoteSort::Id => {}
+        NoteSort::Iteration => {
+            notes.sort_by(|a, b| b.iteration.cmp(&a.iteration).then(b.id.cmp(&a.id)))
+        }
+        NoteSort::To => notes.sort_by(|a, b| a.to_role.cmp(&b.to_role).then(b.id.cmp(&a.id))),
+    }
     if args.json {
         if args.total {
             let total = db.count_notes(&filter)?;

@@ -293,6 +293,13 @@ are listed at the bottom.
       `GET /export` both carry it, surviving the section filters
       (2026-12-12)
 
+## Done (2026-12-13)
+
+- [x] `notes --sort <id|iteration|to>` ordering, mirroring `runs --sort`
+      (client-side after pagination; chronological default, reverse-
+      chronological `iteration`, alphabetical-by-recipient `to`); CLI test
+      `notes_sort_orders_listings` (2026-12-13)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -338,12 +345,17 @@ are listed at the bottom.
 
 - [ ] `POST /api/agents/{role}/variants` bulk variant import (upload several
       variant files at once instead of one PUT each)
-- [ ] `notes --sort <id|iteration|to>` ordering, mirroring `runs --sort`
 - [ ] `run --resume` — continue the chain from the last committed iteration
       (read `state.iteration`) instead of restarting at 1, for crashed-run
       recovery without a full replay
 - [ ] `export --generated-at <fixed>` — pin the `generated_at` stamp for
       reproducible dumps (golden-file tests / diffable exports)
 - [ ] `serve --cors <origin>` — opt-in `Access-Control-Allow-Origin` header so
-      a separately-hosted UI can call the API without a proxy
+  a separately-hosted UI can call the API without a proxy
+- [ ] `scores --sort <id|iteration|score>` ordering, mirroring `runs --sort`
+      and `notes --sort`
+- [ ] `serve --read-only` — disable the `/api/*` write endpoints (run/config/
+      agents/notes/maintenance/reset) for monitor-only deployments
+- [ ] `run --stage-timeout <secs>` — per-stage timeout so one hung agent
+      doesn't stall the whole chain
 

@@ -108,6 +108,70 @@ fn notes_json_respects_filters() {
 }
 
 #[test]
+fn notes_sort_orders_listings() {
+    let dir = scaffold();
+
+    // Default is chronological (oldest first), --sort id matches it.
+    let stdout = notes_cmd(dir.path(), &["--json", "--sort", "id"]);
+    let notes: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let ids: Vec<i64> = notes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![1, 2, 3]);
+
+    // --sort iteration is reverse-chronological: newest iteration first,
+    // newest note first within an iteration.
+    let stdout = notes_cmd(dir.path(), &["--json", "--sort", "iteration"]);
+    let notes: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let ids: Vec<i64> = notes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![3, 2, 1]);
+
+    // --sort to is alphabetical by recipient (broadcast '' first), newest
+    // first within a recipient.
+    let stdout = notes_cmd(dir.path(), &["--json", "--sort", "to"]);
+    let notes: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let order: Vec<(String, i64)> = notes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            (
+                n["to_role"].as_str().unwrap().to_string(),
+                n["id"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            ("".into(), 2),
+            ("developer".into(), 1),
+            ("manager".into(), 3)
+        ]
+    );
+
+    // Text mode honors the sort too.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["notes", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--sort", "iteration"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let first = stdout.lines().next().unwrap();
+    assert!(first.contains("#3"), "newest note first: {first}");
+}
+
+#[test]
 fn notes_search_filters() {
     let dir = scaffold();
 

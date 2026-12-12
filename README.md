@@ -107,7 +107,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
   filterable by `--to`, `--from`, `--iteration`, `--since`, `--search`
   (case-insensitive body/recipient substring), and `--limit`
-  (with `--offset` for pagination); `--json` emits a machine-readable array,
+  (with `--offset` for pagination); `--sort id|iteration|to` reorders the
+  listing (chronological by default); `--json` emits a machine-readable array,
   or `{"total": N, "items": [...]}` with `--total` for paging consumers.
 - **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
   by `--role`, `--iteration`, `--failed`, `--since`, `--search` (summary/error

@@ -170,14 +170,19 @@ are listed at the bottom.
       (`POST /api/db/maintenance`), `MAD_UI_TOKEN` bearer/query gating for
       `/api/*` (2026-12-12)
 
-## Deferred (by design)
-
-- [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
-      layer; explicitly out of scope per ARCHITECTURE.md. Remote-node config
-      now exists, so this can layer on later without rework. Start only when
-      real second hardware is available.
-
-## New ideas (not committed)
+- [x] Runner: per-stage lifecycle events over SSE instead of polling the runs
+      table — `Pipeline::with_event_tx` emits `RunEvent`s
+      (IterationStarted/StageStarted/StageFinished) on a broadcast channel;
+      the SSE endpoint subscribes via `Runner::subscribe` and closes with a
+      final `done` status (2026-12-12)
+- [x] UI: variant create/rename/delete in the agents editor — plus editing
+      the selected variant's content (second textarea), a live event log on
+      the dashboard fed by the SSE stream, and `done` closes the stream
+      (2026-12-12)
+- [x] UI tests: pure helpers extracted to `ui/src/lib.rs` with host tests
+      (`cargo test`) and wasm-bindgen-test smoke tests
+      (`cargo test --target wasm32-unknown-unknown`, headless browser; CI
+      runs both) (2026-12-12)
 
 - [x] Web UI (phase 2): Leptos control center in `ui/` (CSR, wasm32) —
       dark theme; dashboard with live run status over the `/api/run/events`
@@ -187,10 +192,17 @@ are listed at the bottom.
       serves the built site alongside the API (embedded page stays as
       fallback); `ui/build.sh` (cargo + wasm-bindgen-cli, no cargo-leptos
       needed for CSR); CI builds the UI in a separate job (2026-12-12)
+
+## Deferred (by design)
+
+- [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
+      layer; explicitly out of scope per ARCHITECTURE.md. Remote-node config
+      now exists, so this can layer on later without rework. Start only when
+      real second hardware is available.
+
+## New ideas (not committed)
+
 - [ ] Web UI: pagination controls and a score trend chart.
 - [ ] `/scores` API filtering (`?role=`, `?iteration=`) like the other endpoints.
-- [ ] Runner: surface per-stage events (start/finish) over SSE instead of
-      polling the runs table.
-- [ ] UI: variant create/rename/delete in the agents editor, run options
-      (max_iterations/stop_on_error) in the dashboard start dialog.
-- [ ] UI: wasm-bindgen-test smoke tests for the api() helpers.
+- [ ] UI: run options (max_iterations/stop_on_error) in the dashboard start
+      dialog.

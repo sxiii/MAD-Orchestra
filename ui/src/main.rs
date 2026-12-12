@@ -4,6 +4,7 @@
 //! endpoints of `mad-orchestra serve`.
 
 use leptos::prelude::*;
+use mad_ui::{cell, event_label, with_token_in};
 use serde_json::{json, Value};
 use wasm_bindgen::{closure::Closure, JsCast};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
@@ -35,13 +36,7 @@ fn token() -> Option<String> {
 
 /// Append the token as a query param (EventSource cannot set headers).
 fn with_token(path: &str) -> String {
-    match token() {
-        Some(t) => {
-            let sep = if path.contains('?') { "&" } else { "?" };
-            format!("{path}{sep}token={t}")
-        }
-        None => path.to_string(),
-    }
+    with_token_in(path, token().as_deref())
 }
 
 /// JSON API call; `Err` carries the server's error text (or the status).
@@ -82,14 +77,6 @@ async fn api_raw(method: &str, path: &str, body: Option<&str>) -> Result<String,
         return Err(msg);
     }
     Ok(text)
-}
-
-fn cell(v: &Value) -> String {
-    match v {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -220,16 +207,40 @@ fn Dashboard() -> impl IntoView {
     };
     refresh();
 
-    // Live updates: every SSE event (run/status/done) triggers a refresh.
+    // Live updates: pipeline events stream in and land in the live log;
+    // `done` refreshes once more and closes the stream.
+    let (log, set_log) = signal(Vec::<String>::new());
+    let push_log = {
+        let set_log = set_log;
+        move |line: String| {
+            set_log.update(|v| {
+                v.push(line);
+                if v.len() > 8 {
+                    v.remove(0);
+                }
+            });
+        }
+    };
     {
-        let refresh = refresh;
+        let (refresh, push_log) = (refresh, push_log);
         if let Ok(es) = web_sys::EventSource::new(&with_token("/api/run/events")) {
-            let cb = Closure::wrap(Box::new(move |_: web_sys::MessageEvent| refresh())
-                as Box<dyn FnMut(web_sys::MessageEvent)>);
-            for ev in ["run", "status", "done"] {
-                let _ = es.add_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
+            let es_rc = std::rc::Rc::new(es);
+            for ev in ["iteration", "stage"] {
+                let cb = Closure::wrap(Box::new(move |m: web_sys::MessageEvent| {
+                    if let Some(data) = m.data().as_string() {
+                        push_log(event_label(&data));
+                    }
+                }) as Box<dyn FnMut(web_sys::MessageEvent)>);
+                let _ = es_rc.add_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
+                cb.forget();
             }
-            cb.forget(); // lives as long as the EventSource
+            let es_for_done = es_rc.clone();
+            let cb = Closure::wrap(Box::new(move |_: web_sys::MessageEvent| {
+                refresh();
+                es_for_done.close();
+            }) as Box<dyn FnMut(web_sys::MessageEvent)>);
+            let _ = es_rc.add_event_listener_with_callback("done", cb.as_ref().unchecked_ref());
+            cb.forget();
         }
     }
 
@@ -300,6 +311,15 @@ fn Dashboard() -> impl IntoView {
                     }
                 }}
                 {move || view! { <div class="msg">{msg.get()}</div> }}
+                {move || view! {
+                    <div class="mono dim" style="margin-top:.5rem">
+                        <For
+                            each=move || log.get()
+                            key=|l| l.clone()
+                            children=move |l| view! { <div>{l}</div> }
+                        />
+                    </div>
+                }}
             </div>
             <div class="panel">
                 <h2>"Recent runs"</h2>
@@ -393,7 +413,10 @@ fn Agents() -> impl IntoView {
     let (selected, set_selected) = signal(Option::<String>::None);
     let (desc, set_desc) = signal(String::new());
     let (variant, set_variant) = signal(String::new());
+    let (vtext, set_vtext) = signal(String::new());
     let (variants, set_variants) = signal(Vec::<(String, String)>::new());
+    let (new_variant, set_new_variant) = signal(String::new());
+    let (rename_to, set_rename_to) = signal(String::new());
     let (msg, set_msg) = signal(String::new());
 
     let load_roles = move || {
@@ -421,8 +444,8 @@ fn Agents() -> impl IntoView {
     load_roles();
 
     let load_role = move |name: String| {
-        let (set_desc, set_variant, set_variants, set_msg) =
-            (set_desc, set_variant, set_variants, set_msg);
+        let (set_desc, set_variant, set_vtext, set_variants, set_msg) =
+            (set_desc, set_variant, set_vtext, set_variants, set_msg);
         set_msg.set(String::new());
         spawn_local(async move {
             match api("GET", &format!("/api/agents/{name}"), None).await {
@@ -434,23 +457,24 @@ fn Agents() -> impl IntoView {
                         .map(|obj| obj.iter().map(|(k, val)| (k.clone(), cell(val))).collect())
                         .unwrap_or_default();
                     vs.sort();
-                    set_variant.set(vs.first().map(|(k, _)| k.clone()).unwrap_or_default());
+                    if let Some((first, content)) = vs.first() {
+                        set_variant.set(first.clone());
+                        set_vtext.set(content.clone());
+                    } else {
+                        set_variant.set(String::new());
+                        set_vtext.set(String::new());
+                    }
                     set_variants.set(vs);
                 }
                 Err(e) => set_msg.set(e),
             }
         });
     };
-    let save = move || {
-        let (selected, desc, variant, variants, set_msg) =
-            (selected, desc, variant, variants, set_msg);
+
+    // PUT a body for the selected role, then reload it.
+    let put_role = move |body: Value| {
+        let (selected, set_msg, load_role) = (selected, set_msg, load_role);
         let Some(role) = selected.get() else { return };
-        let body = json!({
-            "description": desc.get(),
-            "set_variants": { variant.get(): variants.get()
-                .iter().find(|(n, _)| *n == variant.get()).map(|(_, t)| t.clone())
-                .unwrap_or_default() },
-        });
         spawn_local(async move {
             match api(
                 "PUT",
@@ -459,10 +483,59 @@ fn Agents() -> impl IntoView {
             )
             .await
             {
-                Ok(_) => set_msg.set("saved".into()),
+                Ok(_) => {
+                    set_msg.set("saved".into());
+                    load_role(role);
+                }
                 Err(e) => set_msg.set(format!("failed: {e}")),
             }
         });
+    };
+
+    let save = move || {
+        let (desc, variant, vtext) = (desc, variant, vtext);
+        if variant.get().is_empty() {
+            set_msg.set("no variant selected — create one first".into());
+            return;
+        }
+        put_role(json!({
+            "description": desc.get(),
+            "set_variants": { variant.get(): vtext.get() },
+        }));
+    };
+    let create_variant = move || {
+        let (new_variant, vtext, set_new_variant) = (new_variant, vtext, set_new_variant);
+        let name = new_variant.get();
+        if name.is_empty() {
+            set_msg.set("enter a variant name first".into());
+            return;
+        }
+        put_role(json!({ "set_variants": { name: vtext.get() } }));
+        set_new_variant.set(String::new());
+    };
+    let rename_variant = move || {
+        let (variant, rename_to, vtext, set_rename_to) = (variant, rename_to, vtext, set_rename_to);
+        let (old, new) = (variant.get(), rename_to.get());
+        if new.is_empty() || new == old {
+            set_msg.set("enter a different variant name".into());
+            return;
+        }
+        put_role(json!({
+            "set_variants": { new: vtext.get() },
+            "delete_variants": [old],
+        }));
+        set_rename_to.set(String::new());
+    };
+    let delete_variant = move || {
+        let (variant, set_variant, set_vtext) = (variant, set_variant, set_vtext);
+        let old = variant.get();
+        if old.is_empty() {
+            set_msg.set("no variant selected".into());
+            return;
+        }
+        put_role(json!({ "delete_variants": [old] }));
+        set_variant.set(String::new());
+        set_vtext.set(String::new());
     };
     let delete_role = move || {
         let (selected, set_msg) = (selected, set_msg);
@@ -474,23 +547,16 @@ fn Agents() -> impl IntoView {
             }
         });
     };
-    let create = move || {
-        let (set_msg, set_selected) = (set_msg, set_selected);
-        spawn_local(async move {
-            match api(
-                "PUT",
-                "/api/agents/new-role",
-                Some(r#"{"description":"New role.\n"}"#),
-            )
-            .await
-            {
-                Ok(_) => {
-                    set_selected.set(Some("new-role".into()));
-                    set_msg.set("created `new-role` — rename by editing files if needed".into());
-                }
-                Err(e) => set_msg.set(format!("failed: {e}")),
+
+    // Select a variant pill: load its content into the editor.
+    let select_variant = {
+        let (variants, set_variant, set_vtext) = (variants, set_variant, set_vtext);
+        move |name: String| {
+            set_variant.set(name.clone());
+            if let Some((_, content)) = variants.get().into_iter().find(|(n, _)| *n == name) {
+                set_vtext.set(content.clone());
             }
-        });
+        }
     };
 
     view! {
@@ -527,21 +593,32 @@ fn Agents() -> impl IntoView {
                             }
                         }
                     />
-                    <button class="ghost" style="margin-top:.8rem" on:click=move |_| create()>
-                        "+ new role"
-                    </button>
                 </div>
                 <div class="panel">
                     <h2>"Editor"</h2>
                     <div class="row">
-                        <input prop:value=variant on:input=move |ev| set_variant.set(event_target_value(&ev)) placeholder="variant name" />
+                        <input
+                            prop:value=new_variant
+                            on:input=move |ev| set_new_variant.set(event_target_value(&ev))
+                            placeholder="new variant name"
+                        />
+                        <button class="ghost" on:click=move |_| create_variant()>
+                            "+ new variant"
+                        </button>
+                        <input
+                            prop:value=rename_to
+                            on:input=move |ev| set_rename_to.set(event_target_value(&ev))
+                            placeholder="rename to"
+                        />
+                        <button class="ghost" on:click=move |_| rename_variant()>"Rename →"</button>
+                        <button class="ghost" on:click=move |_| delete_variant()>"Delete variant"</button>
                     </div>
                     <div class="row">
                         <For
                             each=move || variants.get()
                             key=|(n, _)| n.clone()
                             children=move |(n, _)| {
-                                let (set_variant, variant) = (set_variant, variant);
+                                let (select_variant, variant) = (select_variant, variant);
                                 let click_name = n.clone();
                                 let class_name = n.clone();
                                 let label = n;
@@ -550,7 +627,7 @@ fn Agents() -> impl IntoView {
                                         class=move || {
                                             if variant.get() == class_name { "pill sel" } else { "pill" }
                                         }
-                                        on:click=move |_| set_variant.set(click_name.clone())
+                                        on:click=move |_| select_variant(click_name.clone())
                                     >
                                         {label}
                                     </span>
@@ -562,6 +639,13 @@ fn Agents() -> impl IntoView {
                         prop:value=desc
                         on:input=move |ev| set_desc.set(event_target_value(&ev))
                         placeholder="AGENT.md content"
+                    />
+                    <div class="dim" style="margin:.5rem 0 .2rem">"selected variant"</div>
+                    <textarea
+                        prop:value=vtext
+                        on:input=move |ev| set_vtext.set(event_target_value(&ev))
+                        placeholder="variant content (the selected one)"
+                        style="min-height:8rem"
                     />
                     <div class="row" style="margin-top:.7rem">
                         <button class="act" on:click=move |_| save()>"Save AGENT.md + variant"</button>

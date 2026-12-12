@@ -439,68 +439,62 @@ async fn run_stop(State(state): State<Arc<ApiState>>) -> axum::response::Respons
     }
 }
 
-/// `GET /api/run/events` — SSE stream: `run` events for each new run row,
-/// periodic `status` heartbeats while running, and a final `done` event with
-/// the summary when the run finishes (or immediately when idle).
+/// `GET /api/run/events` — SSE stream of live pipeline events (broadcast
+/// from the runner, no db polling): `iteration`/`stage` events while a run
+/// is active, then a final `done` event with the status summary; an idle
+/// runner gets `done` immediately and the stream closes.
 async fn run_events(
     State(state): State<Arc<ApiState>>,
 ) -> axum::response::Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>
 {
     use axum::response::sse::{KeepAlive, Sse};
-    use std::collections::VecDeque;
+    use tokio::sync::broadcast::error::RecvError;
     let state = state.clone();
-    let last_id = state
-        .db
-        .lock()
-        .unwrap()
-        .query_runs(&RunFilter::default())
-        .map(|runs| runs.iter().map(|r| r.id).max().unwrap_or(0))
-        .unwrap_or(0);
-    // Stream state: (last run id seen, final `done` emitted, queued events).
-    // Each tick produces a batch (new runs + status); queued events drain one
-    // per step so no batch is lost.
-    let stream = futures_util::stream::unfold(
-        (last_id, false, VecDeque::new()),
-        move |(mut last_id, sent_done, mut pending)| {
-            // Clone per step: the async block must not consume the Arc.
-            let state = state.clone();
-            async move {
-                if let Some(ev) = pending.pop_front() {
-                    return Some((Ok(ev), (last_id, sent_done, pending)));
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                let status = state.runner.status();
-                let mut events: Vec<Event> = Vec::new();
-                if let Ok(runs) = state.db.lock().unwrap().query_runs(&RunFilter::default()) {
-                    for r in runs.iter().rev() {
-                        if r.id > last_id {
-                            last_id = r.id;
-                            events.push(
-                                Event::default()
-                                    .event("run")
-                                    .data(serde_json::to_string(r).unwrap_or_default()),
-                            );
+    let rx = state.runner.subscribe();
+    // Stream state: (receiver, final `done` already sent).
+    let stream = futures_util::stream::unfold((rx, false), move |(mut rx, done_sent)| {
+        let state = state.clone();
+        async move {
+            loop {
+                match tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv()).await {
+                    // Live pipeline event: forward it tagged by kind.
+                    Ok(Ok(ev)) => {
+                        let name = match ev {
+                            crate::pipeline::RunEvent::IterationStarted { .. } => "iteration",
+                            crate::pipeline::RunEvent::StageStarted { .. }
+                            | crate::pipeline::RunEvent::StageFinished { .. } => "stage",
+                        };
+                        return Some((
+                            Ok(Event::default()
+                                .event(name)
+                                .data(serde_json::to_string(&ev).unwrap_or_default())),
+                            (rx, false),
+                        ));
+                    }
+                    // Lagging subscriber: skip the gap, keep streaming.
+                    Ok(Err(RecvError::Lagged(_))) => continue,
+                    // Channel closed: end the stream.
+                    Ok(Err(RecvError::Closed)) => return None,
+                    // Quiet tick: when idle, emit the final status once,
+                    // then close on the next quiet tick.
+                    Err(_) => {
+                        if state.runner.status().running {
+                            continue;
                         }
+                        if done_sent {
+                            return None;
+                        }
+                        let payload =
+                            serde_json::to_string(&state.runner.status()).unwrap_or_default();
+                        return Some((
+                            Ok(Event::default().event("done").data(payload)),
+                            (rx, true),
+                        ));
                     }
                 }
-                let payload = serde_json::to_string(&status).unwrap_or_default();
-                if status.running {
-                    events.push(Event::default().event("status").data(payload));
-                } else if sent_done {
-                    // Idle after the final event: close the stream.
-                    return None;
-                } else {
-                    // Run finished (or none active): emit the final status once.
-                    events.push(Event::default().event("done").data(payload));
-                }
-                let mut queued: VecDeque<Event> = events.into();
-                let Some(ev) = queued.pop_front() else {
-                    return None; // unreachable in practice; closes the stream safely
-                };
-                Some((Ok(ev), (last_id, sent_done || !status.running, queued)))
             }
-        },
-    );
+        }
+    });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 

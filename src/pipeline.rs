@@ -46,6 +46,26 @@ impl StageBench {
     }
 }
 
+/// Lifecycle event emitted by a running pipeline — the control center's
+/// live view consumes these over SSE instead of polling the runs table.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RunEvent {
+    IterationStarted {
+        iteration: u32,
+    },
+    StageStarted {
+        iteration: u32,
+        role: String,
+    },
+    StageFinished {
+        iteration: u32,
+        role: String,
+        ok: bool,
+        duration_ms: u64,
+    },
+}
+
 /// Report of a full pipeline run.
 #[derive(Debug, Default)]
 pub struct PipelineReport {
@@ -81,6 +101,9 @@ pub struct Pipeline<'a, E: Engine> {
     stop_on_error: bool,
     /// Commit PLAN.md/STATE.md to git after each iteration (opt-in).
     git_snapshot: bool,
+    /// Live event sink (control center); send failures (no/lagging
+    /// subscribers) are ignored.
+    event_tx: Option<tokio::sync::broadcast::Sender<RunEvent>>,
 }
 
 impl<'a, E: Engine> Pipeline<'a, E> {
@@ -110,6 +133,20 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             stop_flag: None,
             stop_on_error: false,
             git_snapshot: false,
+            event_tx: None,
+        }
+    }
+
+    /// Emit lifecycle events to `tx` (control-center live view).
+    pub fn with_event_tx(mut self, tx: tokio::sync::broadcast::Sender<RunEvent>) -> Self {
+        self.event_tx = Some(tx);
+        self
+    }
+
+    fn emit(&self, event: RunEvent) {
+        if let Some(tx) = &self.event_tx {
+            // Lagging subscribers are the consumer's problem, not the run's.
+            let _ = tx.send(event);
         }
     }
 
@@ -151,6 +188,7 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             let skip = self.skip_set(iteration)?;
             self.db.clear_state_keys(FLAG_PREFIX)?;
             info!(iteration, "starting chain iteration");
+            self.emit(RunEvent::IterationStarted { iteration });
             for stage in self.stages {
                 if self.stopped() {
                     warn!(iteration, "stop requested after current stage");
@@ -168,6 +206,10 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                         report.stages_skipped += 1;
                         continue;
                     }
+                    self.emit(RunEvent::StageStarted {
+                        iteration,
+                        role: one.clone(),
+                    });
                     match self
                         .run_stage(
                             iteration,
@@ -177,6 +219,12 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                         .await
                     {
                         Ok(out) => {
+                            self.emit(RunEvent::StageFinished {
+                                iteration,
+                                role: one.clone(),
+                                ok: out.ok,
+                                duration_ms: out.bench.duration_ms,
+                            });
                             report.benchmarks.push(out.bench);
                             if out.ok {
                                 report.stages_ok += 1;
@@ -200,6 +248,7 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                     // Group: run concurrently against a shared context
                     // snapshot. join_all (not JoinSet) keeps the futures on
                     // one task: they borrow &Db, which is single-threaded.
+                    let mut started_roles: Vec<String> = Vec::new();
                     let futs = roles.iter().enumerate().filter_map(|(idx, role)| {
                         if self.store.get(role).is_none() {
                             warn!(iteration, role = %role, "unknown agent role, skipping stage");
@@ -210,13 +259,27 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                             report.stages_skipped += 1;
                             None
                         } else {
+                            self.emit(RunEvent::StageStarted {
+                                iteration,
+                                role: role.clone(),
+                            });
+                            started_roles.push(role.clone());
                             Some(self.run_stage(iteration, idx as u32, role))
                         }
                     });
+                    // Materialize before moving `started_roles` (the lazy
+                    // filter_map borrows it while the futures run).
+                    let results = futures_util::future::join_all(futs).await;
                     let mut failed_here = false;
-                    for result in futures_util::future::join_all(futs).await {
+                    for (role, result) in started_roles.into_iter().zip(results) {
                         match result {
                             Ok(out) => {
+                                self.emit(RunEvent::StageFinished {
+                                    iteration,
+                                    role,
+                                    ok: out.ok,
+                                    duration_ms: out.bench.duration_ms,
+                                });
                                 report.benchmarks.push(out.bench);
                                 if out.ok {
                                     report.stages_ok += 1;
@@ -958,6 +1021,53 @@ stages = ["manager", "developer", "verifyer"]
         assert_eq!(report.benchmarks[0].iteration, 1);
         // MockEngine reports no usage; tok/s stays None.
         assert!(report.benchmarks[0].tok_per_sec().is_none());
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn lifecycle_events_are_emitted() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        let engine = registry(MockEngine::with_responses(vec![
+            result_json("a"),
+            result_json("b"),
+        ]));
+        let stages = vec![Stage::One("manager".into()), Stage::One("developer".into())];
+        let (tx, mut rx) = tokio::sync::broadcast::channel(64);
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            1,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        )
+        .with_event_tx(tx);
+        p.run().await.unwrap();
+
+        let mut kinds: Vec<String> = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            kinds.push(match ev {
+                RunEvent::IterationStarted { .. } => "iteration".to_string(),
+                RunEvent::StageStarted { role, .. } => format!("start:{role}"),
+                RunEvent::StageFinished { role, ok, .. } => {
+                    format!("finish:{role}:{ok}")
+                }
+            });
+        }
+        assert_eq!(
+            kinds,
+            [
+                "iteration",
+                "start:manager",
+                "finish:manager:true",
+                "start:developer",
+                "finish:developer:true",
+            ]
+        );
         std::fs::remove_dir_all(&f.dir).ok();
     }
 

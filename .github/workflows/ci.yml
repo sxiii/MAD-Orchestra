@@ -40,6 +40,12 @@ jobs:
         run: |
           V=$(awk '/^name = "wasm-bindgen"$/{f=1} f&&/^version/{gsub(/"/,"",$3); print $3; exit}' ui/Cargo.lock)
           cargo install wasm-bindgen-cli --version "$V" --locked
+      - name: UI host tests (pure helpers)
+        working-directory: ui
+        run: cargo test
+      - name: UI wasm tests (headless browser)
+        working-directory: ui
+        run: cargo test --target wasm32-unknown-unknown
       - name: Build control-center UI
         working-directory: ui
         run: ./build.sh

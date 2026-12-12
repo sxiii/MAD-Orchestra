@@ -13,7 +13,7 @@ use serde::Deserialize;
 use crate::config::{AgentStore, ProjectConfig};
 use crate::db::Db;
 use crate::engine::{EngineRegistry, RigEngine};
-use crate::pipeline::{ensure_plan_md, Pipeline};
+use crate::pipeline::{ensure_plan_md, Pipeline, RunEvent};
 
 /// Options for a controlled run (JSON body of `POST /api/run`).
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -65,15 +65,33 @@ struct Ctl {
 }
 
 /// Start/stop handle for the pipeline, shared by the API handlers.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Runner {
     ctl: Arc<Mutex<Ctl>>,
+    /// Live lifecycle events (the SSE endpoint subscribes instead of
+    /// polling the runs table).
+    events: tokio::sync::broadcast::Sender<RunEvent>,
+}
+
+impl Default for Runner {
+    fn default() -> Self {
+        let (events, _) = tokio::sync::broadcast::channel(256);
+        Self {
+            ctl: Arc::default(),
+            events,
+        }
+    }
 }
 
 impl Runner {
     /// Current status snapshot.
     pub fn status(&self) -> RunStatus {
         self.ctl.lock().unwrap().status.clone()
+    }
+
+    /// Subscribe to live run events (SSE endpoint).
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<RunEvent> {
+        self.events.subscribe()
     }
 
     /// Start a run of `project` unless one is active. Config errors surface
@@ -105,6 +123,7 @@ impl Runner {
         // the shared (Send) mutex.
         let project = project.to_path_buf();
         let task_ctl = self.ctl.clone();
+        let events = self.events.clone();
         std::thread::Builder::new()
             .name("mad-run".into())
             .spawn(move || {
@@ -113,7 +132,7 @@ impl Runner {
                     .build()
                     .context("building run runtime")
                     .unwrap();
-                let result = rt.block_on(run_project(&project, &opts, &stop));
+                let result = rt.block_on(run_project(&project, &opts, &stop, &events));
                 let mut ctl = task_ctl.lock().unwrap();
                 ctl.stop = None;
                 ctl.status.running = false;
@@ -149,6 +168,7 @@ async fn run_project(
     project: &std::path::Path,
     opts: &RunOptions,
     stop: &Arc<AtomicBool>,
+    events: &tokio::sync::broadcast::Sender<RunEvent>,
 ) -> Result<crate::pipeline::PipelineReport> {
     let mut cfg = ProjectConfig::load(project)?;
     if let Some(url) = &opts.base_url {
@@ -185,7 +205,8 @@ async fn run_project(
     )
     .with_stop_flag(stop.clone())
     .with_stop_on_error(opts.stop_on_error.unwrap_or(false))
-    .with_git_snapshot(cfg.snapshot.git);
+    .with_git_snapshot(cfg.snapshot.git)
+    .with_event_tx(events.clone());
     pipeline.run().await
 }
 
@@ -209,6 +230,39 @@ fn now_unix() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn runner_emits_live_events_and_completes() {
+        let dir = tempfile::tempdir().unwrap();
+        // Empty agents/ dir: the stage is skipped, the run finishes fast.
+        std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\niterations = 1\n",
+        )
+        .unwrap();
+        let runner = Runner::default();
+        let mut rx = runner.subscribe();
+        runner
+            .start(&dir.path().join("project.toml"), RunOptions::default())
+            .unwrap();
+        for _ in 0..200 {
+            if !runner.status().running {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!runner.status().running);
+        assert!(runner.status().summary.is_some());
+        let mut saw_iteration = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, RunEvent::IterationStarted { .. }) {
+                saw_iteration = true;
+            }
+        }
+        assert!(saw_iteration, "iteration event was never broadcast");
+    }
 
     #[test]
     fn idle_runner_reports_not_running() {

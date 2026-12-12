@@ -1,0 +1,3 @@
+# Run wasm tests through wasm-bindgen-test-runner (headless browser).
+[target.wasm32-unknown-unknown]
+runner = "wasm-bindgen-test-runner"

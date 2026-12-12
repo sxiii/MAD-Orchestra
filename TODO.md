@@ -244,6 +244,10 @@ are listed at the bottom.
 - [x] `POST /api/notes` — manually inject a note (to/body/from, lands on the
       current iteration); UI note composer in the data view (2026-12-12)
 
+- [x] `mad-orchestra scores` — CLI score listing mirroring `notes`/`runs`
+      (`--role`, `--iteration`, `--limit`, `--offset`, `--json`, `--total`) via
+      `Db::query_scores` + new `Db::count_scores`/`score_conds`
+      (tests/cli_scores.rs) (2026-12-12)
 - [x] SSE reconnect replay: `EventHub` (broadcast + bounded 512-event
       sequence-numbered buffer); `/api/run/events` accepts `Last-Event-ID`
       or `?last_id=`, replays missed buffered events before going live, and
@@ -259,5 +263,12 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-(nothing open — add new ideas here)
+- [ ] `export --notes-only` / `--runs-only` section filters, mirroring
+      `--tokens-only`, for targeted cost/audit dumps
+- [ ] `db prune --dry-run` — report how many rows *would* be dropped by
+      `--older-than <n>` without deleting
+- [ ] `serve --token-file <path>` — read `MAD_UI_TOKEN` from a file so long
+      tokens need not sit in the process environment
+- [ ] `run --only-iteration <n>` — re-run a single iteration for debugging
+      without rewinding the chain
 

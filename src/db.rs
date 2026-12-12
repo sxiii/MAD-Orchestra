@@ -174,6 +174,22 @@ fn note_conds(filter: &NoteFilter<'_>) -> (Vec<String>, Vec<String>) {
     (conds, params)
 }
 
+/// WHERE-clause builder shared by [`Db::query_scores`] and
+/// [`Db::count_scores`], so counts and listings never disagree.
+fn score_conds(filter: &ScoreFilter<'_>) -> (Vec<String>, Vec<String>) {
+    let mut conds: Vec<String> = vec!["1=1".to_string()];
+    let mut params: Vec<String> = Vec::new();
+    if let Some(role) = filter.role {
+        conds.push("role = ?".to_string());
+        params.push(role.to_string());
+    }
+    if let Some(iteration) = filter.iteration {
+        conds.push("iteration = ?".to_string());
+        params.push(iteration.to_string());
+    }
+    (conds, params)
+}
+
 /// SQL `LIMIT`/`OFFSET` clause for a paginated query, newest-match ordering
 /// semantics: `offset` skips the newest rows first. `LIMIT -1` means "no cap"
 /// in SQLite, so `offset` alone still works.
@@ -560,16 +576,7 @@ impl Db {
     /// Filtered score listing (read-only). Newest first, same pagination
     /// semantics as [`Db::query_runs`].
     pub fn query_scores(&self, filter: &ScoreFilter<'_>) -> Result<Vec<Score>> {
-        let mut conds: Vec<String> = vec!["1=1".to_string()];
-        let mut params: Vec<String> = Vec::new();
-        if let Some(role) = filter.role {
-            conds.push("role = ?".to_string());
-            params.push(role.to_string());
-        }
-        if let Some(iteration) = filter.iteration {
-            conds.push("iteration = ?".to_string());
-            params.push(iteration.to_string());
-        }
+        let (conds, params) = score_conds(filter);
         let page = page_clause(filter.limit, filter.offset);
         let sql = format!(
             "SELECT id, iteration, role, score FROM scores WHERE {} ORDER BY id DESC{}",
@@ -785,6 +792,20 @@ impl Db {
             .collect();
         stmt.query_row(param_refs.as_slice(), |r| r.get::<_, i64>(0))
             .context("counting notes")
+    }
+
+    /// Total matches for a score filter, ignoring `limit`/`offset` — same
+    /// semantics as [`Db::count_notes`], for paginated `--json` consumers.
+    pub fn count_scores(&self, filter: &ScoreFilter<'_>) -> Result<i64> {
+        let (conds, params) = score_conds(filter);
+        let sql = format!("SELECT COUNT(*) FROM scores WHERE {}", conds.join(" AND "));
+        let mut stmt = self.conn.prepare(&sql).context("preparing count_scores")?;
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params
+            .iter()
+            .map(|p| p as &dyn rusqlite::types::ToSql)
+            .collect();
+        stmt.query_row(param_refs.as_slice(), |r| r.get::<_, i64>(0))
+            .context("counting scores")
     }
 
     /// Wipe all pipeline data (runs, notes, scores, state) but keep the db
@@ -1007,6 +1028,26 @@ mod tests {
             .unwrap();
         assert_eq!(paged.len(), 1);
         assert_eq!(paged[0].role, "developer");
+
+        // Counts match the filters but ignore limit/offset.
+        assert_eq!(db.count_scores(&ScoreFilter::default()).unwrap(), 3);
+        assert_eq!(
+            db.count_scores(&ScoreFilter {
+                role: Some("manager"),
+                ..Default::default()
+            })
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            db.count_scores(&ScoreFilter {
+                limit: Some(1),
+                offset: Some(1),
+                ..Default::default()
+            })
+            .unwrap(),
+            3
+        );
     }
 
     #[test]

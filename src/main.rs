@@ -173,6 +173,31 @@ enum Command {
         #[arg(long)]
         tokens: bool,
     },
+    /// List scores from the project database (read-only).
+    Scores {
+        /// Path to project.toml.
+        #[arg(long, default_value = "project.toml")]
+        project: PathBuf,
+        /// Only scores of this role.
+        #[arg(long)]
+        role: Option<String>,
+        /// Only scores from this iteration.
+        #[arg(long)]
+        iteration: Option<u32>,
+        /// Keep only the newest N matches.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Skip the newest N matches before `--limit` applies (pagination).
+        #[arg(long)]
+        offset: Option<usize>,
+        /// Emit JSON instead of the human-readable listing.
+        #[arg(long)]
+        json: bool,
+        /// JSON output as `{"total": N, "items": [...]}` — the unpaginated
+        /// match count for paging consumers.
+        #[arg(long)]
+        total: bool,
+    },
     /// Dump runs, notes, and scores as JSON (for external tooling).
     Export {
         /// Path to project.toml.
@@ -383,6 +408,25 @@ async fn run(cli: Cli) -> Result<()> {
                 json,
                 total,
                 tokens,
+            },
+        ),
+        Command::Scores {
+            project,
+            role,
+            iteration,
+            limit,
+            offset,
+            json,
+            total,
+        } => cmd_scores(
+            &project,
+            &ScoresArgs {
+                role: role.as_deref(),
+                iteration,
+                limit,
+                offset,
+                json,
+                total,
             },
         ),
         Command::Export {
@@ -1097,6 +1141,55 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
     }
     if notes.is_empty() {
         println!("no notes match the filters");
+    }
+    Ok(())
+}
+
+/// Argument bundle for [`cmd_scores`] (kept in a struct to stay under the
+/// clippy argument-count limit).
+struct ScoresArgs<'a> {
+    role: Option<&'a str>,
+    iteration: Option<u32>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    json: bool,
+    total: bool,
+}
+
+fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
+    use mad_orchestra::db::ScoreFilter;
+
+    let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
+    let filter = ScoreFilter {
+        role: args.role,
+        iteration: args.iteration,
+        limit: args.limit,
+        offset: args.offset,
+    };
+    let scores = db.query_scores(&filter)?;
+    if args.json {
+        if args.total {
+            let total = db.count_scores(&filter)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "total": total,
+                    "items": scores,
+                }))?
+            );
+        } else {
+            println!("{}", serde_json::to_string_pretty(&scores)?);
+        }
+        return Ok(());
+    }
+    for s in &scores {
+        println!(
+            "  #{} iter{} {} score: {:.2}",
+            s.id, s.iteration, s.role, s.score
+        );
+    }
+    if scores.is_empty() {
+        println!("no scores match the filters");
     }
     Ok(())
 }

@@ -86,10 +86,132 @@ pub fn run_options_json(
     Ok(serde_json::Value::Object(opts))
 }
 
+/// One line of the dashboard benchmark list: `role: Nms (X tok/s)` when
+/// token usage was reported, else `role: Nms`.
+pub fn bench_line(b: &serde_json::Value) -> String {
+    let role = b
+        .get("role")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("?");
+    let ms = b
+        .get("duration_ms")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let tokens = b
+        .get("completion_tokens")
+        .and_then(serde_json::Value::as_u64);
+    match tokens {
+        Some(t) if t > 0 && ms > 0 => {
+            format!(
+                "{role}: {ms}ms ({:.1} tok/s)",
+                t as f64 / (ms as f64 / 1000.0)
+            )
+        }
+        _ => format!("{role}: {ms}ms"),
+    }
+}
+
+/// Score-trend sparkline: average scores per iteration (ascending) mapped
+/// to an SVG polyline `points` string in a `width x height` box. Returns
+/// `None` with fewer than two data points (nothing to draw).
+pub fn sparkline(scores: &[serde_json::Value], width: u32, height: u32) -> Option<String> {
+    use std::collections::BTreeMap;
+    let mut per_iter: BTreeMap<u64, (f64, u32)> = BTreeMap::new();
+    for s in scores {
+        let Some(iter) = s.get("iteration").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        let Some(score) = s.get("score").and_then(serde_json::Value::as_f64) else {
+            continue;
+        };
+        let entry = per_iter.entry(iter).or_default();
+        entry.0 += score;
+        entry.1 += 1;
+    }
+    if per_iter.len() < 2 || width == 0 || height == 0 {
+        return None;
+    }
+    let means: Vec<f64> = per_iter
+        .values()
+        .map(|(sum, n)| sum / f64::from(*n))
+        .collect();
+    let min = means.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max = means.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let span = max - min;
+    let n = means.len();
+    let pts: Vec<String> = means
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let x = if n == 1 {
+                0
+            } else {
+                (i as u32 * (width - 1)) / (n as u32 - 1)
+            };
+            // Equal values draw on the middle line; otherwise scale 0..1.
+            let t = if span > 0.0 { (v - min) / span } else { 0.5 };
+            let y = height - (t * height as f64) as u32;
+            format!("{x},{y}")
+        })
+        .collect();
+    Some(pts.join(" "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn bench_lines_show_tokens_per_sec_when_available() {
+        assert_eq!(
+            bench_line(&json!({"role": "manager", "duration_ms": 500, "completion_tokens": 100})),
+            "manager: 500ms (200.0 tok/s)"
+        );
+        assert_eq!(
+            bench_line(&json!({"role": "dev", "duration_ms": 12, "completion_tokens": null})),
+            "dev: 12ms"
+        );
+    }
+
+    #[test]
+    fn sparkline_needs_two_points() {
+        assert!(sparkline(&[], 100, 30).is_none());
+        assert!(sparkline(&[json!({"iteration": 1, "score": 0.5})], 100, 30).is_none());
+    }
+
+    #[test]
+    fn sparkline_maps_ascending_iterations() {
+        let scores = vec![
+            json!({"iteration": 2, "score": 0.9}),
+            json!({"iteration": 1, "score": 0.5}),
+        ];
+        let pts = sparkline(&scores, 100, 30).unwrap();
+        let coords: Vec<(u32, u32)> = pts
+            .split(' ')
+            .map(|p| {
+                let (x, y) = p.split_once(',').unwrap();
+                (x.parse().unwrap(), y.parse().unwrap())
+            })
+            .collect();
+        assert_eq!(coords.len(), 2);
+        // Ascending iteration order: iter 1 first (left), iter 2 last (right).
+        assert!(coords[0].0 < coords[1].0);
+        // Higher score draws higher on the screen (smaller y).
+        assert!(coords[0].1 > coords[1].1);
+    }
+
+    #[test]
+    fn sparkline_averages_roles_per_iteration() {
+        let scores = vec![
+            json!({"iteration": 1, "score": 0.2}),
+            json!({"iteration": 1, "score": 0.4}),
+            json!({"iteration": 2, "score": 1.0}),
+        ];
+        let pts = sparkline(&scores, 100, 10).unwrap();
+        // iter 1 averages 0.3 = min (t=0 -> y=10), iter 2 is 1.0 = max (y=0).
+        assert_eq!(pts, "0,10 99,0");
+    }
 
     #[test]
     fn run_options_omit_empty_fields() {

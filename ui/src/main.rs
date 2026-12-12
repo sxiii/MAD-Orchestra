@@ -4,7 +4,7 @@
 //! endpoints of `mad-orchestra serve`.
 
 use leptos::prelude::*;
-use mad_ui::{cell, event_label, run_options_json, with_token_in};
+use mad_ui::{bench_line, cell, event_label, run_options_json, sparkline, with_token_in};
 use serde_json::{json, Value};
 use wasm_bindgen::{closure::Closure, JsCast};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
@@ -330,16 +330,30 @@ fn Dashboard() -> impl IntoView {
                 {move || {
                     let s = status.get();
                     match (s.get("summary"), s.get("error").and_then(Value::as_str)) {
-                        (Some(sum), _) => view! {
-                            <div class="dim mono">
-                                {format!("last run: {} iterations, {} ok, {} failed, {} skipped",
-                                    sum.get("iterations_run").and_then(Value::as_u64).unwrap_or(0),
-                                    sum.get("stages_ok").and_then(Value::as_u64).unwrap_or(0),
-                                    sum.get("stages_failed").and_then(Value::as_u64).unwrap_or(0),
-                                    sum.get("stages_skipped").and_then(Value::as_u64).unwrap_or(0))}
-                            </div>
+                        (Some(sum), _) => {
+                            let benches: Vec<String> = sum
+                                .get("benchmarks")
+                                .and_then(Value::as_array)
+                                .map(|arr| arr.iter().map(bench_line).collect())
+                                .unwrap_or_default();
+                            view! {
+                                <>
+                                    <div class="dim mono">
+                                        {format!("last run: {} iterations, {} ok, {} failed, {} skipped",
+                                            sum.get("iterations_run").and_then(Value::as_u64).unwrap_or(0),
+                                            sum.get("stages_ok").and_then(Value::as_u64).unwrap_or(0),
+                                            sum.get("stages_failed").and_then(Value::as_u64).unwrap_or(0),
+                                            sum.get("stages_skipped").and_then(Value::as_u64).unwrap_or(0))}
+                                    </div>
+                                    <For
+                                        each=move || benches.clone()
+                                        key=|b| b.clone()
+                                        children=move |b| view! { <div class="dim mono">{b}</div> }
+                                    />
+                                </>
+                            }
+                            .into_any()
                         }
-                        .into_any(),
                         (None, Some(err)) => view! { <div class="fail">{err}</div> }.into_any(),
                         _ => view! { <span /> }.into_any(),
                     }
@@ -693,14 +707,20 @@ fn Agents() -> impl IntoView {
 }
 
 // ---------------------------------------------------------------------------
-// Data browser (single /export call)
+// Data browser (paginated runs + /export dump with a score-trend chart)
 // ---------------------------------------------------------------------------
+
+/// Runs per page in the data browser.
+const RUNS_PAGE_SIZE: usize = 25;
 
 #[component]
 fn Data() -> impl IntoView {
     let (dump, set_dump) = signal(Value::Null);
+    let (runs, set_runs) = signal(Vec::<Value>::new());
+    let (offset, set_offset) = signal(0usize);
+    let (has_more, set_has_more) = signal(false);
 
-    let load = move || {
+    let load_dump = move || {
         let set_dump = set_dump;
         spawn_local(async move {
             if let Ok(v) = api("GET", "/export", None).await {
@@ -708,7 +728,26 @@ fn Data() -> impl IntoView {
             }
         });
     };
-    load();
+    let load_runs = move |off: usize| {
+        let (set_runs, set_has_more, set_offset) = (set_runs, set_has_more, set_offset);
+        spawn_local(async move {
+            if let Ok(v) = api(
+                "GET",
+                &format!("/runs?limit={RUNS_PAGE_SIZE}&offset={off}"),
+                None,
+            )
+            .await
+            {
+                if let Some(arr) = v.get("runs").and_then(Value::as_array) {
+                    set_has_more.set(arr.len() == RUNS_PAGE_SIZE);
+                    set_runs.set(arr.clone());
+                    set_offset.set(off);
+                }
+            }
+        });
+    };
+    load_dump();
+    load_runs(0);
 
     let table = |section: &'static str, cols: [&'static str; 4]| {
         let dump = dump;
@@ -753,10 +792,90 @@ fn Data() -> impl IntoView {
     view! {
         <>
             <h2>"Runs / notes / scores"</h2>
-            <button class="ghost" on:click=move |_| load() style="margin-bottom:1rem">"Refresh"</button>
-            {table("runs", ["id", "iter", "role", "details"])}
+            <div class="panel">
+                <h2>"Score trend (avg per iteration)"</h2>
+                {move || {
+                    let scores: Vec<Value> = dump
+                        .get()
+                        .get("scores")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    match sparkline(&scores, 300, 40) {
+                        Some(points) => view! {
+                            <svg width="300" height="40" style="display:block">
+                                <polyline
+                                    points=points
+                                    fill="none"
+                                    stroke="#58a6ff"
+                                    stroke-width="2"
+                                />
+                            </svg>
+                        }
+                        .into_any(),
+                        None => view! { <span class="dim">"not enough scores yet"</span> }.into_any(),
+                    }
+                }}
+            </div>
+            <div class="panel">
+                <div class="row" style="justify-content:space-between">
+                    <h2 style="margin:0">"Runs"</h2>
+                    <span>
+                        <button
+                            class="ghost"
+                            on:click=move |_| {
+                                let off = offset.get();
+                                if off >= RUNS_PAGE_SIZE {
+                                    load_runs(off - RUNS_PAGE_SIZE);
+                                }
+                            }
+                        >
+                            "← Prev"
+                        </button>
+                        <button
+                            class="ghost"
+                            on:click=move |_| {
+                                let off = offset.get();
+                                if has_more.get() {
+                                    load_runs(off + RUNS_PAGE_SIZE);
+                                }
+                            }
+                        >
+                            "Next →"
+                        </button>
+                    </span>
+                </div>
+                <table>
+                    <tr><th>id</th><th>iter</th><th>role</th><th>status</th><th>summary / error</th></tr>
+                    <For
+                        each=move || runs.get()
+                        key=|r| r.get("id").and_then(Value::as_i64).unwrap_or_default()
+                        children=move |r| {
+                            let ok = r.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                            let text = r
+                                .get("error")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .unwrap_or_else(|| cell(r.get("summary").unwrap_or(&Value::Null)));
+                            view! {
+                                <tr>
+                                    <td class="mono">{cell(r.get("id").unwrap_or(&Value::Null))}</td>
+                                    <td class="mono">{cell(r.get("iteration").unwrap_or(&Value::Null))}</td>
+                                    <td>{cell(r.get("role").unwrap_or(&Value::Null))}</td>
+                                    <td class=if ok { "ok" } else { "fail" }>
+                                        {if ok { "ok" } else { "FAIL" }}
+                                    </td>
+                                    <td class="mono">{text}</td>
+                                </tr>
+                            }
+                        }
+                    />
+                </table>
+            </div>
             {table("notes", ["id", "iter", "from", "body"])}
             {table("scores", ["id", "iter", "role", "score"])}
+            <button class="ghost" on:click=move |_| load_dump()>"Refresh notes / scores"</button>
         </>
     }
 }
@@ -769,6 +888,8 @@ fn Data() -> impl IntoView {
 fn Maintenance() -> impl IntoView {
     let (msg, set_msg) = signal(String::new());
     let (older_than, set_older_than) = signal(String::new());
+    let (doctor_report, set_doctor_report) = signal(Option::<Value>::None);
+    let (stats_report, set_stats_report) = signal(Option::<Value>::None);
 
     let act = move |body: String| {
         let set_msg = set_msg;
@@ -778,6 +899,47 @@ fn Maintenance() -> impl IntoView {
                 Err(e) => set_msg.set(format!("failed: {e}")),
             }
         });
+    };
+
+    let run_doctor = {
+        let (set_doctor_report, set_msg) = (set_doctor_report, set_msg);
+        move || {
+            let (set_doctor_report, set_msg) = (set_doctor_report, set_msg);
+            spawn_local(async move {
+                match api("GET", "/api/doctor", None).await {
+                    Ok(v) => {
+                        set_msg.set(String::new());
+                        set_doctor_report.set(Some(v));
+                    }
+                    Err(e) => set_msg.set(format!("doctor failed: {e}")),
+                }
+            });
+        }
+    };
+    let load_stats = {
+        let set_stats_report = set_stats_report;
+        move || {
+            let set_stats_report = set_stats_report;
+            spawn_local(async move {
+                if let Ok(v) = api("GET", "/api/db/stats", None).await {
+                    set_stats_report.set(Some(v));
+                }
+            });
+        }
+    };
+    let stats_rows = {
+        let stats_report = stats_report;
+        move || {
+            stats_report
+                .get()
+                .and_then(|v| v.get("tables").and_then(Value::as_object).cloned())
+                .map(|obj| {
+                    obj.iter()
+                        .map(|(k, val)| (k.clone(), cell(val)))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        }
     };
 
     view! {
@@ -806,6 +968,77 @@ fn Maintenance() -> impl IntoView {
                     </button>
                 </div>
                 {move || view! { <div class="msg">{msg.get()}</div> }}
+            </div>
+            <div class="panel">
+                <h2>"Preflight (doctor)"</h2>
+                <div class="row">
+                    <button class="act" on:click=move |_| run_doctor()>"Run checks"</button>
+                    <span class="dim">"config, agents, and db health (no engine probe)"</span>
+                </div>
+                {move || match doctor_report.get() {
+                    Some(report) => {
+                        let checks: Vec<Value> = report
+                            .get("checks")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        view! {
+                            <div>
+                                <For
+                                    each=move || checks.clone()
+                                    key=|c| cell(c.get("message").unwrap_or(&Value::Null))
+                                    children=move |c| {
+                                        let severity = cell(c.get("severity").unwrap_or(&Value::Null));
+                                        let class = match severity.as_str() {
+                                            "ok" => "ok",
+                                            "warn" => "msg",
+                                            _ => "fail",
+                                        };
+                                        let message = cell(c.get("message").unwrap_or(&Value::Null));
+                                        let fix = c.get("fix").and_then(Value::as_str).map(str::to_string);
+                                        view! {
+                                            <div class={class}>
+                                                {format!("[{severity}] {message}")}
+                                                {fix.map(|f| view! { <div class="dim">"hint: " {f}</div> })}
+                                            </div>
+                                        }
+                                    }
+                                />
+                            </div>
+                        }
+                        .into_any()
+                    }
+                    None => view! { <span /> }.into_any(),
+                }}
+            </div>
+            <div class="panel">
+                <h2>"Database stats"</h2>
+                <div class="row">
+                    <button class="act" on:click=move |_| load_stats()>"Load stats"</button>
+                </div>
+                {move || match stats_report.get() {
+                    Some(v) => {
+                        let file_bytes = cell(v.get("db_file_bytes").unwrap_or(&Value::Null));
+                        let page_count = cell(v.get("page_count").unwrap_or(&Value::Null));
+                        let freelist = cell(v.get("freelist_count").unwrap_or(&Value::Null));
+                        let rows = stats_rows();
+                        view! {
+                            <div class="mono dim">
+                                <div>{format!("file: {file_bytes} bytes")}</div>
+                                <div>{format!("pages: {page_count} (free: {freelist})")}</div>
+                                <For
+                                    each=move || rows.clone()
+                                    key=|(k, _)| k.clone()
+                                    children=move |(k, val)| {
+                                        view! { <div>{format!("{k}: {val}")}</div> }
+                                    }
+                                />
+                            </div>
+                        }
+                        .into_any()
+                    }
+                    None => view! { <span /> }.into_any(),
+                }}
             </div>
         </>
     }

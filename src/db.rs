@@ -80,6 +80,19 @@ pub struct NoteFilter<'a> {
     pub offset: Option<usize>,
 }
 
+/// Filters for [`Db::query_scores`] — all optional, combined with AND.
+#[derive(Debug, Default)]
+pub struct ScoreFilter<'a> {
+    /// Role name (exact match).
+    pub role: Option<&'a str>,
+    /// Exact iteration.
+    pub iteration: Option<u32>,
+    /// Keep only the newest N matches.
+    pub limit: Option<usize>,
+    /// Skip the newest N matches before `limit` applies (pagination).
+    pub offset: Option<usize>,
+}
+
 /// Filters for [`Db::query_runs`] — all optional, combined with AND.
 #[derive(Debug, Default)]
 pub struct RunFilter<'a> {
@@ -544,6 +557,44 @@ impl Db {
         Ok(rows)
     }
 
+    /// Filtered score listing (read-only). Newest first, same pagination
+    /// semantics as [`Db::query_runs`].
+    pub fn query_scores(&self, filter: &ScoreFilter<'_>) -> Result<Vec<Score>> {
+        let mut conds: Vec<String> = vec!["1=1".to_string()];
+        let mut params: Vec<String> = Vec::new();
+        if let Some(role) = filter.role {
+            conds.push("role = ?".to_string());
+            params.push(role.to_string());
+        }
+        if let Some(iteration) = filter.iteration {
+            conds.push("iteration = ?".to_string());
+            params.push(iteration.to_string());
+        }
+        let page = page_clause(filter.limit, filter.offset);
+        let sql = format!(
+            "SELECT id, iteration, role, score FROM scores WHERE {} ORDER BY id DESC{}",
+            conds.join(" AND "),
+            page.as_deref().map(|c| format!(" {c}")).unwrap_or_default()
+        );
+        let mut stmt = self.conn.prepare(&sql).context("preparing query_scores")?;
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params
+            .iter()
+            .map(|p| p as &dyn rusqlite::types::ToSql)
+            .collect();
+        let rows = stmt
+            .query_map(param_refs.as_slice(), |r| {
+                Ok(Score {
+                    id: r.get(0)?,
+                    iteration: r.get(1)?,
+                    role: r.get(2)?,
+                    score: r.get(3)?,
+                })
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
     /// Filtered run listing for `mad-orchestra runs` (read-only). Newest
     /// first (same ordering as [`Db::all_runs`]); when `limit` is set, only
     /// the newest `limit` matches are kept, and `offset` skips the newest
@@ -905,6 +956,45 @@ mod tests {
             .unwrap(),
             3
         );
+    }
+
+    #[test]
+    fn query_scores_filters_and_paginates() {
+        let db = Db::open_memory().unwrap();
+        db.insert_score(1, "manager", 0.5).unwrap();
+        db.insert_score(1, "developer", 0.7).unwrap();
+        db.insert_score(2, "manager", 0.9).unwrap();
+
+        // No filter: newest first.
+        let all = db.query_scores(&ScoreFilter::default()).unwrap();
+        assert_eq!(all.iter().map(|s| s.id).collect::<Vec<_>>(), [3, 2, 1]);
+
+        // Role + iteration filters.
+        let mgr = db
+            .query_scores(&ScoreFilter {
+                role: Some("manager"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(mgr.iter().map(|s| s.score).collect::<Vec<_>>(), [0.9, 0.5]);
+        let iter1 = db
+            .query_scores(&ScoreFilter {
+                iteration: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(iter1.len(), 2);
+
+        // Pagination keeps the newest matches first.
+        let paged = db
+            .query_scores(&ScoreFilter {
+                limit: Some(1),
+                offset: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(paged.len(), 1);
+        assert_eq!(paged[0].role, "developer");
     }
 
     #[test]

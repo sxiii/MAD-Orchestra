@@ -198,6 +198,21 @@ are listed at the bottom.
       pure `run_options_json` helper (host + wasm tests; API test verifies
       the cap is applied) (2026-12-12)
 
+- [x] `/scores` API filtering (`?role=`, `?iteration=`, `?limit=`, `?offset=`)
+      via new `Db::query_scores` + `ScoreFilter` (2026-12-12)
+- [x] Web UI: pagination controls (runs page size 25 with Prev/Next over
+      `/runs?limit=&offset=`) and a score trend chart (inline SVG sparkline,
+      avg per iteration, pure `sparkline` helper with host+wasm tests)
+      (2026-12-12)
+- [x] `GET /api/doctor` — preflight checks (config/agents/db, no engine probe)
+      as JSON with problems/warnings counts; UI maintenance panel renders the
+      check list with fix hints (2026-12-12)
+- [x] `GET /api/db/stats` — db file size, page metrics, and table counts as
+      JSON; UI maintenance panel shows them (2026-12-12)
+- [x] Run summary carries per-stage benchmarks (`StageBench` list: latency +
+      token usage); dashboard renders `role: Nms (X tok/s)` lines via the pure
+      `bench_line` helper (host+wasm tests) (2026-12-12)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -207,6 +222,6 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] Web UI: pagination controls and a score trend chart.
-- [ ] `/scores` API filtering (`?role=`, `?iteration=`) like the other endpoints.
+- [ ] UI: notes browser pagination (runs are paginated; notes still dump whole).
+- [ ] `/api/runs` total count param so the UI can show exact page counts.
 

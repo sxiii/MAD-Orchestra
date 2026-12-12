@@ -32,6 +32,22 @@ fn run_options_build_and_validate() {
 }
 
 #[wasm_bindgen_test]
+fn bench_and_sparkline_helpers() {
+    assert_eq!(
+        mad_ui::bench_line(&serde_json::json!({
+            "role": "manager", "duration_ms": 250, "completion_tokens": 50
+        })),
+        "manager: 250ms (200.0 tok/s)"
+    );
+    let scores = vec![
+        serde_json::json!({"iteration": 1, "score": 0.4}),
+        serde_json::json!({"iteration": 2, "score": 0.8}),
+    ];
+    assert!(mad_ui::sparkline(&scores, 100, 20).is_some());
+    assert!(mad_ui::sparkline(&[], 100, 20).is_none());
+}
+
+#[wasm_bindgen_test]
 fn event_labels_describe_pipeline_events() {
     assert_eq!(
         mad_ui::event_label(r#"{"type":"stage_started","role":"manager"}"#),

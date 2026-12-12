@@ -182,6 +182,19 @@ pub struct RunQuery {
     pub since: Option<u32>,
 }
 
+/// Query parameters for `GET /scores`, mirroring [`crate::db::ScoreFilter`].
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ScoreQuery {
+    /// Role name (exact match).
+    pub role: Option<String>,
+    /// Exact iteration.
+    pub iteration: Option<u32>,
+    /// Keep only the newest N matches.
+    pub limit: Option<usize>,
+    /// Skip the newest N matches before `limit` applies (pagination).
+    pub offset: Option<usize>,
+}
+
 /// Query parameters for `GET /export`, mirroring the CLI `export` filters.
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct ExportQuery {
@@ -206,6 +219,8 @@ pub fn router(state: Arc<ApiState>) -> Router {
             get(agent_get).put(agent_put).delete(agent_delete),
         )
         .route("/db/maintenance", post(db_maintenance))
+        .route("/db/stats", get(db_stats))
+        .route("/doctor", get(doctor_api))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_token,
@@ -367,8 +382,22 @@ async fn notes(
     }))
 }
 
-async fn scores(State(state): State<std::sync::Arc<ApiState>>) -> Json<serde_json::Value> {
-    let scores = state.db.lock().unwrap().all_scores().unwrap_or_default();
+async fn scores(
+    State(state): State<Arc<ApiState>>,
+    Query(q): Query<ScoreQuery>,
+) -> Json<serde_json::Value> {
+    let filter = crate::db::ScoreFilter {
+        role: q.role.as_deref(),
+        iteration: q.iteration,
+        limit: q.limit,
+        offset: q.offset,
+    };
+    let scores = state
+        .db
+        .lock()
+        .unwrap()
+        .query_scores(&filter)
+        .unwrap_or_default();
     Json(serde_json::json!({
         "scores": scores.iter().map(|s| serde_json::json!({
             "id": s.id, "iteration": s.iteration, "role": s.role, "score": s.score,
@@ -795,6 +824,72 @@ async fn db_maintenance(
     }
 }
 
+/// `GET /api/db/stats` — db file size, page metrics, and per-table row
+/// counts (the `db stats` CLI output, machine-readable).
+async fn db_stats(State(state): State<Arc<ApiState>>) -> axum::response::Response {
+    let Some(workspace) = &state.workspace else {
+        return not_served();
+    };
+    let db_path = workspace.join("orchestra.db");
+    let db = state.db.lock().unwrap();
+    let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+    let pages = match db.page_info() {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("{e:#}") })),
+            )
+                .into_response()
+        }
+    };
+    let mut tables = serde_json::Map::new();
+    for (table, count) in db.table_counts().unwrap_or_default() {
+        tables.insert(table.to_string(), serde_json::json!(count));
+    }
+    Json(serde_json::json!({
+        "db_path": db_path.display().to_string(),
+        "db_file_bytes": size,
+        "page_size": pages.page_size,
+        "page_count": pages.page_count,
+        "freelist_count": pages.freelist_count,
+        "freelist_bytes": pages.freelist_bytes.max(0),
+        "tables": tables,
+    }))
+    .into_response()
+}
+
+/// `GET /api/doctor` — preflight checks (config, agents, db) as JSON; the
+/// engine probe is skipped, matching `doctor --no-engine`.
+async fn doctor_api(State(state): State<Arc<ApiState>>) -> axum::response::Response {
+    let Some(project) = &state.project else {
+        return not_served();
+    };
+    match crate::doctor::doctor(project, false) {
+        Ok(checks) => {
+            let problems = checks
+                .iter()
+                .filter(|c| c.severity == crate::doctor::Severity::Error)
+                .count();
+            let warnings = checks
+                .iter()
+                .filter(|c| c.severity == crate::doctor::Severity::Warn)
+                .count();
+            Json(serde_json::json!({
+                "checks": checks,
+                "problems": problems,
+                "warnings": warnings,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+    }
+}
+
 /// Bind and serve until the process is signalled. `project` is the
 /// project.toml path; the db is resolved from it (best-effort: a broken
 /// config still serves, falling back to the db next to the project file).
@@ -1060,6 +1155,118 @@ mod tests {
     }
 
     // --- control API tests -----------------------------------------------
+
+    #[tokio::test]
+    async fn scores_endpoint_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.insert_score(1, "manager", 0.5).unwrap();
+        db.insert_score(2, "developer", 0.9).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: None,
+        });
+
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/scores?role=manager",
+            &[],
+            "",
+        )
+        .await;
+        let scores = body["scores"].as_array().unwrap();
+        assert_eq!(scores.len(), 1);
+        assert_eq!(scores[0]["role"], "manager");
+
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/scores?iteration=2",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(body["scores"].as_array().unwrap()[0]["role"], "developer");
+
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/scores?limit=1&offset=1",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(body["scores"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn db_stats_and_doctor_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        // Empty agents dir: the manager stage warns (unknown role) instead
+        // of erroring on a missing agents/ directory.
+        std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.insert_run(
+            1,
+            0,
+            "manager",
+            None,
+            Ok(&crate::types::AgentResult {
+                summary: "s".into(),
+                next_hint: None,
+                notes: vec![],
+                score: None,
+                skip_next: vec![],
+                propose_agent: None,
+            }),
+            None,
+        )
+        .unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: None,
+        });
+
+        // Stats: file size, pages, table counts.
+        let (status, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/db/stats",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(body["db_file_bytes"].as_u64().unwrap() > 0);
+        assert!(body["page_count"].as_u64().unwrap() >= 1);
+        assert_eq!(body["tables"]["runs"], 1);
+
+        // Doctor: JSON check list with counts (config is valid; no agents
+        // dir means the manager stage warns, not errors).
+        let (status, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/doctor",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(body["checks"].as_array().unwrap().len() >= 2);
+        assert_eq!(body["problems"], 0);
+        assert!(body["warnings"].as_u64().unwrap() >= 1);
+    }
 
     /// Method+body request against the router; returns status, parsed JSON
     /// (or null), and the raw text body.

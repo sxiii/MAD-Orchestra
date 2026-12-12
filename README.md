@@ -48,26 +48,33 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `/export` over Axum, with every request logged (method, path, status).
   `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?since=`, `?limit=`,
   `?offset=`; `/notes` accepts `?to=`, `?from=`, `?iteration=`, `?since=`,
-  `?limit=`, `?offset=` (same filter semantics as the `runs`/`notes` CLI
-  commands); `/export` mirrors the CLI export JSON with `?role=`,
-  `?iteration=`, `?since=`. `GET /` serves a minimal embedded UI (runs
-  timeline, notes, scores) over the same endpoints.
+  `?limit=`, `?offset=`; `/scores` accepts `?role=`, `?iteration=`, `?limit=`,
+  `?offset=` (same filter semantics as the `runs`/`notes` CLI commands);
+  `/export` mirrors the CLI export JSON with `?role=`, `?iteration=`,
+  `?since=`. `GET /` serves a minimal embedded UI (runs timeline, notes,
+  scores) over the same endpoints.
 - **Control-center UI** — a Leptos (CSR, wasm) dark-theme app in `ui/`:
   dashboard with live run status over the SSE stream, start/stop buttons,
   and a start dialog with run options (`max_iterations`, `stop_on_error`,
   `base_url` override),
   pipeline/config editor, agents file editor (AGENT.md + variants), runs /
   notes / scores browser, and db maintenance actions — all over the Control
-  API. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served via
-  `serve --site ui/target/site`; the API keeps working alongside it.
+  API, a maintenance panel with preflight checks (`/api/doctor`) and db
+  stats (`/api/db/stats`), paginated runs browsing, and an inline score-trend
+  sparkline. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served
+  via `serve --site ui/target/site`; the API keeps working alongside it.
 - **Control API** — `serve` also runs the pipeline in-process: `POST
   /api/run` (start; `base_url`/`max_iterations`/`stop_on_error` options),
   `POST /api/run/stop` (graceful), `GET /api/run` (status), `GET
   /api/run/events` (SSE: `run`/`status`/`done` events), `GET/PUT /api/config`
   (project.toml editor with validation), `GET/PUT/DELETE /api/agents[/{role}]`
   (AGENT.md + variants), `POST /api/db/maintenance` (vacuum/analyze/integrity/
-  prune). `/api/*` is gated by `MAD_UI_TOKEN` (Bearer header or `?token=` for
-  EventSource) when set; a non-loopback bind without a token warns.
+  prune), `GET /api/db/stats` (file size, page metrics, table counts),
+  `GET /api/doctor` (preflight checks as JSON, no engine probe). Run status
+  and the SSE `done` event carry per-stage benchmarks (latency + tokens/sec
+  when reported). `/api/*` is gated by `MAD_UI_TOKEN` (Bearer header or
+  `?token=` for EventSource) when set; a non-loopback bind without a token
+  warns.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration) plus a self-describing `pipeline` section (resolved chain stages

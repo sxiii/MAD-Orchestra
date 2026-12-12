@@ -211,12 +211,14 @@ async fn run_project(
 }
 
 /// JSON summary of a finished run (status endpoint + SSE `done` event).
+/// Includes per-stage benchmarks (latency + token usage when reported).
 fn report_summary(report: &crate::pipeline::PipelineReport) -> serde_json::Value {
     serde_json::json!({
         "iterations_run": report.iterations_run,
         "stages_ok": report.stages_ok,
         "stages_failed": report.stages_failed,
         "stages_skipped": report.stages_skipped,
+        "benchmarks": report.benchmarks,
     })
 }
 

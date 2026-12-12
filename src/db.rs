@@ -340,6 +340,23 @@ impl Db {
             .context("reading schema version")
     }
 
+    /// `PRAGMA integrity_check` — returns the first result row ("ok" when the
+    /// database is healthy, otherwise a description of the first problem).
+    pub fn integrity_check(&self) -> Result<String> {
+        self.conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+            .context("running integrity check")
+    }
+
+    /// `VACUUM` — rebuild the database file to reclaim free pages after
+    /// deletes/rewrites. Cannot run inside a transaction (rusqlite's plain
+    /// `execute` satisfies that).
+    pub fn vacuum(&self) -> Result<()> {
+        self.conn
+            .execute_batch("VACUUM;")
+            .context("vacuuming database")
+    }
+
     /// Set a state key.
     pub fn set_state(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
@@ -1129,5 +1146,27 @@ mod tests {
     fn schema_version_stamped() {
         let db = Db::open_memory().unwrap();
         assert_eq!(db.schema_version().unwrap(), 1);
+    }
+
+    #[test]
+    fn integrity_check_ok_and_vacuum_runs() {
+        let db = Db::open_memory().unwrap();
+        assert_eq!(db.integrity_check().unwrap(), "ok");
+        // Insert then delete some rows so VACUUM has something to reclaim,
+        // then verify both maintenance calls succeed on a used database.
+        let ok = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+        db.conn
+            .execute("DELETE FROM runs WHERE id = 1", [])
+            .unwrap();
+        db.vacuum().unwrap();
+        assert_eq!(db.integrity_check().unwrap(), "ok");
     }
 }

@@ -1,0 +1,79 @@
+//! CLI test: `mad-orchestra db vacuum|integrity-check` maintenance commands.
+
+use mad_orchestra::{types::AgentResult, Db};
+
+/// Scaffold a project directory with a minimal project.toml and a db holding
+/// one run; returns the directory.
+fn scaffold() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "test"
+
+[chain]
+stages = ["manager"]
+iterations = 1
+"#,
+    )
+    .unwrap();
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let ok = AgentResult {
+        summary: "s".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+    dir
+}
+
+fn db_cmd(dir: &std::path::Path, action: &str) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["db", action, "--project"])
+        .arg(dir.join("project.toml"))
+        .output()
+        .expect("running mad-orchestra db")
+}
+
+#[test]
+fn integrity_check_reports_ok() {
+    let dir = scaffold();
+    let out = db_cmd(dir.path(), "integrity-check");
+    assert!(
+        out.status.success(),
+        "integrity-check failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("integrity check: ok"), "stdout: {stdout}");
+}
+
+#[test]
+fn vacuum_succeeds_and_reports_sizes() {
+    let dir = scaffold();
+    let out = db_cmd(dir.path(), "vacuum");
+    assert!(
+        out.status.success(),
+        "vacuum failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("vacuum complete"), "stdout: {stdout}");
+    assert!(stdout.contains("bytes"), "stdout: {stdout}");
+    // The database must still be healthy and usable afterwards.
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    assert_eq!(db.integrity_check().unwrap(), "ok");
+    assert_eq!(db.all_runs().unwrap().len(), 1);
+}
+
+#[test]
+fn unknown_action_is_rejected() {
+    let dir = scaffold();
+    let out = db_cmd(dir.path(), "defragment");
+    assert!(!out.status.success());
+}

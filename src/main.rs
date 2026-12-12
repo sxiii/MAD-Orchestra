@@ -16,6 +16,15 @@ struct Cli {
     command: Command,
 }
 
+/// Maintenance actions for the `db` subcommand.
+#[derive(clap::ValueEnum, Clone, Copy)]
+enum DbAction {
+    /// Rebuild the database file to reclaim free pages (`VACUUM`).
+    Vacuum,
+    /// Check database file health (`PRAGMA integrity_check`).
+    IntegrityCheck,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Run the chain for the given project.
@@ -130,6 +139,15 @@ enum Command {
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
     },
+    /// Maintain the project database: `vacuum` reclaims free pages,
+    /// `integrity-check` runs SQLite's PRAGMA integrity_check.
+    Db {
+        /// Path to project.toml.
+        #[arg(long, default_value = "project.toml")]
+        project: PathBuf,
+        /// Maintenance action to perform.
+        action: DbAction,
+    },
     /// Validate project.toml only (parse + lint; no agents/, db, or engine).
     Validate {
         /// Path to project.toml.
@@ -239,6 +257,7 @@ async fn run() -> Result<()> {
             out.as_deref(),
         ),
         Command::Reset { project } => cmd_reset(&project),
+        Command::Db { project, action } => cmd_db(&project, action),
         Command::Validate { project } => cmd_validate(&project),
         Command::Doctor { project, no_engine } => cmd_doctor(&project, !no_engine),
         Command::Serve { project, addr } => {
@@ -781,6 +800,50 @@ fn report_checks(checks: &[mad_orchestra::doctor::Check]) -> Result<()> {
     }
     println!("all checks passed");
     Ok(())
+}
+
+/// Run database maintenance: VACUUM (report file size before/after) or
+/// PRAGMA integrity_check (exit non-zero when the db reports a problem).
+fn cmd_db(project: &Path, action: DbAction) -> Result<()> {
+    let db_path = db_path_for(project)?;
+    let db = mad_orchestra::Db::open(&db_path)?;
+    match action {
+        DbAction::Vacuum => {
+            let before = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+            db.vacuum()?;
+            let after = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+            println!(
+                "vacuum complete ({} -> {} bytes)",
+                human_bytes(before),
+                human_bytes(after)
+            );
+        }
+        DbAction::IntegrityCheck => {
+            let result = db.integrity_check()?;
+            if result == "ok" {
+                println!("integrity check: ok");
+            } else {
+                anyhow::bail!("integrity check reported problems: {result}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Format a byte count for human output (B/KiB/MiB/GiB).
+fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} {}", UNITS[0])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 fn cmd_reset(project: &Path) -> Result<()> {

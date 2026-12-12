@@ -62,6 +62,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 - **Dry run** — `mad-orchestra run --dry-run` prints the resolved chain,
   agents, variants, and node assignments without touching the engine or
   database; useful for CI and config debugging.
+- **DB maintenance** — `mad-orchestra db vacuum` reclaims free pages (reports
+  file size before/after); `mad-orchestra db integrity-check` runs SQLite's
+  `PRAGMA integrity_check` and exits non-zero if the database is unhealthy.
 
 ## Try it in 30 seconds (no GPU needed)
 
@@ -112,6 +115,10 @@ cargo build --release
 
 # preview the resolved chain without running anything
 ./target/release/mad-orchestra run --dry-run
+
+# database maintenance (reclaim pages / health check)
+./target/release/mad-orchestra db vacuum
+./target/release/mad-orchestra db integrity-check
 
 # serve the read-only API (default 127.0.0.1:7878)
 ./target/release/mad-orchestra serve

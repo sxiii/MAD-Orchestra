@@ -236,20 +236,37 @@ fn Dashboard() -> impl IntoView {
     };
     let es_holder: std::rc::Rc<std::cell::RefCell<Option<std::rc::Rc<web_sys::EventSource>>>> =
         std::rc::Rc::default();
+    // Last SSE sequence id seen, sent back as ?last_id= on reconnect so the
+    // server replays anything missed while disconnected.
+    let last_event_id: std::rc::Rc<std::cell::RefCell<String>> = std::rc::Rc::default();
     let connect_sse: std::rc::Rc<dyn Fn()> = {
-        let (refresh, push_log, es_holder) = (refresh, push_log, es_holder.clone());
+        let (refresh, push_log, es_holder, last_event_id) =
+            (refresh, push_log, es_holder.clone(), last_event_id.clone());
         std::rc::Rc::new(move || {
             // Close a previous connection before opening a new one.
             if let Some(old) = es_holder.borrow_mut().take() {
                 old.close();
             }
-            let Ok(es) = web_sys::EventSource::new(&with_token("/api/run/events")) else {
+            let mut url = with_token("/api/run/events");
+            let seen = last_event_id.borrow();
+            if !seen.is_empty() {
+                url = if url.contains('?') {
+                    format!("{url}&last_id={seen}")
+                } else {
+                    format!("{url}?last_id={seen}")
+                };
+            }
+            drop(seen);
+            let Ok(es) = web_sys::EventSource::new(&url) else {
                 return;
             };
             let es_rc = std::rc::Rc::new(es);
             *es_holder.borrow_mut() = Some(es_rc.clone());
             for ev in ["iteration", "stage"] {
+                let last_event_id = last_event_id.clone();
                 let cb = Closure::wrap(Box::new(move |m: web_sys::MessageEvent| {
+                    // Remember the sequence id for replay on reconnect.
+                    *last_event_id.borrow_mut() = m.last_event_id();
                     if let Some(data) = m.data().as_string() {
                         push_log(event_label(&data));
                     }

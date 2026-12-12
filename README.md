@@ -66,7 +66,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   notes browsing with exact page counts (`?total=true`), an inline
   score-trend sparkline, expandable per-run rows (full summary/error/
   variant/tokens on click), and a note composer (`POST /api/notes`); the
-  SSE stream reconnects automatically so every run streams live. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served
+  SSE stream reconnects automatically (with `Last-Event-ID` replay of missed
+  events) so every run streams live. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served
   via `serve --site ui/target/site`; the API keeps working alongside it.
 - **Control API** — `serve` also runs the pipeline in-process: `POST
   /api/run` (start; `base_url`/`max_iterations`/`stop_on_error` options),

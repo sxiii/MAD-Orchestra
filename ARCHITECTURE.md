@@ -72,9 +72,12 @@ project.toml                  # per-project chain + chosen variants
   current stage finishes, committed state is kept); SIGINT/ctrl_c during
   `serve` requests the same stop and drains the run before exiting.
 - **Event flow** — the pipeline emits `RunEvent`s (iteration/stage
-  start/finish) on a broadcast channel; `GET /api/run/events` (SSE)
-  subscribes directly instead of polling the runs table, and closes with a
-  final `done` status event.
+  start/finish) through an `EventHub`: a broadcast channel plus a bounded,
+  sequence-numbered replay buffer (512 events). `GET /api/run/events` (SSE)
+  subscribes directly instead of polling the runs table, carries event ids,
+  and is reconnect-safe: `Last-Event-ID` (or `?last_id=`) replays buffered
+  events missed while disconnected, and lagged subscribers catch up from the
+  buffer. The stream closes with a final `done` status event.
 - **Write endpoints** — config editor (`PUT /api/config`, validated with
   line/col hints before writing), agents CRUD (`/api/agents`), maintenance
   (`/api/db/maintenance`, `/api/db/stats`), preflight (`/api/doctor`),

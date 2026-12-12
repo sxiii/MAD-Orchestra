@@ -66,6 +66,72 @@ pub enum RunEvent {
     },
 }
 
+/// How many recent events the replay buffer keeps (SSE reconnect support).
+const REPLAY_BUFFER: usize = 512;
+
+/// Event sink: broadcasts lifecycle events live **and** keeps a bounded,
+/// sequence-numbered buffer so reconnecting SSE clients (`Last-Event-ID` or
+/// `?last_id=`) can replay what they missed.
+/// Replay buffer state: next sequence id + the buffered events.
+#[derive(Default)]
+struct BufferState {
+    seq: u64,
+    events: std::collections::VecDeque<(u64, RunEvent)>,
+}
+
+#[derive(Clone)]
+pub struct EventHub {
+    tx: tokio::sync::broadcast::Sender<(u64, RunEvent)>,
+    buffer: Arc<std::sync::Mutex<BufferState>>,
+}
+
+impl Default for EventHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EventHub {
+    pub fn new() -> Self {
+        let (tx, _) = tokio::sync::broadcast::channel(256);
+        Self {
+            tx,
+            buffer: Arc::default(),
+        }
+    }
+
+    /// Emit an event: assign a sequence id, buffer it for replay, and
+    /// broadcast (lagging subscribers are the consumer's problem).
+    pub fn emit(&self, event: RunEvent) {
+        let mut buf = self.buffer.lock().unwrap();
+        buf.seq += 1;
+        let id = buf.seq;
+        buf.events.push_back((id, event.clone()));
+        while buf.events.len() > REPLAY_BUFFER {
+            buf.events.pop_front();
+        }
+        drop(buf);
+        let _ = self.tx.send((id, event));
+    }
+
+    /// Subscribe to live events (each carries its sequence id).
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<(u64, RunEvent)> {
+        self.tx.subscribe()
+    }
+
+    /// Buffered events with id > `after`, oldest first — the SSE replay set.
+    pub fn replay_since(&self, after: u64) -> Vec<(u64, RunEvent)> {
+        self.buffer
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .filter(|(id, _)| *id > after)
+            .cloned()
+            .collect()
+    }
+}
+
 /// Report of a full pipeline run.
 #[derive(Debug, Default)]
 pub struct PipelineReport {
@@ -103,7 +169,7 @@ pub struct Pipeline<'a, E: Engine> {
     git_snapshot: bool,
     /// Live event sink (control center); send failures (no/lagging
     /// subscribers) are ignored.
-    event_tx: Option<tokio::sync::broadcast::Sender<RunEvent>>,
+    event_tx: Option<EventHub>,
 }
 
 impl<'a, E: Engine> Pipeline<'a, E> {
@@ -137,16 +203,15 @@ impl<'a, E: Engine> Pipeline<'a, E> {
         }
     }
 
-    /// Emit lifecycle events to `tx` (control-center live view).
-    pub fn with_event_tx(mut self, tx: tokio::sync::broadcast::Sender<RunEvent>) -> Self {
-        self.event_tx = Some(tx);
+    /// Emit lifecycle events to `hub` (control-center live view + replay).
+    pub fn with_event_tx(mut self, hub: EventHub) -> Self {
+        self.event_tx = Some(hub);
         self
     }
 
     fn emit(&self, event: RunEvent) {
-        if let Some(tx) = &self.event_tx {
-            // Lagging subscribers are the consumer's problem, not the run's.
-            let _ = tx.send(event);
+        if let Some(hub) = &self.event_tx {
+            hub.emit(event);
         }
     }
 
@@ -1024,6 +1089,53 @@ stages = ["manager", "developer", "verifyer"]
         std::fs::remove_dir_all(&f.dir).ok();
     }
 
+    #[test]
+    fn event_hub_buffers_and_replays() {
+        let hub = EventHub::new();
+        let mut rx = hub.subscribe();
+        hub.emit(RunEvent::IterationStarted { iteration: 1 });
+        hub.emit(RunEvent::StageStarted {
+            iteration: 1,
+            role: "manager".into(),
+        });
+        hub.emit(RunEvent::StageFinished {
+            iteration: 1,
+            role: "manager".into(),
+            ok: true,
+            duration_ms: 5,
+        });
+
+        // Live subscribers saw all three, in order, with increasing ids.
+        let mut ids = Vec::new();
+        while let Ok((id, _)) = rx.try_recv() {
+            ids.push(id);
+        }
+        assert_eq!(ids, [1, 2, 3]);
+
+        // Replay: everything after id 1, oldest first.
+        let replay = hub.replay_since(1);
+        assert_eq!(replay.len(), 2);
+        assert_eq!(replay[0].0, 2);
+        // Replay from 0 returns everything; beyond the end is empty.
+        assert_eq!(hub.replay_since(0).len(), 3);
+        assert!(hub.replay_since(3).is_empty());
+    }
+
+    #[test]
+    fn event_hub_buffer_is_bounded() {
+        let hub = EventHub::new();
+        for i in 0..(REPLAY_BUFFER as u64 + 50) {
+            hub.emit(RunEvent::IterationStarted {
+                iteration: i as u32,
+            });
+        }
+        // Only the newest REPLAY_BUFFER events survive; the oldest were dropped.
+        let replay = hub.replay_since(0);
+        assert_eq!(replay.len(), REPLAY_BUFFER);
+        assert_eq!(replay[0].0, 51); // ids 1..=50 were trimmed
+        assert_eq!(replay.last().unwrap().0, REPLAY_BUFFER as u64 + 50);
+    }
+
     #[tokio::test]
     async fn lifecycle_events_are_emitted() {
         let f = fixture();
@@ -1033,7 +1145,8 @@ stages = ["manager", "developer", "verifyer"]
             result_json("b"),
         ]));
         let stages = vec![Stage::One("manager".into()), Stage::One("developer".into())];
-        let (tx, mut rx) = tokio::sync::broadcast::channel(64);
+        let hub = EventHub::new();
+        let mut rx = hub.subscribe();
         let mut p = Pipeline::new(
             &db,
             &engine,
@@ -1045,11 +1158,11 @@ stages = ["manager", "developer", "verifyer"]
             ContextConfig::default(),
             no_retry(),
         )
-        .with_event_tx(tx);
+        .with_event_tx(hub);
         p.run().await.unwrap();
 
         let mut kinds: Vec<String> = Vec::new();
-        while let Ok(ev) = rx.try_recv() {
+        while let Ok((_id, ev)) = rx.try_recv() {
             kinds.push(match ev {
                 RunEvent::IterationStarted { .. } => "iteration".to_string(),
                 RunEvent::StageStarted { role, .. } => format!("start:{role}"),

@@ -514,62 +514,114 @@ async fn run_stop(State(state): State<Arc<ApiState>>) -> axum::response::Respons
     }
 }
 
+/// Query parameters for `GET /api/run/events`.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct EventsQuery {
+    /// Replay buffered events after this sequence id (the standard
+    /// `Last-Event-ID` header takes precedence when present).
+    pub last_id: Option<u64>,
+}
+
+/// SSE event for a pipeline lifecycle event, tagged by kind and carrying
+/// its sequence id (browsers echo it back as `Last-Event-ID` on reconnect).
+fn sse_event(id: u64, ev: &crate::pipeline::RunEvent) -> Event {
+    let name = match ev {
+        crate::pipeline::RunEvent::IterationStarted { .. } => "iteration",
+        crate::pipeline::RunEvent::StageStarted { .. }
+        | crate::pipeline::RunEvent::StageFinished { .. } => "stage",
+    };
+    Event::default()
+        .id(id.to_string())
+        .event(name)
+        .data(serde_json::to_string(ev).unwrap_or_default())
+}
+
 /// `GET /api/run/events` — SSE stream of live pipeline events (broadcast
-/// from the runner, no db polling): `iteration`/`stage` events while a run
-/// is active, then a final `done` event with the status summary; an idle
-/// runner gets `done` immediately and the stream closes.
+/// from the runner, no db polling). Reconnect-safe: buffered events after
+/// the resume point (`Last-Event-ID` header or `?last_id=`) are replayed
+/// before going live, and a lagged subscriber catches up from the replay
+/// buffer instead of dropping the gap. Closes with a final `done` status
+/// event when the runner is idle.
 async fn run_events(
     State(state): State<Arc<ApiState>>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<EventsQuery>,
 ) -> axum::response::Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>
 {
     use axum::response::sse::{KeepAlive, Sse};
+    use std::collections::VecDeque;
     use tokio::sync::broadcast::error::RecvError;
     let state = state.clone();
+    // Resume point: the standard Last-Event-ID header wins over the query.
+    let last_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .or(q.last_id)
+        .unwrap_or(0);
     let rx = state.runner.subscribe();
-    // Stream state: (receiver, final `done` already sent).
-    let stream = futures_util::stream::unfold((rx, false), move |(mut rx, done_sent)| {
-        let state = state.clone();
-        async move {
-            loop {
-                match tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv()).await {
-                    // Live pipeline event: forward it tagged by kind.
-                    Ok(Ok(ev)) => {
-                        let name = match ev {
-                            crate::pipeline::RunEvent::IterationStarted { .. } => "iteration",
-                            crate::pipeline::RunEvent::StageStarted { .. }
-                            | crate::pipeline::RunEvent::StageFinished { .. } => "stage",
-                        };
-                        return Some((
-                            Ok(Event::default()
-                                .event(name)
-                                .data(serde_json::to_string(&ev).unwrap_or_default())),
-                            (rx, false),
-                        ));
+    // Replay anything buffered after the resume point before going live.
+    let replay = state.runner.replay_since(last_id);
+    let last_seen = replay.iter().map(|(id, _)| *id).max().unwrap_or(last_id);
+    let pending: VecDeque<Event> = replay
+        .into_iter()
+        .map(|(id, ev)| sse_event(id, &ev))
+        .collect();
+    let stream = futures_util::stream::unfold(
+        (rx, false, pending, last_seen),
+        move |(mut rx, done_sent, mut pending, mut last_seen)| {
+            let state = state.clone();
+            async move {
+                loop {
+                    // Drain replayed/queued events first.
+                    if let Some(ev) = pending.pop_front() {
+                        return Some((Ok(ev), (rx, done_sent, pending, last_seen)));
                     }
-                    // Lagging subscriber: skip the gap, keep streaming.
-                    Ok(Err(RecvError::Lagged(_))) => continue,
-                    // Channel closed: end the stream.
-                    Ok(Err(RecvError::Closed)) => return None,
-                    // Quiet tick: when idle, emit the final status once,
-                    // then close on the next quiet tick.
-                    Err(_) => {
-                        if state.runner.status().running {
-                            continue;
+                    match tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv())
+                        .await
+                    {
+                        // Live pipeline event: forward it with its id.
+                        Ok(Ok((id, ev))) => {
+                            last_seen = id;
+                            return Some((
+                                Ok(sse_event(id, &ev)),
+                                (rx, done_sent, pending, last_seen),
+                            ));
                         }
-                        if done_sent {
-                            return None;
+                        // Lagged: the replay buffer covers the gap — replace
+                        // the queue with everything after the last seen id.
+                        Ok(Err(RecvError::Lagged(_))) => {
+                            pending.clear();
+                            for (id, ev) in state.runner.replay_since(last_seen) {
+                                if id > last_seen {
+                                    last_seen = id;
+                                    pending.push_back(sse_event(id, &ev));
+                                }
+                            }
                         }
-                        let payload =
-                            serde_json::to_string(&state.runner.status()).unwrap_or_default();
-                        return Some((
-                            Ok(Event::default().event("done").data(payload)),
-                            (rx, true),
-                        ));
+                        // Channel closed: end the stream.
+                        Ok(Err(RecvError::Closed)) => return None,
+                        // Quiet tick: when idle, emit the final status once,
+                        // then close on the next quiet tick.
+                        Err(_) => {
+                            if state.runner.status().running {
+                                continue;
+                            }
+                            if done_sent {
+                                return None;
+                            }
+                            let payload =
+                                serde_json::to_string(&state.runner.status()).unwrap_or_default();
+                            return Some((
+                                Ok(Event::default().event("done").data(payload)),
+                                (rx, true, pending, last_seen),
+                            ));
+                        }
                     }
                 }
             }
-        }
-    });
+        },
+    );
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
@@ -2238,6 +2290,67 @@ iterations = 1
         )
         .await;
         assert_eq!(status, axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn events_replay_buffered_events_after_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n[chain]\nstages = [\"manager\"]\niterations = 1\n",
+        )
+        .unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: None,
+        });
+        state
+            .runner
+            .start(
+                &dir.path().join("project.toml"),
+                crate::runner::RunOptions::default(),
+            )
+            .unwrap();
+        // Let the run finish (stage skipped: no agent dirs).
+        for _ in 0..100 {
+            if !state.runner.status().running {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!state.runner.status().running);
+
+        // Reconnecting with last_id=0 replays the buffered events, then done.
+        let (status, _, text) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/run/events?last_id=0",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(text.contains("event: iteration"), "replay missing: {text}");
+        assert!(text.contains("id: 1"), "sequence id missing: {text}");
+        assert!(text.contains("event: done"), "{text}");
+
+        // A resume point beyond the buffer replays nothing but still closes.
+        let (_, _, text) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/run/events?last_id=9999",
+            &[],
+            "",
+        )
+        .await;
+        assert!(!text.contains("event: iteration"), "{text}");
+        assert!(text.contains("event: done"), "{text}");
     }
 
     #[tokio::test]

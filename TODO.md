@@ -244,6 +244,12 @@ are listed at the bottom.
 - [x] `POST /api/notes` — manually inject a note (to/body/from, lands on the
       current iteration); UI note composer in the data view (2026-12-12)
 
+- [x] SSE reconnect replay: `EventHub` (broadcast + bounded 512-event
+      sequence-numbered buffer); `/api/run/events` accepts `Last-Event-ID`
+      or `?last_id=`, replays missed buffered events before going live, and
+      lagged subscribers catch up from the buffer; UI tracks the last id and
+      sends it on reconnect (2026-12-12)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -253,6 +259,5 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] SSE: replay missed events on reconnect (`Last-Event-ID`) so a
-      reconnecting UI doesn't lose events during a run.
+(nothing open — add new ideas here)
 

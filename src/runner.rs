@@ -13,7 +13,7 @@ use serde::Deserialize;
 use crate::config::{AgentStore, ProjectConfig};
 use crate::db::Db;
 use crate::engine::{EngineRegistry, RigEngine};
-use crate::pipeline::{ensure_plan_md, Pipeline, RunEvent};
+use crate::pipeline::{ensure_plan_md, EventHub, Pipeline, RunEvent};
 
 /// Options for a controlled run (JSON body of `POST /api/run`).
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -65,22 +65,12 @@ struct Ctl {
 }
 
 /// Start/stop handle for the pipeline, shared by the API handlers.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Runner {
     ctl: Arc<Mutex<Ctl>>,
     /// Live lifecycle events (the SSE endpoint subscribes instead of
-    /// polling the runs table).
-    events: tokio::sync::broadcast::Sender<RunEvent>,
-}
-
-impl Default for Runner {
-    fn default() -> Self {
-        let (events, _) = tokio::sync::broadcast::channel(256);
-        Self {
-            ctl: Arc::default(),
-            events,
-        }
-    }
+    /// polling the runs table; the hub also buffers for replay).
+    events: EventHub,
 }
 
 impl Runner {
@@ -90,8 +80,13 @@ impl Runner {
     }
 
     /// Subscribe to live run events (SSE endpoint).
-    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<RunEvent> {
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<(u64, RunEvent)> {
         self.events.subscribe()
+    }
+
+    /// Buffered events with id > `after` — the SSE replay set.
+    pub fn replay_since(&self, after: u64) -> Vec<(u64, RunEvent)> {
+        self.events.replay_since(after)
     }
 
     /// Start a run of `project` unless one is active. Config errors surface
@@ -183,7 +178,7 @@ async fn run_project(
     project: &std::path::Path,
     opts: &RunOptions,
     stop: &Arc<AtomicBool>,
-    events: &tokio::sync::broadcast::Sender<RunEvent>,
+    events: &EventHub,
 ) -> Result<crate::pipeline::PipelineReport> {
     let mut cfg = ProjectConfig::load(project)?;
     if let Some(url) = &opts.base_url {
@@ -302,7 +297,7 @@ mod tests {
         assert!(!runner.status().running);
         assert!(runner.status().summary.is_some());
         let mut saw_iteration = false;
-        while let Ok(ev) = rx.try_recv() {
+        while let Ok((_id, ev)) = rx.try_recv() {
             if matches!(ev, RunEvent::IterationStarted { .. }) {
                 saw_iteration = true;
             }

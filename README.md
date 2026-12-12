@@ -38,6 +38,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
   filterable by `--to`, `--from`, `--iteration`, and `--limit`; `--json`
   emits a machine-readable array.
+- **Run browsing** — `mad-orchestra runs` lists DB runs read-only,
+  filterable by `--role`, `--iteration`, `--failed`, and `--limit`; `--json`
+  emits a machine-readable array.
 
 ## Try it in 30 seconds (no GPU needed)
 

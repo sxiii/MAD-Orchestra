@@ -60,6 +60,27 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// List runs from the project database (read-only).
+    Runs {
+        /// Path to project.toml.
+        #[arg(long, default_value = "project.toml")]
+        project: PathBuf,
+        /// Only runs of this role.
+        #[arg(long)]
+        role: Option<String>,
+        /// Only runs from this iteration.
+        #[arg(long)]
+        iteration: Option<u32>,
+        /// Only failed runs.
+        #[arg(long)]
+        failed: bool,
+        /// Keep only the newest N matches.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Emit JSON instead of the human-readable listing.
+        #[arg(long)]
+        json: bool,
+    },
     /// Dump runs, notes, and scores as JSON (for external tooling).
     Export {
         /// Path to project.toml.
@@ -128,6 +149,14 @@ async fn run() -> Result<()> {
             limit,
             json,
         } => cmd_notes(&project, to, from, iteration, limit, json),
+        Command::Runs {
+            project,
+            role,
+            iteration,
+            failed,
+            limit,
+            json,
+        } => cmd_runs(&project, role.as_deref(), iteration, failed, limit, json),
         Command::Export {
             project,
             compact,
@@ -266,19 +295,7 @@ fn cmd_show(project: &Path) -> Result<()> {
     let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
     println!("== runs ==");
     for r in db.all_runs()? {
-        println!(
-            "  #{} iter{} stage{} {} [{}]{}{}",
-            r.id,
-            r.iteration,
-            r.stage,
-            r.role,
-            if r.ok { "ok" } else { "FAIL" },
-            r.variant.map(|v| format!(" ({v})")).unwrap_or_default(),
-            r.error
-                .as_deref()
-                .map(|e| format!(" — {e}"))
-                .unwrap_or_default()
-        );
+        println!("{}", format_run_line(&r));
     }
     println!("== notes ==");
     for n in db.all_notes()? {
@@ -298,6 +315,57 @@ fn cmd_show(project: &Path) -> Result<()> {
     println!("== scores ==");
     for s in db.all_scores()? {
         println!("  #{} iter{} {}: {:.2}", s.id, s.iteration, s.role, s.score);
+    }
+    Ok(())
+}
+
+/// One human-readable line for a run record (shared by `show` and `runs`).
+fn format_run_line(r: &mad_orchestra::db::Run) -> String {
+    format!(
+        "  #{} iter{} stage{} {} [{}]{}{}",
+        r.id,
+        r.iteration,
+        r.stage,
+        r.role,
+        if r.ok { "ok" } else { "FAIL" },
+        r.variant
+            .as_deref()
+            .map(|v| format!(" ({v})"))
+            .unwrap_or_default(),
+        r.error
+            .as_deref()
+            .map(|e| format!(" — {e}"))
+            .unwrap_or_default()
+    )
+}
+
+fn cmd_runs(
+    project: &Path,
+    role: Option<&str>,
+    iteration: Option<u32>,
+    failed: bool,
+    limit: Option<usize>,
+    json: bool,
+) -> Result<()> {
+    use mad_orchestra::db::RunFilter;
+
+    let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
+    let filter = RunFilter {
+        role,
+        iteration,
+        failed: if failed { Some(true) } else { None },
+        limit,
+    };
+    let runs = db.query_runs(&filter)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&runs)?);
+        return Ok(());
+    }
+    for r in &runs {
+        println!("{}", format_run_line(r));
+    }
+    if runs.is_empty() {
+        println!("no runs match the filters");
     }
     Ok(())
 }

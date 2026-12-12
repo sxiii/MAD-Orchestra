@@ -1,0 +1,104 @@
+//! CLI test: `mad-orchestra runs` lists DB runs read-only, with filters.
+
+use mad_orchestra::{types::AgentResult, Db};
+
+/// Scaffold a project directory with a minimal project.toml and a db
+/// containing three runs (one failed); returns the directory.
+fn scaffold() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "test"
+
+[chain]
+stages = ["manager"]
+iterations = 1
+"#,
+    )
+    .unwrap();
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let ok = AgentResult {
+        summary: "s".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(1, 0, "manager", None, Ok(&ok), Some((5, 10)))
+        .unwrap();
+    db.insert_run(1, 1, "developer", Some("strict"), Err("boom"), None)
+        .unwrap();
+    db.insert_run(2, 0, "manager", None, Ok(&ok), None).unwrap();
+    dir
+}
+
+fn runs_cmd(dir: &std::path::Path, extra: &[&str]) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["runs", "--project"])
+        .arg(dir.join("project.toml"))
+        .args(extra)
+        .output()
+        .expect("running mad-orchestra runs");
+    assert!(
+        out.status.success(),
+        "runs failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn runs_json_emits_all_runs_newest_first() {
+    let dir = scaffold();
+    let stdout = runs_cmd(dir.path(), &["--json"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    let arr = runs.as_array().expect("JSON array");
+    assert_eq!(arr.len(), 3);
+    assert_eq!(arr[0]["id"], 3, "newest first");
+    assert_eq!(arr[0]["role"], "manager");
+    assert_eq!(arr[0]["ok"], true);
+    assert_eq!(arr[1]["role"], "developer");
+    assert_eq!(arr[1]["variant"], "strict");
+    assert_eq!(arr[1]["error"], "boom");
+    assert_eq!(arr[2]["prompt_tokens"], 5);
+}
+
+#[test]
+fn runs_respects_filters() {
+    let dir = scaffold();
+
+    // Role + iteration combine.
+    let stdout = runs_cmd(
+        dir.path(),
+        &["--json", "--role", "manager", "--iteration", "1"],
+    );
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+
+    // --failed keeps only the failed run.
+    let stdout = runs_cmd(dir.path(), &["--json", "--failed"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = runs.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["role"], "developer");
+    assert_eq!(arr[0]["ok"], false);
+
+    // --limit keeps the newest N.
+    let stdout = runs_cmd(dir.path(), &["--json", "--limit", "2"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(runs.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn runs_human_listing_and_empty_case() {
+    let dir = scaffold();
+    let stdout = runs_cmd(dir.path(), &["--role", "developer"]);
+    assert!(stdout.contains("#2 iter1 stage1 developer [FAIL] (strict) — boom"));
+
+    let stdout = runs_cmd(dir.path(), &["--role", "nobody"]);
+    assert!(stdout.contains("no runs match the filters"));
+}

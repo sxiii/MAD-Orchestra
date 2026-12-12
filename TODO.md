@@ -29,6 +29,8 @@ are listed at the bottom.
       filters (2026-12-12)
 - [x] `mad-orchestra notes --json` — machine-readable note output from the CLI (2026-12-12)
 - [x] `export --pretty/--compact` flag and `--out <file>` for the JSON dump (2026-12-12)
+- [x] `mad-orchestra runs` — filtered run listing (`--role`, `--iteration`,
+      `--failed`, `--limit`, `--json`), via new `Db::query_runs` (2026-12-12)
 
 ## Deferred (by design)
 
@@ -46,9 +48,10 @@ are listed at the bottom.
 - [ ] Structured (JSON) log output option for run logs (`run --json-logs`).
 - [ ] API query params for `/notes` and `/runs` (`?to=`, `?from=`, `?iteration=`,
       `?role=`, `?failed=`), reusing `Db::query_notes`-style filters.
-- [ ] `mad-orchestra runs` — filtered run listing (`--role`, `--iteration`,
-      `--failed`), mirroring the `notes` filters.
+
 
 - [ ] Graceful SIGINT during `run`: stop after the current stage, keep committed state.
+
+- [ ] Pagination (`--offset`) for `runs`/`notes` listings on large databases.
 - [ ] Warn (not fail) when a chain stage references an unknown agent role.
 - [ ] Shell completions via `clap_complete` (`mad-orchestra completions <shell>`).

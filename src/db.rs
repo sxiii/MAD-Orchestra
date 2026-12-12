@@ -56,6 +56,20 @@ pub struct NoteFilter<'a> {
     pub limit: Option<usize>,
 }
 
+/// Filters for [`Db::query_runs`] — all optional, combined with AND.
+#[derive(Debug, Default)]
+pub struct RunFilter<'a> {
+    /// Role name (exact match).
+    pub role: Option<&'a str>,
+    /// Exact iteration.
+    pub iteration: Option<u32>,
+    /// Outcome filter: `Some(true)` keeps failed runs only, `Some(false)`
+    /// keeps ok runs only.
+    pub failed: Option<bool>,
+    /// Keep only the newest N matches.
+    pub limit: Option<usize>,
+}
+
 /// Persisted pipeline state (skip flags, iteration markers, digests).
 #[derive(Debug)]
 pub struct Db {
@@ -341,6 +355,70 @@ impl Db {
             .context("preparing all_runs")?;
         let rows = stmt
             .query_map([], |r| {
+                Ok(Run {
+                    id: r.get(0)?,
+                    iteration: r.get(1)?,
+                    stage: r.get(2)?,
+                    role: r.get(3)?,
+                    variant: r.get(4)?,
+                    ok: r.get::<_, bool>(5)?,
+                    summary: r.get(6)?,
+                    error: r.get(7)?,
+                    prompt_tokens: r.get(8)?,
+                    completion_tokens: r.get(9)?,
+                })
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
+    /// Filtered run listing for `mad-orchestra runs` (read-only). Newest
+    /// first (same ordering as [`Db::all_runs`]); when `limit` is set, only
+    /// the newest `limit` matches are kept.
+    pub fn query_runs(&self, filter: &RunFilter<'_>) -> Result<Vec<Run>> {
+        let mut conds: Vec<String> = vec!["1=1".to_string()];
+        let mut params: Vec<String> = Vec::new();
+        if let Some(role) = filter.role {
+            conds.push("role = ?".to_string());
+            params.push(role.to_string());
+        }
+        if let Some(iteration) = filter.iteration {
+            conds.push("iteration = ?".to_string());
+            params.push(iteration.to_string());
+        }
+        if let Some(failed) = filter.failed {
+            conds.push("ok = ?".to_string());
+            // failed=true keeps ok=0 rows; failed=false keeps ok=1 rows.
+            params.push(u8::from(!failed).to_string());
+        }
+        let (sql, params) = match filter.limit {
+            Some(n) => (
+                format!(
+                    "SELECT id, iteration, stage, role, variant, ok, summary, error,
+                                    prompt_tokens, completion_tokens
+                             FROM runs WHERE {} ORDER BY id DESC LIMIT {n}",
+                    conds.join(" AND ")
+                ),
+                params,
+            ),
+            None => (
+                format!(
+                    "SELECT id, iteration, stage, role, variant, ok, summary, error,
+                                    prompt_tokens, completion_tokens
+                             FROM runs WHERE {} ORDER BY id DESC",
+                    conds.join(" AND ")
+                ),
+                params,
+            ),
+        };
+        let mut stmt = self.conn.prepare(&sql).context("preparing query_runs")?;
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params
+            .iter()
+            .map(|p| p as &dyn rusqlite::types::ToSql)
+            .collect();
+        let rows = stmt
+            .query_map(param_refs.as_slice(), |r| {
                 Ok(Run {
                     id: r.get(0)?,
                     iteration: r.get(1)?,
@@ -679,6 +757,85 @@ mod tests {
             .unwrap();
         assert_eq!(capped.len(), 1);
         assert_eq!(capped[0].body, "c");
+    }
+
+    #[test]
+    fn query_runs_filters() {
+        let db = Db::open_memory().unwrap();
+        let ok = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&ok), Some((5, 10)))
+            .unwrap();
+        db.insert_run(1, 1, "developer", Some("strict"), Err("boom"), None)
+            .unwrap();
+        db.insert_run(2, 0, "manager", None, Ok(&ok), None).unwrap();
+
+        // No filter: everything, newest first.
+        let all = db.query_runs(&RunFilter::default()).unwrap();
+        assert_eq!(all.iter().map(|r| r.id).collect::<Vec<_>>(), [3, 2, 1]);
+
+        // Role is an exact match.
+        let mgr = db
+            .query_runs(&RunFilter {
+                role: Some("manager"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(mgr.iter().map(|r| r.id).collect::<Vec<_>>(), [3, 1]);
+
+        // Iteration filter.
+        let iter2 = db
+            .query_runs(&RunFilter {
+                iteration: Some(2),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(iter2.len(), 1);
+        assert_eq!(iter2[0].role, "manager");
+
+        // `failed` keeps only failed runs; Some(false) keeps ok runs.
+        let failed = db
+            .query_runs(&RunFilter {
+                failed: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].role, "developer");
+        assert_eq!(failed[0].error.as_deref(), Some("boom"));
+        let ok_only = db
+            .query_runs(&RunFilter {
+                failed: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(ok_only.len(), 2);
+
+        // Combined filters.
+        let combo = db
+            .query_runs(&RunFilter {
+                role: Some("manager"),
+                iteration: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(combo.len(), 1);
+        assert_eq!(combo[0].id, 1);
+
+        // Limit keeps the newest matches (newest first).
+        let capped = db
+            .query_runs(&RunFilter {
+                limit: Some(2),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(capped.iter().map(|r| r.id).collect::<Vec<_>>(), [3, 2]);
     }
 
     #[test]

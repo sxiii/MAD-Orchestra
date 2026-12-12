@@ -464,6 +464,21 @@ impl Db {
         }))
     }
 
+    /// Export narrowed to a single agent role — same shape and newest-first
+    /// ordering as [`Db::export_json`], but limited to that role: runs it
+    /// performed, notes it authored, scores it earned, and its token totals.
+    pub fn export_json_role(&self, role: &str) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({
+            "runs": self.query_runs(&RunFilter { role: Some(role), ..Default::default() })?,
+            "notes": self.all_notes()?.into_iter()
+                .filter(|n| n.from_role == role).collect::<Vec<_>>(),
+            "scores": self.all_scores()?.into_iter()
+                .filter(|s| s.role == role).collect::<Vec<_>>(),
+            "token_totals": self.token_totals()?.into_iter()
+                .filter(|t| t.role == role).collect::<Vec<_>>(),
+        }))
+    }
+
     /// Token usage aggregated per (iteration, role) — one row per stage that
     /// ran. NULL token counts count as 0; ordered by iteration then role.
     pub fn token_totals(&self) -> Result<Vec<TokenTotal>> {
@@ -714,6 +729,66 @@ mod tests {
         assert_eq!(v["notes"][0]["from_role"], "manager");
         assert_eq!(v["notes"][0]["to_role"], "developer");
         assert_eq!(v["scores"][0]["score"], 0.5);
+    }
+
+    #[test]
+    fn export_json_role_narrows_to_one_role() {
+        let db = Db::open_memory().unwrap();
+        let r = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&r), Some((5, 10)))
+            .unwrap();
+        db.insert_run(1, 1, "developer", None, Ok(&r), Some((7, 3)))
+            .unwrap();
+        db.insert_notes(
+            1,
+            "manager",
+            &[Note {
+                to: "developer".into(),
+                body: "start here".into(),
+            }],
+        )
+        .unwrap();
+        db.insert_notes(
+            1,
+            "developer",
+            &[Note {
+                to: "manager".into(),
+                body: "done".into(),
+            }],
+        )
+        .unwrap();
+        db.insert_score(1, "manager", 0.5).unwrap();
+        db.insert_score(1, "developer", 0.9).unwrap();
+
+        let v = db.export_json_role("manager").unwrap();
+        let runs = v["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["role"], "manager");
+        let notes = v["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["from_role"], "manager");
+        assert_eq!(notes[0]["to_role"], "developer");
+        let scores = v["scores"].as_array().unwrap();
+        assert_eq!(scores.len(), 1);
+        assert_eq!(scores[0]["role"], "manager");
+        let totals = v["token_totals"].as_array().unwrap();
+        assert_eq!(totals.len(), 1);
+        assert_eq!(totals[0]["role"], "manager");
+        assert_eq!(totals[0]["prompt_tokens"], 5);
+
+        // Unknown role yields empty sections, same shape.
+        let empty = db.export_json_role("nobody").unwrap();
+        assert_eq!(empty["runs"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["notes"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["scores"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["token_totals"].as_array().unwrap().len(), 0);
     }
 
     #[test]

@@ -115,6 +115,58 @@ fn export_includes_token_totals() {
 }
 
 #[test]
+fn export_role_narrows_dump() {
+    let dir = scaffold();
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let r = mad_orchestra::AgentResult {
+        summary: "s".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(1, 0, "manager", None, Ok(&r), Some((5, 10)))
+        .unwrap();
+    db.insert_run(1, 1, "developer", None, Ok(&r), Some((7, 3)))
+        .unwrap();
+    db.insert_notes(
+        1,
+        "developer",
+        &[Note {
+            to: "manager".into(),
+            body: "done".into(),
+        }],
+    )
+    .unwrap();
+    db.insert_score(1, "developer", 0.9).unwrap();
+    drop(db);
+
+    let stdout = export_cmd(dir.path(), &["--role", "manager"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    let runs = value["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "only manager runs");
+    assert_eq!(runs[0]["role"], "manager");
+    // Notes authored by manager: the scaffold note (manager → developer).
+    let notes = value["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["from_role"], "manager");
+    // Developer-only score is excluded.
+    assert_eq!(value["scores"].as_array().unwrap().len(), 0);
+    let totals = value["token_totals"].as_array().unwrap();
+    assert_eq!(totals.len(), 1);
+    assert_eq!(totals[0]["role"], "manager");
+    assert_eq!(totals[0]["prompt_tokens"], 5);
+
+    // Unfiltered export still has everything.
+    let full: serde_json::Value =
+        serde_json::from_str(&export_cmd(dir.path(), &[])).expect("valid JSON output");
+    assert_eq!(full["runs"].as_array().unwrap().len(), 2);
+    assert_eq!(full["notes"].as_array().unwrap().len(), 2);
+    assert_eq!(full["scores"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn export_pretty_and_compact_conflict() {
     let dir = scaffold();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))

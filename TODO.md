@@ -58,6 +58,9 @@ are listed at the bottom.
 - [x] Per-stage token usage aggregation in `export` — `token_totals` section
       (sum prompt/completion tokens per role and iteration) via
       `Db::token_totals` (2026-12-12)
+- [x] `export --role <role>` — narrow the dump to one agent role (its runs,
+      authored notes, scores, and token totals) via `Db::export_json_role`
+      (2026-12-12)
 
 ## Deferred (by design)
 
@@ -98,3 +101,7 @@ are listed at the bottom.
       agent role.
 - [ ] `show`: score trend line — when scores exist for several iterations,
       print the delta vs the previous iteration.
+- [ ] `export --iteration <n>` — narrow the dump to one iteration (mirrors
+      `--role`).
+- [ ] `db` subcommand: `vacuum`/`integrity-check` maintenance on the SQLite
+      file after long runs.

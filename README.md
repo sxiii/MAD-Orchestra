@@ -42,7 +42,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration) for external tooling; pretty by default (`--compact` for one
-  line), `--out <file>` writes to a file instead of stdout.
+  line), `--out <file>` writes to a file instead of stdout, and `--role <role>`
+  narrows the dump to one agent role (its runs, authored notes, scores, and
+  token totals).
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
   filterable by `--to`, `--from`, `--iteration`, and `--limit` (with `--offset`
   for pagination); `--json` emits a machine-readable array.

@@ -107,6 +107,10 @@ enum Command {
         /// Write the JSON to this file instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Narrow the dump to one agent role (runs, authored notes, scores,
+        /// token totals).
+        #[arg(long)]
+        role: Option<String>,
     },
     /// Wipe the database and STATE.md for a fresh run (PLAN.md is kept).
     Reset {
@@ -197,9 +201,10 @@ async fn run() -> Result<()> {
         Command::Export {
             project,
             compact,
+            role,
             out,
             ..
-        } => cmd_export(&project, compact, out.as_deref()),
+        } => cmd_export(&project, compact, role.as_deref(), out.as_deref()),
         Command::Reset { project } => cmd_reset(&project),
         Command::Validate { project } => cmd_validate(&project),
         Command::Doctor { project, no_engine } => cmd_doctor(&project, !no_engine),
@@ -517,9 +522,12 @@ fn cmd_notes(
     Ok(())
 }
 
-fn cmd_export(project: &Path, compact: bool, out: Option<&Path>) -> Result<()> {
+fn cmd_export(project: &Path, compact: bool, role: Option<&str>, out: Option<&Path>) -> Result<()> {
     let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
-    let value = db.export_json()?;
+    let value = match role {
+        Some(role) => db.export_json_role(role)?,
+        None => db.export_json()?,
+    };
     let text = if compact {
         serde_json::to_string(&value)?
     } else {

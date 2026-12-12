@@ -389,3 +389,108 @@ fn serve_token_file_gates_api() {
         .unwrap();
     assert_eq!(res.status(), 200);
 }
+
+/// Spawn the real `mad-orchestra serve` binary with the given extra flags,
+/// wait for `/health`, return the child and its base URL.
+fn spawn_serve(dir: &std::path::Path, extra: &[&str]) -> (std::process::Child, String) {
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"));
+    cmd.args(["serve", "--project"])
+        .arg(dir.join("project.toml"))
+        .arg("--addr")
+        .arg(&addr)
+        .args(extra)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let child = cmd.spawn().expect("spawning mad-orchestra serve");
+    let base = format!("http://{addr}");
+    let client = reqwest::blocking::Client::new();
+    for _ in 0..200 {
+        if client
+            .get(format!("{base}/health"))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+        {
+            return (child, base);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("serve did not become ready at {base}");
+}
+
+/// `serve --json-logs` emits structured JSON log lines (including the
+/// per-request log) so control-plane logs can feed the same dashboards as
+/// `run --json-logs`.
+#[test]
+fn serve_json_logs_emits_json_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+
+    let (mut child, base) = spawn_serve(dir.path(), &["--json-logs"]);
+    let client = reqwest::blocking::Client::new();
+    let res = client.get(format!("{base}/runs")).send().unwrap();
+    assert_eq!(res.status(), 200);
+
+    // Kill before draining the pipe: `read_to_string` waits for EOF, which
+    // only arrives once the server process (the other write end) is gone.
+    child.kill().unwrap();
+    let _ = child.wait();
+    let mut stderr = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
+
+    let request_lines: Vec<_> = stderr
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| {
+            let v: serde_json::Value =
+                serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON: {line} ({e})"));
+            v
+        })
+        .filter(|v| v["fields"]["message"] == "api request")
+        .collect();
+    assert!(
+        !request_lines.is_empty(),
+        "no request log lines in stderr: {stderr}"
+    );
+    // The readiness poll hits /health first; find the /runs request.
+    let logged = request_lines
+        .iter()
+        .find(|v| v["fields"]["path"] == "/runs")
+        .expect("no /runs request line");
+    assert_eq!(logged["fields"]["status"], 200);
+    assert_eq!(logged["level"], "INFO");
+}
+
+/// Without `--json-logs`, `serve` keeps the human-readable log format.
+#[test]
+fn serve_plain_logs_are_not_json() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+
+    let (mut child, base) = spawn_serve(dir.path(), &[]);
+    let client = reqwest::blocking::Client::new();
+    let res = client.get(format!("{base}/runs")).send().unwrap();
+    assert_eq!(res.status(), 200);
+
+    // Kill before draining the pipe: `read_to_string` waits for EOF, which
+    // only arrives once the server process (the other write end) is gone.
+    child.kill().unwrap();
+    let _ = child.wait();
+    let mut stderr = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
+
+    let request_lines: Vec<_> = stderr
+        .lines()
+        .filter(|l| l.contains("api request"))
+        .collect();
+    assert!(
+        !request_lines.is_empty(),
+        "no request log lines in stderr: {stderr}"
+    );
+    for line in request_lines {
+        assert!(
+            serde_json::from_str::<serde_json::Value>(line).is_err(),
+            "plain log line parsed as JSON: {line}"
+        );
+    }
+}

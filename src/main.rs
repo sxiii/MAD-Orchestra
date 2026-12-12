@@ -358,6 +358,10 @@ enum Command {
         /// need not sit in the process environment.
         #[arg(long)]
         token_file: Option<PathBuf>,
+        /// Structured JSON log output (incl. per-request logging) instead of
+        /// the human-readable format — parity with `run --json-logs`.
+        #[arg(long)]
+        json_logs: bool,
     },
     /// Print a shell completion script (install it per your shell's docs).
     Completions {
@@ -368,24 +372,34 @@ enum Command {
 
 #[tokio::main]
 async fn main() {
-    // Parse first so `run --json-logs` can pick the JSON formatter.
+    // Parse first so `run --json-logs` / `serve --json-logs` can pick the
+    // JSON formatter.
     let cli = Cli::parse();
     let json_logs = matches!(
         cli.command,
         Command::Run {
             json_logs: true,
             ..
+        } | Command::Serve {
+            json_logs: true,
+            ..
         }
     );
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,mad_orchestra=debug".into());
+    // Logs go to stderr so stdout stays free for machine-readable output;
+    // service managers (journald, systemd) capture both anyway.
     if json_logs {
         tracing_subscriber::fmt()
             .with_env_filter(filter)
+            .with_writer(std::io::stderr)
             .json()
             .init();
     } else {
-        tracing_subscriber::fmt().with_env_filter(filter).init();
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .init();
     }
     if let Err(e) = run(cli).await {
         eprintln!("error: {e:#}");
@@ -544,6 +558,7 @@ async fn run(cli: Cli) -> Result<()> {
             addr,
             site,
             token_file,
+            ..
         } => {
             mad_orchestra::api::serve(&project, &addr, site.as_deref(), token_file.as_deref()).await
         }

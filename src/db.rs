@@ -43,6 +43,19 @@ pub struct StoredNote {
     pub body: String,
 }
 
+/// Filters for [`Db::query_notes`] — all optional, combined with AND.
+#[derive(Debug, Default)]
+pub struct NoteFilter<'a> {
+    /// Recipient role; matches addressed notes and broadcasts.
+    pub to: Option<&'a str>,
+    /// Author role (exact match).
+    pub from: Option<&'a str>,
+    /// Exact iteration.
+    pub iteration: Option<u32>,
+    /// Keep only the newest N matches.
+    pub limit: Option<usize>,
+}
+
 /// Persisted pipeline state (skip flags, iteration markers, digests).
 #[derive(Debug)]
 pub struct Db {
@@ -357,6 +370,59 @@ impl Db {
         }))
     }
 
+    /// Filtered note listing for `mad-orchestra notes` (read-only). Chronological
+    /// order; when `limit` is set, the newest `limit` matches are kept.
+    /// `to` matches notes addressed to the role plus broadcasts (`to_role = ''`),
+    /// same delivery semantics as [`Db::notes_for`].
+    pub fn query_notes(&self, filter: &NoteFilter<'_>) -> Result<Vec<StoredNote>> {
+        let mut conds: Vec<String> = vec!["1=1".to_string()];
+        let mut params: Vec<String> = Vec::new();
+        if filter.to.is_some() {
+            conds.push("(to_role = ? OR to_role = '')".to_string());
+            params.push(filter.to.unwrap_or("").to_string());
+        }
+        if let Some(from) = filter.from {
+            conds.push("from_role = ?".to_string());
+            params.push(from.to_string());
+        }
+        if let Some(iteration) = filter.iteration {
+            conds.push("iteration = ?".to_string());
+            params.push(iteration.to_string());
+        }
+        let inner = format!(
+            "SELECT id, iteration, from_role, to_role, body FROM notes WHERE {}",
+            conds.join(" AND ")
+        );
+        let (sql, params) = match filter.limit {
+            Some(n) => (
+                format!(
+                    "SELECT * FROM ({inner} ORDER BY iteration DESC, id DESC LIMIT {n})
+                     ORDER BY iteration ASC, id ASC"
+                ),
+                params,
+            ),
+            None => (format!("{inner} ORDER BY iteration ASC, id ASC"), params),
+        };
+        let mut stmt = self.conn.prepare(&sql).context("preparing query_notes")?;
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params
+            .iter()
+            .map(|p| p as &dyn rusqlite::types::ToSql)
+            .collect();
+        let rows = stmt
+            .query_map(param_refs.as_slice(), |r| {
+                Ok(StoredNote {
+                    id: r.get(0)?,
+                    iteration: r.get(1)?,
+                    from_role: r.get(2)?,
+                    to_role: r.get(3)?,
+                    body: r.get(4)?,
+                })
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
     /// All notes, newest first.
     pub fn all_notes(&self) -> Result<Vec<StoredNote>> {
         let mut stmt = self
@@ -526,6 +592,93 @@ mod tests {
         assert_eq!(v["notes"][0]["from_role"], "manager");
         assert_eq!(v["notes"][0]["to_role"], "developer");
         assert_eq!(v["scores"][0]["score"], 0.5);
+    }
+
+    #[test]
+    fn query_notes_filters() {
+        let db = Db::open_memory().unwrap();
+        db.insert_notes(
+            1,
+            "manager",
+            &[
+                Note {
+                    to: "developer".into(),
+                    body: "a".into(),
+                },
+                Note {
+                    to: "".into(),
+                    body: "b".into(),
+                },
+            ],
+        )
+        .unwrap();
+        db.insert_notes(
+            2,
+            "tester",
+            &[Note {
+                to: "developer".into(),
+                body: "c".into(),
+            }],
+        )
+        .unwrap();
+
+        // No filter: everything, chronological.
+        let all = db.query_notes(&NoteFilter::default()).unwrap();
+        assert_eq!(
+            all.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+
+        // `to` includes broadcasts addressed to the role.
+        let to_dev = db
+            .query_notes(&NoteFilter {
+                to: Some("developer"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(to_dev.len(), 3);
+        let to_tester = db
+            .query_notes(&NoteFilter {
+                to: Some("tester"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(to_tester.len(), 1); // only the broadcast
+
+        // `from` is an exact match.
+        let from_tester = db
+            .query_notes(&NoteFilter {
+                from: Some("tester"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(from_tester.len(), 1);
+        assert_eq!(from_tester[0].body, "c");
+
+        // Combined filters.
+        let combo = db
+            .query_notes(&NoteFilter {
+                to: Some("developer"),
+                from: Some("manager"),
+                iteration: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        // Matches note "a" plus the broadcast "b" (same iteration/author).
+        assert_eq!(
+            combo.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+
+        // Limit keeps the newest matches, returned chronologically.
+        let capped = db
+            .query_notes(&NoteFilter {
+                limit: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(capped.len(), 1);
+        assert_eq!(capped[0].body, "c");
     }
 
     #[test]

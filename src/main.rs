@@ -39,6 +39,24 @@ enum Command {
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
     },
+    /// List notes from the project database (read-only).
+    Notes {
+        /// Path to project.toml.
+        #[arg(long, default_value = "project.toml")]
+        project: PathBuf,
+        /// Only notes addressed to this role (broadcasts included).
+        #[arg(long)]
+        to: Option<String>,
+        /// Only notes written by this role.
+        #[arg(long)]
+        from: Option<String>,
+        /// Only notes from this iteration.
+        #[arg(long)]
+        iteration: Option<u32>,
+        /// Keep only the newest N matches.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
     /// Dump runs, notes, and scores as JSON (for external tooling).
     Export {
         /// Path to project.toml.
@@ -90,6 +108,13 @@ async fn run() -> Result<()> {
         Command::Run { project, base_url } => cmd_run(&project, base_url).await,
         Command::Init { dir } => cmd_init(&dir),
         Command::Show { project } => cmd_show(&project),
+        Command::Notes {
+            project,
+            to,
+            from,
+            iteration,
+            limit,
+        } => cmd_notes(&project, to, from, iteration, limit),
         Command::Export { project } => cmd_export(&project),
         Command::Reset { project } => cmd_reset(&project),
         Command::Doctor { project, no_engine } => cmd_doctor(&project, !no_engine),
@@ -255,6 +280,43 @@ fn cmd_show(project: &Path) -> Result<()> {
     println!("== scores ==");
     for s in db.all_scores()? {
         println!("  #{} iter{} {}: {:.2}", s.id, s.iteration, s.role, s.score);
+    }
+    Ok(())
+}
+
+fn cmd_notes(
+    project: &Path,
+    to: Option<String>,
+    from: Option<String>,
+    iteration: Option<u32>,
+    limit: Option<usize>,
+) -> Result<()> {
+    use mad_orchestra::db::NoteFilter;
+
+    let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
+    let filter = NoteFilter {
+        to: to.as_deref(),
+        from: from.as_deref(),
+        iteration,
+        limit,
+    };
+    let notes = db.query_notes(&filter)?;
+    for n in &notes {
+        println!(
+            "  #{} iter{} {} -> {}: {}",
+            n.id,
+            n.iteration,
+            n.from_role,
+            if n.to_role.is_empty() {
+                "team".into()
+            } else {
+                n.to_role.clone()
+            },
+            n.body
+        );
+    }
+    if notes.is_empty() {
+        println!("no notes match the filters");
     }
     Ok(())
 }

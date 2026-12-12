@@ -25,6 +25,8 @@ are listed at the bottom.
 - [x] Config lint: flag `[agents]` entries that no chain stage uses (dead config;
       `doctor` warns, `run` logs) (2026-12-12)
 - [x] `mad-orchestra export` — dump runs/notes/scores as JSON for external tooling (2026-12-12)
+- [x] `mad-orchestra notes` — read-only note listing with `--to/--from/--iteration/--limit`
+      filters (2026-12-12)
 
 ## Deferred (by design)
 
@@ -39,10 +41,12 @@ are listed at the bottom.
 
 - [ ] Per-iteration artifact snapshots (git commit per iteration of PLAN/STATE).
 - [ ] Benchmark mode — measure tokens/sec and stage latency per iteration.
-- [ ] `mad-orchestra notes` — CLI to list DB notes read-only.
-
 - [ ] Structured (JSON) log output option for run logs (`run --json-logs`).
-- [ ] `mad-orchestra notes --to <role>` — filter notes by recipient/sender/iteration.
+- [ ] `mad-orchestra notes --json` — machine-readable note output from the CLI.
+- [ ] API query params for `/notes` and `/runs` (`?to=`, `?from=`, `?iteration=`,
+      `?role=`, `?failed=`), reusing `Db::query_notes`-style filters.
+- [ ] `mad-orchestra runs` — filtered run listing (`--role`, `--iteration`,
+      `--failed`), mirroring the `notes` filters.
 - [ ] `export --pretty/--compact` flag and `--out <file>` for the JSON dump.
 - [ ] Graceful SIGINT during `run`: stop after the current stage, keep committed state.
 - [ ] Warn (not fail) when a chain stage references an unknown agent role.

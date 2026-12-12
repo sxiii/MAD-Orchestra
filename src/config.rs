@@ -21,6 +21,9 @@ pub struct ModelConfig {
     pub temperature: f64,
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u64,
+    /// Use SSE streaming for completions (engine must support `stream`).
+    #[serde(default)]
+    pub streaming: bool,
 }
 
 fn default_temperature() -> f64 {
@@ -30,12 +33,65 @@ fn default_max_tokens() -> u64 {
     2048
 }
 
-/// The sequential chain and how many times it loops.
+/// One remote engine node (future multi-machine support): stages reference
+/// it as `role@node`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeConfig {
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub streaming: bool,
+}
+
+/// A pipeline stage: a single role, or a group of roles run concurrently
+/// (their contexts are snapshotted before the group starts).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stage {
+    One(String),
+    Group(Vec<String>),
+}
+
+impl Stage {
+    /// All roles in this stage, in order.
+    pub fn roles(&self) -> Vec<String> {
+        match self {
+            Stage::One(r) => vec![r.clone()],
+            Stage::Group(rs) => rs.clone(),
+        }
+    }
+}
+
+/// Serde helper: a stage is either a string or an array of strings.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum StageRepr {
+    One(String),
+    Group(Vec<String>),
+}
+
+impl From<StageRepr> for Stage {
+    fn from(r: StageRepr) -> Self {
+        match r {
+            StageRepr::One(s) => Stage::One(s),
+            StageRepr::Group(mut v) => {
+                if v.len() == 1 {
+                    Stage::One(v.pop().unwrap())
+                } else {
+                    Stage::Group(v)
+                }
+            }
+        }
+    }
+}
+
+/// The chain and how many times it loops.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChainConfig {
-    /// Ordered roles, e.g. `["manager", "developer", "tester", ...]`.
-    pub stages: Vec<String>,
+    /// Ordered stages, e.g. `["manager", ["scorer", "critic"], "verifyer"]`.
+    pub stages: Vec<StageRepr>,
     /// Number of full chain iterations to run.
     #[serde(default = "default_iterations")]
     pub iterations: u32,
@@ -45,11 +101,88 @@ fn default_iterations() -> u32 {
     1
 }
 
-/// Per-agent selection: which variant to run.
-#[derive(Debug, Clone, Deserialize)]
+impl ChainConfig {
+    pub fn stages(&self) -> Vec<Stage> {
+        self.stages.iter().cloned().map(Stage::from).collect()
+    }
+}
+
+/// Per-agent selection: variant plus optional generation overrides.
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSelection {
-    pub variant: String,
+    #[serde(default)]
+    pub variant: Option<String>,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub max_tokens: Option<u64>,
+    /// Remote node for this role (`role@node`); defaults to the local engine.
+    #[serde(default)]
+    pub node: Option<String>,
+}
+
+/// Prompt-budget controls (architecture: context-budget management).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextConfig {
+    /// Truncate each note body to this many chars.
+    #[serde(default = "default_note_max_chars")]
+    pub note_max_chars: usize,
+    /// Truncate each state summary to this many chars.
+    #[serde(default = "default_state_max_chars")]
+    pub state_max_chars: usize,
+    /// Max state entries injected (oldest dropped first).
+    #[serde(default = "default_state_max_entries")]
+    pub state_max_entries: usize,
+}
+
+fn default_note_max_chars() -> usize {
+    500
+}
+fn default_state_max_chars() -> usize {
+    300
+}
+fn default_state_max_entries() -> usize {
+    20
+}
+
+impl Default for ContextConfig {
+    fn default() -> Self {
+        Self {
+            note_max_chars: default_note_max_chars(),
+            state_max_chars: default_state_max_chars(),
+            state_max_entries: default_state_max_entries(),
+        }
+    }
+}
+
+/// Retry policy for transient engine failures.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetryConfig {
+    /// Total attempts per stage (1 = no retry).
+    #[serde(default = "default_attempts")]
+    pub attempts: u32,
+    /// Base delay between attempts; doubles each retry.
+    #[serde(default = "default_delay_ms")]
+    pub delay_ms: u64,
+}
+
+fn default_attempts() -> u32 {
+    2
+}
+fn default_delay_ms() -> u64 {
+    250
+}
+
+impl Default for RetryConfig {
+    fn default() -> Self {
+        Self {
+            attempts: default_attempts(),
+            delay_ms: default_delay_ms(),
+        }
+    }
 }
 
 /// A fully parsed `project.toml`.
@@ -58,10 +191,16 @@ pub struct AgentSelection {
 pub struct ProjectConfig {
     pub model: ModelConfig,
     pub chain: ChainConfig,
-    /// role -> selection (variant). Roles not listed fall back to their
-    /// default variant (first variant alphabetically, or `default.md`).
+    /// role -> selection (variant, overrides, node).
     #[serde(default)]
     pub agents: BTreeMap<String, AgentSelection>,
+    /// Remote engine nodes: name -> endpoint.
+    #[serde(default)]
+    pub nodes: BTreeMap<String, NodeConfig>,
+    #[serde(default)]
+    pub context: ContextConfig,
+    #[serde(default)]
+    pub retry: RetryConfig,
     /// Directory holding `agents/` and workspace files; defaults to the
     /// directory containing this file.
     #[serde(default)]
@@ -79,23 +218,34 @@ impl ProjectConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.chain.stages.is_empty() {
+        if self.chain.stages().is_empty() {
             bail!("chain.stages is empty");
         }
         if self.chain.iterations == 0 {
             bail!("chain.iterations must be >= 1");
         }
         for (role, sel) in &self.agents {
-            if sel.variant.is_empty() {
-                bail!("agent `{role}`: variant must not be empty");
+            if let Some(v) = &sel.variant {
+                if v.is_empty() {
+                    bail!("agent `{role}`: variant must not be empty");
+                }
+            }
+            if let Some(node) = &sel.node {
+                if !self.nodes.contains_key(node) {
+                    bail!("agent `{role}`: unknown node `{node}`");
+                }
             }
         }
         Ok(())
     }
 
-    /// Variant selected for `role` (empty if the agent has no selection).
+    /// Variant selected for `role` (None if the agent has no selection).
     pub fn variant_of(&self, role: &str) -> Option<&str> {
-        self.agents.get(role).map(|s| s.variant.as_str())
+        self.agents.get(role)?.variant.as_deref()
+    }
+
+    pub fn selection_of(&self, role: &str) -> Option<&AgentSelection> {
+        self.agents.get(role)
     }
 }
 
@@ -119,7 +269,7 @@ pub struct AgentStore {
 
 impl AgentStore {
     /// Load all roles present in `agents_dir`, selecting variants per config.
-    /// Every stage in the chain must exist on disk.
+    /// Every stage role must exist on disk.
     pub fn load(agents_dir: &std::path::Path, cfg: &ProjectConfig) -> Result<Self> {
         let mut store = Self::default();
         let mut roles: Vec<String> = std::fs::read_dir(agents_dir)
@@ -132,12 +282,14 @@ impl AgentStore {
         for role in &roles {
             store.load_role(agents_dir, role, cfg.variant_of(role))?;
         }
-        for stage in &cfg.chain.stages {
-            if !store.agents.contains_key(stage) {
-                bail!(
-                    "chain stage `{stage}` has no agent dir at {}",
-                    agents_dir.join(stage).display()
-                );
+        for stage in cfg.chain.stages() {
+            for role in stage.roles() {
+                if !store.agents.contains_key(&role) {
+                    bail!(
+                        "chain stage `{role}` has no agent dir at {}",
+                        agents_dir.join(role.as_str()).display()
+                    );
+                }
             }
         }
         Ok(store)
@@ -201,21 +353,82 @@ impl AgentStore {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_minimal_config() {
-        let cfg: ProjectConfig = toml::from_str(
-            r#"
+    const MINIMAL: &str = r#"
 [model]
 base_url = "http://127.0.0.1:8080/v1"
 model = "qwen4-35b-a3b"
 [chain]
 stages = ["manager", "developer"]
+"#;
+
+    #[test]
+    fn parses_minimal_config() {
+        let cfg: ProjectConfig = toml::from_str(MINIMAL).unwrap();
+        assert_eq!(cfg.chain.iterations, 1);
+        assert_eq!(cfg.model.temperature, 0.7);
+        assert!(!cfg.model.streaming);
+        assert!(cfg.agents.is_empty());
+        assert_eq!(cfg.retry.attempts, 2);
+        assert_eq!(cfg.context.note_max_chars, 500);
+    }
+
+    #[test]
+    fn parses_stage_groups_and_nodes() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager", ["scorer", "critic"], "verifyer"]
+[nodes.box2]
+base_url = "http://10.0.0.2:8080/v1"
+[agents.critic]
+node = "box2"
+temperature = 0.2
 "#,
         )
         .unwrap();
-        assert_eq!(cfg.chain.iterations, 1);
-        assert_eq!(cfg.model.temperature, 0.7);
-        assert!(cfg.agents.is_empty());
+        let stages = cfg.chain.stages();
+        assert_eq!(stages[0], Stage::One("manager".into()));
+        assert_eq!(
+            stages[1],
+            Stage::Group(vec!["scorer".into(), "critic".into()])
+        );
+        assert_eq!(cfg.selection_of("critic").unwrap().temperature, Some(0.2));
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn single_element_array_collapses_to_one() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = [["manager"]]
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.chain.stages()[0], Stage::One("manager".into()));
+    }
+
+    #[test]
+    fn rejects_unknown_node() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager"]
+[agents.manager]
+node = "ghost"
+"#,
+        )
+        .unwrap();
+        assert!(cfg.validate().is_err());
     }
 
     #[test]

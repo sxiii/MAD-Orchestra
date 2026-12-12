@@ -1,0 +1,17 @@
+[Unit]
+Description=MAD-Orchestra read-only API
+After=network.target mad-engine.service
+Wants=mad-engine.service
+
+[Service]
+Type=simple
+# Adjust paths/user to your install.
+ExecStart=/usr/local/bin/mad-orchestra serve --project /srv/mad/project.toml --addr 127.0.0.1:7878
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/mad
+
+[Install]
+WantedBy=multi-user.target

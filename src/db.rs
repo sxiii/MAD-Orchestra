@@ -24,6 +24,15 @@ pub struct Run {
     pub completion_tokens: Option<u32>,
 }
 
+/// A stored score.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Score {
+    pub id: i64,
+    pub iteration: u32,
+    pub role: String,
+    pub score: f64,
+}
+
 /// A stored note with provenance.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredNote {
@@ -100,7 +109,17 @@ impl Db {
              CREATE TABLE IF NOT EXISTS state (
                  key TEXT PRIMARY KEY,
                  value TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS schema_meta (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
              );",
+        )?;
+        // Schema versioning: stamp the current version; future migrations
+        // read this and upgrade step by step.
+        self.conn.execute(
+            "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('version', '1')",
+            [],
         )?;
         Ok(())
     }
@@ -212,6 +231,55 @@ impl Db {
         Ok(rows)
     }
 
+    /// All scores, newest first.
+    pub fn all_scores(&self) -> Result<Vec<Score>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id, iteration, role, score FROM scores ORDER BY id DESC")
+            .context("preparing all_scores")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(Score {
+                    id: r.get(0)?,
+                    iteration: r.get(1)?,
+                    role: r.get(2)?,
+                    score: r.get(3)?,
+                })
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
+    /// Latest score per role, in first-appearance order.
+    pub fn latest_scores(&self) -> Result<Vec<(String, f64)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT role, score FROM scores s
+                 WHERE id = (SELECT MAX(id) FROM scores s2 WHERE s2.role = s.role)
+                 ORDER BY (SELECT MIN(id) FROM scores s3 WHERE s3.role = s.role)",
+            )
+            .context("preparing latest_scores")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
+    /// Schema version stamp.
+    pub fn schema_version(&self) -> Result<i64> {
+        self.conn
+            .query_row(
+                "SELECT value FROM schema_meta WHERE key = 'version'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .map(|v| v.parse().unwrap_or(0))
+            .context("reading schema version")
+    }
+
     /// Set a state key.
     pub fn set_state(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
@@ -309,6 +377,7 @@ mod tests {
             notes: vec![],
             score: None,
             skip_next: vec![],
+            propose_agent: None,
         };
         db.insert_run(1, 0, "manager", Some("task-driven"), Ok(&r), Some((10, 20)))
             .unwrap();
@@ -362,12 +431,21 @@ mod tests {
     fn scores_roundtrip() {
         let db = Db::open_memory().unwrap();
         db.insert_score(1, "developer", 0.8).unwrap();
+        db.insert_score(1, "tester", 0.7).unwrap();
         db.insert_score(2, "developer", 0.9).unwrap();
-        // scores table exists and accepts inserts (verified via all_notes-free path)
-        let n: i64 = db
-            .conn
-            .query_row("SELECT COUNT(*) FROM scores", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n, 2);
+        let all = db.all_scores().unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].score, 0.9); // newest first
+        let latest = db.latest_scores().unwrap();
+        assert_eq!(
+            latest,
+            vec![("developer".to_string(), 0.9), ("tester".to_string(), 0.7)]
+        );
+    }
+
+    #[test]
+    fn schema_version_stamped() {
+        let db = Db::open_memory().unwrap();
+        assert_eq!(db.schema_version().unwrap(), 1);
     }
 }

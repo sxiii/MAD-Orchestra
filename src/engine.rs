@@ -1,22 +1,29 @@
 //! Engine abstraction: a trait with a real (rig-core over the OpenAI-compatible
-//! MAD-Engine endpoint) implementation and a mock for tests.
+//! MAD-Engine endpoint, optional SSE streaming) implementation, a registry for
+//! remote nodes, and mocks for tests.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 
 use anyhow::{anyhow, Context, Result};
-use rig_core::completion::CompletionRequest;
+use rig_core::completion::{CompletionRequest, Message};
 use rig_core::providers::openai::OpenAIConfig;
+use rig_core::streaming::{Item, StreamEvent};
 use rig_core::wire::Secret;
+use tracing::trace;
 
-use crate::config::ModelConfig;
+use crate::config::{ModelConfig, NodeConfig};
 use crate::types::AgentResult;
 
-/// One completion request: system prompt + user prompt.
-#[derive(Debug, Clone)]
+/// One completion request: system prompt, user prompt, and optional
+/// per-request generation overrides.
+#[derive(Debug, Clone, Default)]
 pub struct Completion<'a> {
     pub system: &'a str,
     pub user: &'a str,
+    pub temperature: Option<f64>,
+    pub max_tokens: Option<u64>,
 }
 
 /// A completed response: text plus optional token usage.
@@ -36,7 +43,7 @@ pub trait Engine: Send + Sync {
 }
 
 /// Real engine: rig-core's OpenAI chat-completions wire against MAD-Engine,
-/// with JSON-schema structured output.
+/// with JSON-schema structured output and optional SSE streaming.
 #[derive(Debug)]
 pub struct RigEngine {
     model: rig_core::driver::Model<
@@ -45,21 +52,40 @@ pub struct RigEngine {
     >,
     temperature: f64,
     max_tokens: u64,
+    streaming: bool,
     schema: rig_core::schemars::Schema,
 }
 
 impl RigEngine {
     pub fn new(cfg: &ModelConfig) -> Result<Self> {
-        let key = cfg.api_key.clone().unwrap_or_else(|| "local".into());
-        let openai = OpenAIConfig::new(Secret::from(key.as_str()))
-            .with_base_url(cfg.base_url.clone())
+        Self::from_parts(&cfg.base_url, cfg.api_key.as_deref(), cfg.streaming, cfg)
+    }
+
+    fn from_parts(
+        base_url: &str,
+        api_key: Option<&str>,
+        streaming: bool,
+        cfg: &ModelConfig,
+    ) -> Result<Self> {
+        let key = api_key.unwrap_or("local");
+        let openai = OpenAIConfig::new(Secret::from(key))
+            .with_base_url(base_url.to_string())
             .client();
         Ok(Self {
             model: openai.chat(cfg.model.clone()),
             temperature: cfg.temperature,
             max_tokens: cfg.max_tokens,
+            streaming,
             schema: rig_core::schemars::schema_for!(AgentResult),
         })
+    }
+
+    fn request(&self, req: &Completion<'_>) -> CompletionRequest {
+        CompletionRequest::new(req.user)
+            .message(Message::system(req.system))
+            .output_schema(Some(self.schema.clone()))
+            .temperature(req.temperature.unwrap_or(self.temperature))
+            .max_tokens(req.max_tokens.unwrap_or(self.max_tokens))
     }
 }
 
@@ -69,28 +95,116 @@ impl Engine for RigEngine {
         req: Completion<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<CompletionOut>> + Send + 'a>> {
         Box::pin(async move {
-            let request = CompletionRequest::new(req.user)
-                .message(rig_core::completion::Message::system(req.system))
-                .output_schema(Some(self.schema.clone()))
-                .temperature(self.temperature)
-                .max_tokens(self.max_tokens);
-            let response = self
-                .model
-                .call(request)
-                .await
-                .context("MAD-Engine completion request")?;
-            Ok(CompletionOut {
-                text: response.text(),
-                prompt_tokens: response
-                    .usage
-                    .input_tokens
-                    .and_then(|v| u32::try_from(v).ok()),
-                completion_tokens: response
-                    .usage
-                    .output_tokens
-                    .and_then(|v| u32::try_from(v).ok()),
-            })
+            if self.streaming {
+                self.complete_streaming(&req).await
+            } else {
+                self.complete_oneshot(&req).await
+            }
         })
+    }
+}
+
+impl RigEngine {
+    async fn complete_oneshot(&self, req: &Completion<'_>) -> Result<CompletionOut> {
+        let response = self
+            .model
+            .call(self.request(req))
+            .await
+            .context("MAD-Engine completion request")?;
+        Ok(CompletionOut {
+            text: response.text(),
+            prompt_tokens: response
+                .usage
+                .input_tokens
+                .and_then(|v| u32::try_from(v).ok()),
+            completion_tokens: response
+                .usage
+                .output_tokens
+                .and_then(|v| u32::try_from(v).ok()),
+        })
+    }
+
+    /// Stream the reply, logging fragments as they arrive, then fold for
+    /// usage. The folded response is the source of truth for text.
+    async fn complete_streaming(&self, req: &Completion<'_>) -> Result<CompletionOut> {
+        let mut stream = self
+            .model
+            .stream(self.request(req))
+            .context("starting MAD-Engine stream")?;
+        use futures_util::StreamExt;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(Item::Event(StreamEvent::Text { text, .. })) => {
+                    trace!(fragment = %text, "engine stream fragment");
+                }
+                Ok(Item::Event(StreamEvent::Reasoning { .. })) => {}
+                Ok(_) => {}
+                Err(e) => return Err(anyhow!(e)).context("MAD-Engine stream"),
+            }
+        }
+        let response = stream.finish().await.context("folding MAD-Engine stream")?;
+        Ok(CompletionOut {
+            text: response.text(),
+            prompt_tokens: response
+                .usage
+                .input_tokens
+                .and_then(|v| u32::try_from(v).ok()),
+            completion_tokens: response
+                .usage
+                .output_tokens
+                .and_then(|v| u32::try_from(v).ok()),
+        })
+    }
+}
+
+/// Engines by node: the local MAD-Engine plus any remote nodes from config.
+/// Stages select a node via `role@node` / agent selection.
+#[derive(Debug)]
+pub struct EngineRegistry<E: Engine> {
+    local: E,
+    nodes: BTreeMap<String, E>,
+}
+
+impl<E: Engine> EngineRegistry<E> {
+    pub fn new(local: E, nodes: BTreeMap<String, E>) -> Self {
+        Self { local, nodes }
+    }
+
+    /// Build the registry from config: one RigEngine per declared node.
+    pub fn from_config(
+        model: &ModelConfig,
+        node_configs: &BTreeMap<String, NodeConfig>,
+    ) -> Result<EngineRegistry<RigEngine>> {
+        let local = RigEngine::new(model)?;
+        let mut nodes = BTreeMap::new();
+        for (name, node) in node_configs {
+            let cfg = ModelConfig {
+                base_url: node.base_url.clone(),
+                model: model.model.clone(),
+                api_key: node.api_key.clone().or_else(|| model.api_key.clone()),
+                temperature: model.temperature,
+                max_tokens: model.max_tokens,
+                streaming: node.streaming,
+            };
+            nodes.insert(name.clone(), RigEngine::new(&cfg)?);
+        }
+        Ok(EngineRegistry::new(local, nodes))
+    }
+
+    /// The local engine (tests / single-node runs).
+    pub fn local(&self) -> &E {
+        &self.local
+    }
+
+    /// Engine for an optional node name; `None` means the local engine.
+    pub fn get(&self, node: Option<&str>) -> Result<&E> {
+        match node {
+            None => Ok(&self.local),
+            Some(name) => self
+                .nodes
+                .get(name)
+                .ok_or_else(|| anyhow!("unknown engine node `{name}`")),
+        }
     }
 }
 
@@ -138,6 +252,44 @@ impl Engine for MockEngine {
     }
 }
 
+/// Engine that fails its first `failures` calls, then succeeds (retry tests).
+#[derive(Debug)]
+pub struct FlakyEngine {
+    failures: std::sync::atomic::AtomicUsize,
+    fail_until: usize,
+}
+
+impl FlakyEngine {
+    pub fn new(fail_until: usize) -> Self {
+        Self {
+            failures: Default::default(),
+            fail_until,
+        }
+    }
+}
+
+impl Engine for FlakyEngine {
+    fn complete<'a>(
+        &'a self,
+        _req: Completion<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionOut>> + Send + 'a>> {
+        let n = self
+            .failures
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async move {
+            if n < self.fail_until {
+                Err(anyhow!("transient engine failure"))
+            } else {
+                Ok(CompletionOut {
+                    text: r#"{"summary":"recovered"}"#.into(),
+                    prompt_tokens: None,
+                    completion_tokens: None,
+                })
+            }
+        })
+    }
+}
+
 /// Engine that always fails (error-path tests).
 #[derive(Debug, Default)]
 pub struct FailingEngine;
@@ -160,16 +312,16 @@ mod tests {
         let e = MockEngine::with_responses(vec!["{\"summary\":\"a\"}".into()]);
         let first = e
             .complete(Completion {
-                system: "s",
                 user: "u",
+                ..Default::default()
             })
             .await
             .unwrap();
         assert!(first.text.contains("\"a\""));
         let second = e
             .complete(Completion {
-                system: "s",
                 user: "u",
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -178,15 +330,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn flaky_engine_recovers() {
+        let e = FlakyEngine::new(2);
+        for _ in 0..2 {
+            assert!(e
+                .complete(Completion {
+                    user: "u",
+                    ..Default::default()
+                })
+                .await
+                .is_err());
+        }
+        assert!(e
+            .complete(Completion {
+                user: "u",
+                ..Default::default()
+            })
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
     async fn failing_engine_errors() {
         let e = FailingEngine;
         assert!(e
             .complete(Completion {
-                system: "s",
-                user: "u"
+                user: "u",
+                ..Default::default()
             })
             .await
             .is_err());
+    }
+
+    #[test]
+    fn registry_routes_nodes() {
+        let reg = EngineRegistry::new(
+            MockEngine::default(),
+            [("box2".to_string(), MockEngine::default())]
+                .into_iter()
+                .collect(),
+        );
+        assert!(reg.get(None).is_ok());
+        assert!(reg.get(Some("box2")).is_ok());
+        assert!(reg.get(Some("ghost")).is_err());
     }
 
     #[test]
@@ -197,8 +383,14 @@ mod tests {
             api_key: None,
             temperature: 0.7,
             max_tokens: 2048,
+            streaming: false,
         };
         // Construction only; no network involved.
         assert!(RigEngine::new(&cfg).is_ok());
+        let streaming_cfg = ModelConfig {
+            streaming: true,
+            ..cfg
+        };
+        assert!(RigEngine::new(&streaming_cfg).is_ok());
     }
 }

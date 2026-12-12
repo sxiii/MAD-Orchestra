@@ -1,24 +1,36 @@
 # MAD-Orchestra
 
 A lightweight, deterministic multi-agent orchestrator written in Rust. It runs a
-chain of agents **one-by-one** against a single local LLM engine — **MAD-Engine**
+chain of agents **one-by-one** against local LLM engines — **MAD-Engine**
 (custom inference engine for the Radeon 7900 XTX, serving Qwen4-35B-A3B via an
 OpenAI-compatible endpoint) — resetting the context between every agent run.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
+[TODO.md](TODO.md) for remaining work.
 
 ## Features
 
 - **Deterministic chain scheduler** — the daemon owns the loop; agents (including
   the "manager" role) are just stages in a configured pipeline.
+- **Stage groups** — list stages as `["scorer", "critic"]` to run them
+  concurrently against one shared context snapshot.
 - **Fresh context per run** — every agent prompt is rebuilt from the database:
-  role description, selected variant, team roster, notes for you, and pipeline state.
-- **SQLite (WAL) as source of truth** — runs, notes, scores, and state in one file.
-- **Git-tracked Markdown** — `PLAN.md` and `STATE.md` stay human-readable.
+  role description, selected variant, team roster, notes for you, and pipeline
+  state — trimmed to a configurable context budget.
+- **SQLite (WAL) as source of truth** — runs, notes, scores, and state in one
+  file, with schema versioning.
+- **Git-tracked Markdown** — `PLAN.md` (stages ticked off as they succeed) and
+  `STATE.md` (latest summaries + scores).
 - **Agent variants** — e.g. a "friendly" vs "task-driven" manager, chosen per project.
 - **Typed agent output** — JSON-schema structured output via rig-core, with a
   tolerant parser fallback.
-- **Read-only HTTP API** — `/health`, `/runs`, `/notes` over Axum.
+- **Retries** — configurable attempts with exponential backoff on engine errors.
+- **Remote nodes** — `[nodes]` config lets stages target other machines'
+  MAD-Engine instances (`node = "box2"` per agent).
+- **SSE streaming** — optional `streaming = true` for long runs.
+- **Role proposals** — agents can propose new roles, written to `proposals/`
+  as drafts for human review (never auto-added to the chain).
+- **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores` over Axum.
 
 ## Try it in 30 seconds (no GPU needed)
 
@@ -41,9 +53,9 @@ cat examples/demo/STATE.md
 You should see 2 iterations × 7 stages, notes flowing between agents
 (manager → developer → tester), the `task-driven`/`strict` variants in use,
 and one stage skipped in iteration 2 (the verifyer's `skip_next` flag).
-To clean up between runs: `rm examples/demo/orchestra.db* examples/demo/STATE.md`.
+Reset between runs with `./target/release/mad-orchestra reset --project examples/demo/project.toml`.
 
-## Quick start
+## Quick start (real MAD-Engine)
 
 ```sh
 cargo build --release
@@ -70,6 +82,7 @@ agents/<role>/variants/*.md     # selectable behavior variants
 project.toml                    # engine endpoint, chain, iterations, variants
 orchestra.db                    # SQLite state (created on first run)
 PLAN.md / STATE.md              # human-readable plan and state digest
+proposals/<role>.md             # draft role proposals for review
 ```
 
 Example `project.toml`:
@@ -80,13 +93,31 @@ base_url = "http://127.0.0.1:8080/v1"   # MAD-Engine
 model = "qwen4-35b-a3b"
 temperature = 0.7
 max_tokens = 2048
+streaming = false        # SSE streaming (engine must support it)
 
 [chain]
-stages = ["manager", "developer", "tester", "deployer", "verifyer"]
+# strings run sequentially; arrays run concurrently as one group
+stages = ["manager", ["scorer", "critic"], "verifyer"]
 iterations = 2
 
 [agents.manager]
-variant = "default"
+variant = "task-driven"
+
+[agents.critic]          # per-stage overrides + remote node
+temperature = 0.2
+node = "box2"
+
+[nodes.box2]             # another machine's MAD-Engine
+base_url = "http://10.0.0.2:8080/v1"
+
+[context]                # prompt budget
+note_max_chars = 500
+state_max_chars = 300
+state_max_entries = 20
+
+[retry]
+attempts = 2
+delay_ms = 250
 ```
 
 ## Agent output contract
@@ -99,16 +130,27 @@ Every agent must return JSON matching:
   "next_hint": "optional hint for the next agent",
   "notes": [{ "to": "developer", "body": "..." }],
   "score": 0.85,
-  "skip_next": ["tester"]
+  "skip_next": ["tester"],
+  "propose_agent": { "name": "security", "description": "Hunts vulns." }
 }
 ```
 
 Notes are delivered to addressed agents (and broadcasts with `"to": ""`);
-`skip_next` makes the pipeline skip those stages on the next iteration.
+`skip_next` makes the pipeline skip those stages next iteration;
+`propose_agent` writes a draft to `proposals/` for human review.
+
+## Deployment
+
+`packaging/mad-orchestra.service` is a systemd unit for the read-only API
+daemon; install the binary to `/usr/local/bin` and adjust paths.
 
 ## Development
 
 ```sh
-cargo test        # unit + integration tests (no engine needed; mock engine)
+cargo test        # unit + integration tests (mock + fake-engine e2e)
 cargo clippy      # lint
+cargo fmt         # format
 ```
+
+CI (GitHub Actions) runs fmt, clippy `-D warnings`, tests, and a release
+build on every push.

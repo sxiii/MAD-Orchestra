@@ -20,6 +20,7 @@ pub fn router(state: std::sync::Arc<ApiState>) -> Router {
         .route("/health", get(health))
         .route("/runs", get(runs))
         .route("/notes", get(notes))
+        .route("/scores", get(scores))
         .with_state(state)
 }
 
@@ -43,6 +44,15 @@ async fn notes(State(state): State<std::sync::Arc<ApiState>>) -> Json<serde_json
         "notes": notes.iter().map(|n| serde_json::json!({
             "id": n.id, "iteration": n.iteration, "from": n.from_role,
             "to": n.to_role, "body": n.body,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+async fn scores(State(state): State<std::sync::Arc<ApiState>>) -> Json<serde_json::Value> {
+    let scores = state.db.lock().unwrap().all_scores().unwrap_or_default();
+    Json(serde_json::json!({
+        "scores": scores.iter().map(|s| serde_json::json!({
+            "id": s.id, "iteration": s.iteration, "role": s.role, "score": s.score,
         })).collect::<Vec<_>>(),
     }))
 }
@@ -81,6 +91,7 @@ mod tests {
                 notes: vec![],
                 score: None,
                 skip_next: vec![],
+                propose_agent: None,
             }),
             None,
         )

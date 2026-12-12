@@ -33,8 +33,14 @@ enum Command {
         #[arg(default_value = ".")]
         dir: PathBuf,
     },
-    /// Print runs and notes from the project database.
+    /// Print runs, notes, and scores from the project database.
     Show {
+        /// Path to project.toml.
+        #[arg(long, default_value = "project.toml")]
+        project: PathBuf,
+    },
+    /// Wipe the database and STATE.md for a fresh run (PLAN.md is kept).
+    Reset {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
@@ -69,6 +75,7 @@ async fn run() -> Result<()> {
         Command::Run { project, base_url } => cmd_run(&project, base_url).await,
         Command::Init { dir } => cmd_init(&dir),
         Command::Show { project } => cmd_show(&project),
+        Command::Reset { project } => cmd_reset(&project),
         Command::Serve { project, addr } => {
             let db_path = db_path_for(&project)?;
             mad_orchestra::api::serve(&db_path, &addr).await
@@ -96,7 +103,8 @@ fn db_path_for(project: &Path) -> Result<PathBuf> {
 async fn cmd_run(project: &Path, base_url: Option<String>) -> Result<()> {
     use mad_orchestra::{
         config::{AgentStore, ProjectConfig},
-        engine::RigEngine,
+        engine::EngineRegistry,
+        pipeline::ensure_plan_md,
         Db, Pipeline,
     };
 
@@ -108,22 +116,28 @@ async fn cmd_run(project: &Path, base_url: Option<String>) -> Result<()> {
     let workspace = workspace_for(project)?;
     let store = AgentStore::load(&workspace.join("agents"), &cfg)?;
     let db = Db::open(&db_path_for(project)?)?;
-    mad_orchestra::pipeline::ensure_plan_md(&workspace, &cfg.chain.stages)?;
+    let stages = cfg.chain.stages();
+    ensure_plan_md(&workspace, &stages)?;
 
-    let engine = RigEngine::new(&cfg.model)?;
+    let engines =
+        EngineRegistry::<mad_orchestra::engine::RigEngine>::from_config(&cfg.model, &cfg.nodes)?;
     let mut pipeline = Pipeline::new(
         &db,
-        &engine,
+        &engines,
         &store,
-        &cfg.chain.stages,
+        &cfg.agents,
+        &stages,
         cfg.chain.iterations,
-        workspace,
+        workspace.clone(),
+        cfg.context.clone(),
+        cfg.retry.clone(),
     );
     let report = pipeline.run().await?;
     println!(
         "done: {} iterations, {} ok, {} failed, {} skipped",
         report.iterations_run, report.stages_ok, report.stages_failed, report.stages_skipped
     );
+    let _ = workspace;
     Ok(())
 }
 
@@ -218,5 +232,22 @@ fn cmd_show(project: &Path) -> Result<()> {
             n.body
         );
     }
+    println!("== scores ==");
+    for s in db.all_scores()? {
+        println!("  #{} iter{} {}: {:.2}", s.id, s.iteration, s.role, s.score);
+    }
+    Ok(())
+}
+
+fn cmd_reset(project: &Path) -> Result<()> {
+    let workspace = workspace_for(project)?;
+    for suffix in ["orchestra.db", "orchestra.db-wal", "orchestra.db-shm"] {
+        let _ = std::fs::remove_file(workspace.join(suffix));
+    }
+    let _ = std::fs::remove_file(workspace.join("STATE.md"));
+    println!(
+        "reset {} (db + STATE.md removed; PLAN.md kept)",
+        workspace.display()
+    );
     Ok(())
 }

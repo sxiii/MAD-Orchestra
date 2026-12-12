@@ -66,9 +66,13 @@ class Handler(BaseHTTPRequestHandler):
                 role = r
                 break
         content = json.dumps(result_for(role))
+        model = body.get("model", "fake")
+        if body.get("stream"):
+            self.stream_reply(content, model)
+            return
         resp = {
             "id": "chatcmpl-fake", "object": "chat.completion", "created": 0,
-            "model": body.get("model", "fake"),
+            "model": model,
             "choices": [{"index": 0,
                          "message": {"role": "assistant", "content": content},
                          "finish_reason": "stop"}],
@@ -81,6 +85,31 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
+
+    def stream_reply(self, content: str, model: str):
+        """OpenAI-style SSE: delta chunks, then a usage chunk, then [DONE]."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        def chunk(delta, finish=None, usage=None):
+            return json.dumps({
+                "id": "chatcmpl-fake", "object": "chat.completion.chunk",
+                "created": 0, "model": model,
+                "choices": [{"index": 0, "delta": delta,
+                             "finish_reason": finish}],
+                **({"usage": usage} if usage else {}),
+            })
+        # Split the JSON content into a few fragments.
+        step = max(1, len(content) // 4)
+        for i in range(0, len(content), step):
+            data = chunk({"role": "assistant", "content": content[i:i + step]})
+            self.wfile.write(f"data: {data}\n\n".encode())
+        final = chunk({}, finish="stop",
+                      usage={"prompt_tokens": 320, "completion_tokens": 48,
+                             "total_tokens": 368})
+        self.wfile.write(f"data: {final}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[fake-engine] " + (fmt % args) + "\n")

@@ -6,7 +6,7 @@
 use anyhow::Result;
 use tera::Tera;
 
-use crate::config::AgentStore;
+use crate::config::{AgentStore, ContextConfig};
 use crate::db::Db;
 
 const TEMPLATE: &str = "\
@@ -47,6 +47,15 @@ Respond with a single JSON object matching the required schema:
 summary, optional next_hint, notes[{to,body}], optional score, optional skip_next.
 ";
 
+/// Truncate to `max` chars on a char boundary, appending an ellipsis.
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(max.saturating_sub(1)).collect();
+    format!("{cut}…")
+}
+
 fn note_value(from: &str, iteration: u32, body: &str) -> tera::Value {
     let mut m = tera::Map::new();
     m.insert("from_role".into(), tera::Value::from(from));
@@ -76,11 +85,13 @@ impl Default for ContextBuilder {
 }
 
 impl ContextBuilder {
-    /// Build the system+user prompt pair for one agent run.
+    /// Build the system+user prompt pair for one agent run, trimming notes
+    /// and state to the configured context budget.
     pub fn build(
         &self,
         store: &AgentStore,
         db: &Db,
+        cfg: &ContextConfig,
         role: &str,
         iteration: u32,
         note_limit: usize,
@@ -88,7 +99,16 @@ impl ContextBuilder {
         let agent = store
             .get(role)
             .ok_or_else(|| anyhow::anyhow!("unknown agent `{role}`"))?;
-        let state = db.latest_state()?;
+        let mut state = db.latest_state()?;
+        // Budget: keep only the newest state entries.
+        if state.len() > cfg.state_max_entries {
+            let drop = state.len() - cfg.state_max_entries;
+            state.drain(..drop);
+        }
+        let state: Vec<(String, String)> = state
+            .into_iter()
+            .map(|(r, s)| (r, truncate(&s, cfg.state_max_chars)))
+            .collect();
         let roster = store.roster();
         let notes = db.notes_for(role, iteration, note_limit)?;
         let mut ctx = tera::Context::new();
@@ -107,7 +127,13 @@ impl ContextBuilder {
             "notes",
             &notes
                 .iter()
-                .map(|n| note_value(&n.from_role, n.iteration, &n.body))
+                .map(|n| {
+                    note_value(
+                        &n.from_role,
+                        n.iteration,
+                        &truncate(&n.body, cfg.note_max_chars),
+                    )
+                })
                 .collect::<Vec<_>>(),
         );
         ctx.insert(
@@ -200,7 +226,9 @@ variant = "friendly"
         )
         .unwrap();
         let cb = ContextBuilder::default();
-        let (system, user) = cb.build(&store, &db, "manager", 1, 10).unwrap();
+        let (system, user) = cb
+            .build(&store, &db, &ContextConfig::default(), "manager", 1, 10)
+            .unwrap();
         assert!(system.contains("Manager role."));
         assert!(system.contains("Be warm."));
         assert!(system.contains("[tester @ iter 1] flaky test"));
@@ -211,14 +239,57 @@ variant = "friendly"
     fn first_run_has_empty_state() {
         let (_dir, store, db) = fixture();
         let cb = ContextBuilder::default();
-        let (system, _) = cb.build(&store, &db, "manager", 1, 10).unwrap();
+        let (system, _) = cb
+            .build(&store, &db, &ContextConfig::default(), "manager", 1, 10)
+            .unwrap();
         assert!(system.contains("first run"));
+    }
+
+    #[test]
+    fn budget_truncates_notes_and_state() {
+        let (_dir, store, db) = fixture();
+        db.insert_notes(
+            1,
+            "tester",
+            &[Note {
+                to: "manager".into(),
+                body: "x".repeat(1000),
+            }],
+        )
+        .unwrap();
+        db.insert_run(
+            1,
+            0,
+            "manager",
+            None,
+            Ok(&crate::types::AgentResult {
+                summary: "y".repeat(800),
+                next_hint: None,
+                notes: vec![],
+                score: None,
+                skip_next: vec![],
+                propose_agent: None,
+            }),
+            None,
+        )
+        .unwrap();
+        let cfg = ContextConfig {
+            note_max_chars: 50,
+            state_max_chars: 40,
+            state_max_entries: 5,
+        };
+        let cb = ContextBuilder::default();
+        let (system, _) = cb.build(&store, &db, &cfg, "manager", 1, 10).unwrap();
+        assert!(system.contains('…'));
+        assert!(!system.contains(&"x".repeat(51)));
     }
 
     #[test]
     fn unknown_role_errors() {
         let (_dir, store, db) = fixture();
         let cb = ContextBuilder::default();
-        assert!(cb.build(&store, &db, "ghost", 1, 10).is_err());
+        assert!(cb
+            .build(&store, &db, &ContextConfig::default(), "ghost", 1, 10)
+            .is_err());
     }
 }

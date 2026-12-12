@@ -14,6 +14,14 @@ pub struct Note {
     pub body: String,
 }
 
+/// A new agent role an existing agent proposed (written to
+/// `proposals/<name>.md` for human review; never auto-added to the chain).
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
+pub struct ProposedAgent {
+    pub name: String,
+    pub description: String,
+}
+
 /// Typed result every agent must return.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
 pub struct AgentResult {
@@ -31,6 +39,9 @@ pub struct AgentResult {
     /// Roles the manager/verifier should skip in the *next* iteration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skip_next: Vec<String>,
+    /// Optional proposal for a brand-new agent role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub propose_agent: Option<ProposedAgent>,
 }
 
 impl AgentResult {

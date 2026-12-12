@@ -1,49 +1,36 @@
 # TODO
 
-Remaining work for MAD-Orchestra, roughly ordered by value.
+Remaining work for MAD-Orchestra. Everything from the original list is done
+except the explicitly-deferred IaC layer; new items discovered along the way
+are listed at the bottom.
 
-## Near-term (completes the current design)
+## Done (2026-12-12)
 
-- [ ] **PLAN.md stage checkoff** — `ensure_plan_md` writes the checklist but
-  stages are never checked off after a successful run; tick `- [x]` per role
-  when its latest run is ok.
-- [ ] **Scores in `show` and STATE.md** — scores are stored but never
-  surfaced; add a scores column to `show` and a line per role in STATE.md.
-- [ ] **Retries on engine errors** — one retry with backoff for transient
-  MAD-Engine failures before recording a run as failed (Rig has Backoff/Retry
-  primitives we can wire through).
-- [ ] **`mad-orchestra reset`** — wipe orchestra.db + STATE.md for a fresh
-  run of the same project (today you `rm` files by hand).
-- [ ] **Score table endpoint** — `/scores` on the read-only API (runs/notes
-  already served).
-- [ ] **Config: per-stage engine overrides** — allow a stage to use a
-  different temperature/max_tokens (e.g. scorer at 0.2).
+- [x] PLAN.md stage checkoff — ticks `- [x]` per role when its latest run is ok
+- [x] Scores in `show`, STATE.md, and the API (`/scores`)
+- [x] Retries on engine errors — `[retry] attempts` + exponential backoff
+- [x] `mad-orchestra reset` — wipes db + STATE.md, keeps PLAN.md
+- [x] Per-stage engine overrides — `temperature` / `max_tokens` per agent
+- [x] Streaming — `[model] streaming = true`, SSE via rig; fake engine speaks SSE
+- [x] Remote nodes — `[nodes]` table, per-agent `node` selection
+- [x] Self-developed roles — `propose_agent` output → `proposals/<name>.md` drafts
+- [x] Parallel stages — `["scorer", "critic"]` groups run concurrently
+- [x] Context budget management — `[context]` note/state truncation + entry cap
+- [x] CI — GitHub Actions: fmt, clippy `-D warnings`, test, release build
+- [x] E2E test against fake_engine.py — `tests/e2e.rs` (oneshot + streaming)
+- [x] DB migration versioning — `schema_meta` table stamped at v1
+- [x] Packaging — `packaging/mad-orchestra.service` systemd unit
 
-## Mid-term (architecture says "future", seams already exist)
+## Deferred (by design)
 
-- [ ] **Streaming** — stream engine output through rig's `stream` for long
-  runs; today each stage waits for the full reply.
-- [ ] **Remote nodes** — the daemon is already an HTTP service and rig's
-  provider abstraction is config-swappable; add a `[nodes]` table so stages
-  can target MAD-Engine instances on other machines.
-- [ ] **Self-developed roles** — let the manager propose new `agents/<role>/`
-  dirs (AGENT.md + variants) as draft output for human review.
-- [ ] **Parallel stages** — the chain is sequential by design, but independent
-  stages (e.g. scorer + critic) could run concurrently against the one engine
-  with a small concurrency permit (rig `PermitPool`).
-- [ ] **Context budget management** — token-aware trimming of notes/state
-  injection so prompts stay within the engine's context window as runs accrue.
+- [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
+      layer; explicitly out of scope per ARCHITECTURE.md. Remote-node config
+      now exists, so this can layer on later without rework. Start only when
+      real second hardware is available.
 
-## Infra / hygiene
+## New ideas (not committed)
 
-- [ ] **CI** — GitHub Actions: `cargo fmt --check`, `clippy -D warnings`,
-  `cargo test` on push.
-- [ ] **Integration test against fake_engine.py** — the demo flow is only
-  manually verified; script it as an e2e test.
-- [ ] **DB migration versioning** — schema is v1 with `CREATE TABLE IF NOT
-  EXISTS`; add a `schema_version` table before the schema evolves.
-- [ ] **Packaging** — `cargo dist` or a simple release binary + systemd unit
-  for long-running daemon mode.
-- [ ] **IaC / multi-machine bootstrapping** (explicitly out of scope per
-  ARCHITECTURE.md) — XCP-NG/Coolify-style recipe layer; do not start until
-  remote nodes land first.
+- [ ] Web UI over the read-only API (runs timeline, notes graph, scores).
+- [ ] Note TTL / relevance decay — old notes stay in prompts forever today.
+- [ ] Per-iteration artifact snapshots (git commit per iteration of PLAN/STATE).
+- [ ] Benchmark mode — measure tokens/sec and stage latency per iteration.

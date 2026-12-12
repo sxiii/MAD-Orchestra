@@ -242,15 +242,15 @@ enum Command {
     /// (integrity check + vacuum + analyze, then a stats summary), and
     /// `prune --older-than <n>` drops rows from iterations `< n` (`--dry-run`
     /// reports what it would drop without deleting); `--json` emits a
-    /// machine-readable object for `stats` and `maintain`.
+    /// machine-readable object for `stats`, `maintain`, and `prune`.
     Db {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
         /// Maintenance action to perform.
         action: DbAction,
-        /// Emit JSON instead of the human-readable output (`db stats` and
-        /// `db maintain` only).
+        /// Emit JSON instead of the human-readable output (`db stats`,
+        /// `db maintain`, and `db prune` only).
         #[arg(long)]
         json: bool,
         /// Iteration cutoff for `prune` (required for it, rejected elsewhere):
@@ -1353,8 +1353,12 @@ fn cmd_db(
     older_than: Option<u32>,
     dry_run: bool,
 ) -> Result<()> {
-    if json && action != DbAction::Stats && action != DbAction::Maintain {
-        anyhow::bail!("--json is only supported for `db stats`/`db maintain`");
+    if json
+        && action != DbAction::Stats
+        && action != DbAction::Maintain
+        && action != DbAction::Prune
+    {
+        anyhow::bail!("--json is only supported for `db stats`/`db maintain`/`db prune`");
     }
     if action == DbAction::Prune && older_than.is_none() {
         anyhow::bail!("`db prune` requires --older-than <n>");
@@ -1372,14 +1376,36 @@ fn cmd_db(
             let before = older_than.expect("validated above");
             if dry_run {
                 let (runs, notes, scores) = db.count_older_than(before)?;
-                println!(
-                    "would prune {runs} runs, {notes} notes, {scores} scores (iteration < {before})"
-                );
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&serde_json::json!({
+                            "older_than": before,
+                            "dry_run": true,
+                            "pruned": {"runs": runs, "notes": notes, "scores": scores},
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "would prune {runs} runs, {notes} notes, {scores} scores (iteration < {before})"
+                    );
+                }
             } else {
                 let (runs, notes, scores) = db.prune_older_than(before)?;
-                println!(
-                    "pruned {runs} runs, {notes} notes, {scores} scores (iteration < {before})"
-                );
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&serde_json::json!({
+                            "older_than": before,
+                            "dry_run": false,
+                            "pruned": {"runs": runs, "notes": notes, "scores": scores},
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "pruned {runs} runs, {notes} notes, {scores} scores (iteration < {before})"
+                    );
+                }
             }
         }
         DbAction::Vacuum => {

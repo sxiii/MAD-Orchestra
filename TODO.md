@@ -256,6 +256,9 @@ are listed at the bottom.
 - [x] `db prune --dry-run` — report how many runs/notes/scores would be
       dropped by `--older-than <n>` without deleting (`Db::count_older_than`;
       `--dry-run` rejected for non-prune actions) (2026-12-12)
+- [x] `db prune --json` — machine-readable prune result
+      (`{"older_than", "dry_run", "pruned": {...}}`) for cron/automation,
+      mirroring `db maintain --json` (2026-12-12)
 
 ## Deferred (by design)
 
@@ -272,10 +275,15 @@ are listed at the bottom.
       tokens need not sit in the process environment
 - [ ] `run --only-iteration <n>` — re-run a single iteration for debugging
       without rewinding the chain
-- [ ] `db prune --json` — machine-readable prune result (`{"pruned": {...}}`)
-      for cron/automation, mirroring `db maintain --json`
+
 - [ ] `POST /api/db/maintenance` prune with a `"dry_run": true` field (plus a
       UI preview button) — API/UI parity for the new CLI `--dry-run`
 - [ ] `export` includes `schema_version` from `schema_meta` in the dump so
       external tools can tie a dump to its db schema
+- [ ] `notes --search <substr>` — case-insensitive body/recipient substring
+      filter for the `notes` listing and a `?search=` API param
+- [ ] `run --dry-run --json` — machine-readable resolved plan (chain, agents,
+      variants, nodes) for CI/automation
+- [ ] `db prune --keep-latest <n>` — prune by "keep the newest N iterations"
+      instead of an absolute cutoff (pairs with `--dry-run`/`--json`)
 

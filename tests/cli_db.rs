@@ -202,6 +202,72 @@ fn stats_json_reports_machine_readable_output() {
 }
 
 #[test]
+fn prune_json_reports_machine_readable_result() {
+    let dir = scaffold();
+    // Add iteration-3 rows so pruning has something to keep.
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let ok = AgentResult {
+        summary: "s".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(3, 0, "manager", None, Ok(&ok), None).unwrap();
+    db.insert_notes(
+        3,
+        "manager",
+        &[mad_orchestra::types::Note {
+            to: "developer".into(),
+            body: "new".into(),
+        }],
+    )
+    .unwrap();
+    drop(db);
+
+    // Dry run: JSON with dry_run=true, counts the iteration-1 rows only.
+    let out = db_cmd_extra(
+        dir.path(),
+        "prune",
+        &["--older-than", "3", "--json", "--dry-run"],
+    );
+    assert!(
+        out.status.success(),
+        "prune --json --dry-run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim())
+            .expect("stdout is valid JSON");
+    assert_eq!(value["older_than"].as_i64().unwrap(), 3);
+    assert!(value["dry_run"].as_bool().unwrap());
+    assert_eq!(value["pruned"]["runs"].as_i64().unwrap(), 1);
+    assert_eq!(value["pruned"]["notes"].as_i64().unwrap(), 0);
+    assert_eq!(value["pruned"]["scores"].as_i64().unwrap(), 0);
+
+    // Nothing was deleted by the dry run.
+    let stats = db_cmd_str(dir.path(), "stats");
+    assert!(stats.contains("runs: 2"), "{stats}");
+
+    // Real prune: JSON with dry_run=false and the same counts.
+    let out = db_cmd_extra(dir.path(), "prune", &["--older-than", "3", "--json"]);
+    assert!(
+        out.status.success(),
+        "prune --json failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim())
+            .expect("stdout is valid JSON");
+    assert!(!value["dry_run"].as_bool().unwrap());
+    assert_eq!(value["pruned"]["runs"].as_i64().unwrap(), 1);
+
+    let stats = db_cmd_str(dir.path(), "stats");
+    assert!(stats.contains("runs: 1"), "{stats}");
+}
+
+#[test]
 fn json_flag_rejected_for_non_stats_actions() {
     let dir = scaffold();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))

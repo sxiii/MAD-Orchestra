@@ -130,4 +130,33 @@ fn serve_serves_health_runs_notes_scores_over_http() {
     assert_eq!(scores.len(), 1);
     assert_eq!(scores[0]["role"], "developer");
     assert!((scores[0]["score"].as_f64().unwrap() - 0.75).abs() < f64::EPSILON);
+
+    // /runs?since=1 keeps only iteration >= 1 (the developer run).
+    let body: serde_json::Value = client
+        .get(format!("{base}/runs?since=1"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let runs = body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["iteration"], 1);
+
+    // /export mirrors the CLI export JSON (runs/notes/scores/token_totals).
+    let body: serde_json::Value = client
+        .get(format!("{base}/export"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["runs"].as_array().unwrap().len(), 2);
+    assert_eq!(body["notes"].as_array().unwrap().len(), 1);
+    assert!(body["token_totals"].is_array());
+
+    // / serves the embedded HTML UI.
+    let res = client.get(format!("{base}/")).send().unwrap();
+    assert!(res.status().is_success());
+    let ctype = res.headers()["content-type"].to_str().unwrap().to_string();
+    assert!(ctype.contains("text/html"), "got {ctype}");
+    assert!(res.text().unwrap().contains("MAD-Orchestra"));
 }

@@ -74,6 +74,19 @@ fn export_compact_is_single_line() {
 }
 
 #[test]
+fn export_tokens_only_drops_bodies() {
+    let dir = scaffold();
+    let stdout = export_cmd(dir.path(), &["--tokens-only"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    assert!(value.get("runs").is_none(), "runs body must be omitted");
+    assert!(value.get("notes").is_none(), "notes body must be omitted");
+    assert!(value.get("scores").is_none(), "scores body must be omitted");
+    assert!(value["token_totals"].is_array());
+    // The pipeline section stays (self-describing dump).
+    assert!(value["pipeline"].is_object());
+}
+
+#[test]
 fn export_out_writes_file() {
     let dir = scaffold();
     let dest = dir.path().join("dump.json");

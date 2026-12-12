@@ -33,11 +33,74 @@ iterations = 1
 }
 
 fn db_cmd(dir: &std::path::Path, action: &str) -> std::process::Output {
+    db_cmd_extra(dir, action, &[])
+}
+
+fn db_cmd_extra(dir: &std::path::Path, action: &str, extra: &[&str]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
         .args(["db", action, "--project"])
         .arg(dir.join("project.toml"))
+        .args(extra)
         .output()
         .expect("running mad-orchestra db")
+}
+
+fn db_cmd_str(dir: &std::path::Path, action: &str) -> String {
+    let out = db_cmd(dir, action);
+    assert!(out.status.success(), "{action} failed");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn prune_drops_old_iterations() {
+    let dir = scaffold();
+    // Add iteration-3 rows so pruning has something to keep.
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let ok = AgentResult {
+        summary: "s".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(3, 0, "manager", None, Ok(&ok), None).unwrap();
+    db.insert_notes(
+        3,
+        "manager",
+        &[mad_orchestra::types::Note {
+            to: "developer".into(),
+            body: "new".into(),
+        }],
+    )
+    .unwrap();
+    db.insert_score(3, "manager", 0.9).unwrap();
+    drop(db);
+
+    // --older-than is required for prune...
+    let out = db_cmd(dir.path(), "prune");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--older-than"));
+    // ...and rejected for other actions.
+    let out = db_cmd_extra(dir.path(), "stats", &["--older-than", "3"]);
+    assert!(!out.status.success());
+
+    let out = db_cmd_extra(dir.path(), "prune", &["--older-than", "3"]);
+    assert!(
+        out.status.success(),
+        "prune failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    // The scaffold only seeded an iteration-1 run; the iteration-3 rows
+    // (run, note, score) survive the prune.
+    assert!(
+        stdout.contains("pruned 1 runs, 0 notes, 0 scores"),
+        "{stdout}"
+    );
+    let stats = db_cmd_str(dir.path(), "stats");
+    assert!(stats.contains("runs: 1"), "{stats}");
+    assert!(stats.contains("scores: 1"), "{stats}");
 }
 
 #[test]

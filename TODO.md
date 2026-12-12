@@ -101,6 +101,66 @@ are listed at the bottom.
       fixing a hard-fail where db-path resolution loaded the config eagerly
       (now falls back to the db next to project.toml) (2026-12-12)
 
+- [x] Extend the best-effort db-path fallback to read-only listings
+      (`show`/`runs`/`notes`, incl. `show --json`) so they work with a broken
+      project.toml (`db_path_best_effort`; tests/cli_broken_project.rs)
+      (2026-12-12)
+- [x] Web UI over the read-only API — embedded minimal HTML page at `GET /`
+      (runs timeline, notes, scores) fetching the JSON endpoints (2026-12-12)
+- [x] Per-iteration artifact snapshots — `[snapshot] git = true` commits
+      PLAN.md/STATE.md after each iteration in a git workspace
+      (best-effort; `Pipeline::with_git_snapshot`) (2026-12-12)
+- [x] Benchmark mode — `run --benchmark` prints per-stage latency and
+      tokens/sec (`PipelineReport::benchmarks` / `StageBench`) (2026-12-12)
+- [x] Structured (JSON) log output — `run --json-logs` switches the tracing
+      subscriber to JSON (2026-12-12)
+- [x] Graceful SIGINT during `run`: stop after the current stage, keep
+      committed state (`Pipeline::with_stop_flag` + ctrl_c handler) (2026-12-12)
+- [x] Note dedup: identical `to`/`body` notes collapse to their newest
+      instance before prompt injection (context.rs) (2026-12-12)
+- [x] Config parse errors surface toml span line/column
+      (`config::parse_with_span`) (2026-12-12)
+- [x] `serve`: log each API request (method, path, status) via tracing
+      middleware (2026-12-12)
+- [x] `--since <iteration>` window filter for `runs`/`notes` listings and the
+      matching `?since=` API params (`RunFilter`/`NoteFilter.since`) (2026-12-12)
+- [x] `doctor`/`validate` `--json` output for CI dashboards (2026-12-12)
+- [x] Env-var overrides for `[nodes]` (`MAD_NODE_<NAME>_URL`); node
+      `base_url` is now optional in project.toml when the env provides it
+      (2026-12-12)
+- [x] `doctor --fix` hints: every lint warning carries an actionable
+      `hint:` with the exact project.toml edit (`Check.fix`) (2026-12-12)
+- [x] `run --max-iterations` one-shot cap (2026-12-12)
+- [x] `show`/`show --json` filters (`--role`, `--iteration`) (2026-12-12)
+- [x] `show`: score trend line — delta vs the previous iteration per role
+      (`+0.15 vs iter1`) (2026-12-12)
+- [x] `runs --sort <id|tokens|role>` ordering (2026-12-12)
+- [x] `serve --addr`: documented `host:port` semantics (loopback default,
+      `0.0.0.0` to expose) + real-port binding covered by serve_api tests
+      (2026-12-12)
+- [x] API pagination smoke test over a large seeded db (1k runs via
+      `/runs?limit=&offset=`) (2026-12-12)
+- [x] `run --stop-on-error` — halt on the first failed stage
+      (`Pipeline::with_stop_on_error`) (2026-12-12)
+- [x] Auto-vacuum option — `[maintenance] auto_vacuum_mb` vacuums after `run`
+      when the db file grew past the threshold (`db::auto_vacuum_if_larger`)
+      (2026-12-12)
+- [x] `doctor --strict` / `validate --strict` — warnings fail the check
+      (non-zero exit) for CI gating (2026-12-12)
+- [x] `runs --ever-failed` — includes retries that eventually succeeded
+      (terminal failures + successes after an earlier failure of the same
+      (iteration, role)); `--failed` help clarified (2026-12-12)
+- [x] `export --tokens-only` — dump just `token_totals` (fast cost audit)
+      (2026-12-12)
+- [x] `runs`/`notes` `--json --total` — `{"total": N, "items": [...]}` via
+      new `Db::count_runs`/`Db::count_notes` (2026-12-12)
+- [x] `doctor` check for plain-HTTP non-loopback `[model]` base_url with no
+      `api_key` (unencrypted-traffic warning + fix hint) (2026-12-12)
+- [x] `/export` API endpoint mirroring the CLI export JSON (with `?role=`,
+      `?iteration=`, `?since=`) (2026-12-12)
+- [x] `db prune --older-than <n>` — drop runs/notes/scores with
+      `iteration < n` via `Db::prune_older_than` (2026-12-12)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -110,59 +170,5 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] Extend the best-effort db-path fallback (from the export warn-and-omit
-      fix) to read-only listings (`show`/`runs`/`notes`) so they work with a
-      broken project.toml too.
-
-- [ ] Web UI over the read-only API (runs timeline, notes graph, scores).
-
-- [ ] Per-iteration artifact snapshots (git commit per iteration of PLAN/STATE).
-- [ ] Benchmark mode — measure tokens/sec and stage latency per iteration.
-- [ ] Structured (JSON) log output option for run logs (`run --json-logs`).
-
-
-- [ ] Graceful SIGINT during `run`: stop after the current stage, keep committed state.
-
-- [ ] Note dedup: collapse identical `to`/`body` notes across iterations
-      before injecting into prompts (saves context budget).
-- [ ] Config parse errors: surface toml span/line info instead of raw message.
-- [ ] `serve`: log each API request (method, path, status) via tracing.
-- [ ] `--since <iteration|date>` time-window filter for `runs`/`notes`
-      listings and the matching API params.
-- [ ] `doctor`/`validate` `--json` output for CI dashboards.
-
-- [ ] Env-var overrides for `[nodes]` too (e.g. `MAD_NODE_<NAME>_URL`), so
-      remote hosts stay out of project.toml like the `[model]` ones.
-- [ ] `doctor --fix` hints: suggest the exact project.toml edit per warning.
-- [ ] `run --max-iterations` one-shot cap: run at most N iterations from the
-      current DB state, for long projects driven interactively.
-- [ ] `show`/`show --json` filters (`--role`, `--iteration`) — the overview
-      always dumps the whole db; use the listing commands for narrow views.
-- [ ] `show`: score trend line — when scores exist for several iterations,
-      print the delta vs the previous iteration.
-- [ ] `runs --sort <field>` — order the listing by tokens/role instead of the
-      default newest-first id order.
-- [ ] `serve --addr` override flag check: document/verify binding address and
-      port options beyond the current default.
-- [ ] API pagination smoke test over a large seeded db (e.g. 1k runs via
-      `/runs?limit=&offset=`) to catch slow-scan regressions.
-- [ ] `run --stop-on-error` — halt the pipeline on the first failed stage
-      instead of continuing (useful for debugging).
-- [ ] Auto-vacuum option — run `VACUUM` automatically after `reset` or at the
-      end of a long `run` when the db file grew past a threshold.
-- [ ] `doctor --strict` / `validate --strict` — treat lint warnings as errors
-      (non-zero exit) so CI can gate on them explicitly.
-
-- [ ] `runs --failed` should also include retries that eventually succeeded
-      (currently only terminal failures) — clarify in `--help` or add
-      `--ever-failed`.
-
-- [ ] `export --tokens-only` — skip runs/notes/scores bodies, dump just the
-      `token_totals` section (fast cost audit on large dbs).
-- [ ] `runs`/`notes` `--json` should optionally include a `total` count so
-      paginated consumers know how many pages exist.
-- [ ] `doctor` check for `[model]` pointing at a non-loopback host with no
-      `MAD_API_KEY` set (plain-HTTP remote engine warning).
-- [ ] `/export` API endpoint mirroring the CLI `export` JSON for remote tooling.
-- [ ] `db prune --older-than <n>` — drop runs/notes/scores older than N
-      iterations to cap db growth on long projects.
+- [ ] Web UI: pagination controls and a score trend chart.
+- [ ] `/scores` API filtering (`?role=`, `?iteration=`) like the other endpoints.

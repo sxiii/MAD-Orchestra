@@ -110,7 +110,22 @@ impl ContextBuilder {
             .map(|(r, s)| (r, truncate(&s, cfg.state_max_chars)))
             .collect();
         let roster = store.roster();
-        let notes = db.notes_for(role, iteration, note_limit, cfg.note_ttl_iterations)?;
+        let mut notes = db.notes_for(role, iteration, note_limit, cfg.note_ttl_iterations)?;
+        // Note dedup: identical (recipient, body) notes repeated across
+        // iterations are collapsed to their newest instance — repeats burn
+        // context budget without adding information. Scan newest-first and
+        // keep the first copy of each key, then restore chronological order.
+        {
+            let mut seen: std::collections::HashSet<(String, String)> =
+                std::collections::HashSet::new();
+            let mut kept: Vec<_> = notes
+                .drain(..)
+                .rev()
+                .filter(|n| seen.insert((n.to_role.clone(), n.body.clone())))
+                .collect();
+            kept.reverse();
+            notes = kept;
+        }
         let mut ctx = tera::Context::new();
         ctx.insert("role", &role.to_string());
         ctx.insert("description", &agent.description.trim().to_string());
@@ -307,6 +322,44 @@ variant = "friendly"
         let (system, _) = cb.build(&store, &db, &cfg, "manager", 5, 10).unwrap();
         assert!(system.contains("[tester @ iter 5] recent"));
         assert!(!system.contains("ancient"));
+    }
+
+    #[test]
+    fn duplicate_notes_collapse_to_newest() {
+        let (_dir, store, db) = fixture();
+        for (iter, from) in [(1, "tester"), (3, "manager")] {
+            db.insert_notes(
+                iter,
+                from,
+                &[Note {
+                    to: "manager".into(),
+                    body: "same advice".into(),
+                }],
+            )
+            .unwrap();
+        }
+        let cb = ContextBuilder::default();
+        let (system, _) = cb
+            .build(&store, &db, &ContextConfig::default(), "manager", 3, 10)
+            .unwrap();
+        assert_eq!(system.matches("same advice").count(), 1);
+        assert!(system.contains("[manager @ iter 3] same advice"));
+        assert!(!system.contains("[tester @ iter 1] same advice"));
+        // Distinct bodies are unaffected.
+        db.insert_notes(
+            3,
+            "tester",
+            &[Note {
+                to: "manager".into(),
+                body: "other advice".into(),
+            }],
+        )
+        .unwrap();
+        let (system, _) = cb
+            .build(&store, &db, &ContextConfig::default(), "manager", 3, 10)
+            .unwrap();
+        assert!(system.contains("other advice"));
+        assert!(system.contains("same advice"));
     }
 
     #[test]

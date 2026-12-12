@@ -71,6 +71,9 @@ pub struct NoteFilter<'a> {
     pub from: Option<&'a str>,
     /// Exact iteration.
     pub iteration: Option<u32>,
+    /// Cumulative window: keep notes from this iteration onward
+    /// (`iteration >= since`).
+    pub since: Option<u32>,
     /// Keep only the newest N matches.
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
@@ -87,10 +90,75 @@ pub struct RunFilter<'a> {
     /// Outcome filter: `Some(true)` keeps failed runs only, `Some(false)`
     /// keeps ok runs only.
     pub failed: Option<bool>,
+    /// `true` additionally keeps runs that *ever* failed: terminal failures
+    /// plus runs that succeeded after an earlier failure of the same
+    /// (iteration, role) — i.e. retries that eventually succeeded.
+    pub ever_failed: bool,
+    /// Cumulative window: keep runs from this iteration onward
+    /// (`iteration >= since`).
+    pub since: Option<u32>,
     /// Keep only the newest N matches.
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
     pub offset: Option<usize>,
+}
+
+/// WHERE-clause builder shared by [`Db::query_runs`] and
+/// [`Db::count_runs`], so counts and listings never disagree.
+fn run_conds(filter: &RunFilter<'_>) -> (Vec<String>, Vec<String>) {
+    let mut conds: Vec<String> = vec!["1=1".to_string()];
+    let mut params: Vec<String> = Vec::new();
+    if let Some(role) = filter.role {
+        conds.push("role = ?".to_string());
+        params.push(role.to_string());
+    }
+    if let Some(iteration) = filter.iteration {
+        conds.push("iteration = ?".to_string());
+        params.push(iteration.to_string());
+    }
+    if let Some(failed) = filter.failed {
+        conds.push("ok = ?".to_string());
+        // failed=true keeps ok=0 rows; failed=false keeps ok=1 rows.
+        params.push(u8::from(!failed).to_string());
+    }
+    if filter.ever_failed {
+        // Terminal failures, plus successes that followed an earlier failure
+        // of the same (iteration, role) — retries that eventually succeeded.
+        conds.push(
+            "(ok = 0 OR (ok = 1 AND EXISTS (SELECT 1 FROM runs r2 \
+             WHERE r2.iteration = runs.iteration AND r2.role = runs.role \
+               AND r2.ok = 0 AND r2.id < runs.id)))"
+                .to_string(),
+        );
+    }
+    if let Some(since) = filter.since {
+        conds.push("iteration >= ?".to_string());
+        params.push(since.to_string());
+    }
+    (conds, params)
+}
+
+/// WHERE-clause builder shared by [`Db::query_notes`] and [`Db::count_notes`].
+fn note_conds(filter: &NoteFilter<'_>) -> (Vec<String>, Vec<String>) {
+    let mut conds: Vec<String> = vec!["1=1".to_string()];
+    let mut params: Vec<String> = Vec::new();
+    if filter.to.is_some() {
+        conds.push("(to_role = ? OR to_role = '')".to_string());
+        params.push(filter.to.unwrap_or("").to_string());
+    }
+    if let Some(from) = filter.from {
+        conds.push("from_role = ?".to_string());
+        params.push(from.to_string());
+    }
+    if let Some(iteration) = filter.iteration {
+        conds.push("iteration = ?".to_string());
+        params.push(iteration.to_string());
+    }
+    if let Some(since) = filter.since {
+        conds.push("iteration >= ?".to_string());
+        params.push(since.to_string());
+    }
+    (conds, params)
 }
 
 /// SQL `LIMIT`/`OFFSET` clause for a paginated query, newest-match ordering
@@ -481,21 +549,7 @@ impl Db {
     /// the newest `limit` matches are kept, and `offset` skips the newest
     /// matches before that (pagination).
     pub fn query_runs(&self, filter: &RunFilter<'_>) -> Result<Vec<Run>> {
-        let mut conds: Vec<String> = vec!["1=1".to_string()];
-        let mut params: Vec<String> = Vec::new();
-        if let Some(role) = filter.role {
-            conds.push("role = ?".to_string());
-            params.push(role.to_string());
-        }
-        if let Some(iteration) = filter.iteration {
-            conds.push("iteration = ?".to_string());
-            params.push(iteration.to_string());
-        }
-        if let Some(failed) = filter.failed {
-            conds.push("ok = ?".to_string());
-            // failed=true keeps ok=0 rows; failed=false keeps ok=1 rows.
-            params.push(u8::from(!failed).to_string());
-        }
+        let (conds, params) = run_conds(filter);
         let page = page_clause(filter.limit, filter.offset);
         let sql = format!(
             "SELECT id, iteration, stage, role, variant, ok, summary, error,
@@ -620,20 +674,7 @@ impl Db {
     /// `to` matches notes addressed to the role plus broadcasts (`to_role = ''`),
     /// same delivery semantics as [`Db::notes_for`].
     pub fn query_notes(&self, filter: &NoteFilter<'_>) -> Result<Vec<StoredNote>> {
-        let mut conds: Vec<String> = vec!["1=1".to_string()];
-        let mut params: Vec<String> = Vec::new();
-        if filter.to.is_some() {
-            conds.push("(to_role = ? OR to_role = '')".to_string());
-            params.push(filter.to.unwrap_or("").to_string());
-        }
-        if let Some(from) = filter.from {
-            conds.push("from_role = ?".to_string());
-            params.push(from.to_string());
-        }
-        if let Some(iteration) = filter.iteration {
-            conds.push("iteration = ?".to_string());
-            params.push(iteration.to_string());
-        }
+        let (conds, params) = note_conds(filter);
         let inner = format!(
             "SELECT id, iteration, from_role, to_role, body FROM notes WHERE {}",
             conds.join(" AND ")
@@ -667,6 +708,53 @@ impl Db {
         Ok(rows)
     }
 
+    /// Total matches for a run filter, ignoring `limit`/`offset` — lets
+    /// paginated `--json` consumers know how many pages exist.
+    pub fn count_runs(&self, filter: &RunFilter<'_>) -> Result<i64> {
+        let (conds, params) = run_conds(filter);
+        let sql = format!("SELECT COUNT(*) FROM runs WHERE {}", conds.join(" AND "));
+        let mut stmt = self.conn.prepare(&sql).context("preparing count_runs")?;
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params
+            .iter()
+            .map(|p| p as &dyn rusqlite::types::ToSql)
+            .collect();
+        stmt.query_row(param_refs.as_slice(), |r| r.get::<_, i64>(0))
+            .context("counting runs")
+    }
+
+    /// Total matches for a note filter, ignoring `limit`/`offset` — lets
+    /// paginated `--json` consumers know how many pages exist.
+    pub fn count_notes(&self, filter: &NoteFilter<'_>) -> Result<i64> {
+        let (conds, params) = note_conds(filter);
+        let sql = format!("SELECT COUNT(*) FROM notes WHERE {}", conds.join(" AND "));
+        let mut stmt = self.conn.prepare(&sql).context("preparing count_notes")?;
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params
+            .iter()
+            .map(|p| p as &dyn rusqlite::types::ToSql)
+            .collect();
+        stmt.query_row(param_refs.as_slice(), |r| r.get::<_, i64>(0))
+            .context("counting notes")
+    }
+
+    /// Delete runs, notes, and scores from iterations strictly before
+    /// `before` (`db prune --older-than`); returns the number of rows removed
+    /// from each table, in (runs, notes, scores) order.
+    pub fn prune_older_than(&self, before: u32) -> Result<(u64, u64, u64)> {
+        let runs = self
+            .conn
+            .execute("DELETE FROM runs WHERE iteration < ?1", [before])
+            .context("pruning runs")? as u64;
+        let notes = self
+            .conn
+            .execute("DELETE FROM notes WHERE iteration < ?1", [before])
+            .context("pruning notes")? as u64;
+        let scores = self
+            .conn
+            .execute("DELETE FROM scores WHERE iteration < ?1", [before])
+            .context("pruning scores")? as u64;
+        Ok((runs, notes, scores))
+    }
+
     /// All notes, newest first.
     pub fn all_notes(&self) -> Result<Vec<StoredNote>> {
         let mut stmt = self
@@ -691,10 +779,226 @@ impl Db {
     }
 }
 
+/// VACUUM the db file when it grew past `threshold_bytes` (the
+/// `[maintenance] auto_vacuum_mb` option). Returns whether a vacuum ran.
+pub fn auto_vacuum_if_larger(db_path: &Path, threshold_bytes: u64) -> Result<bool> {
+    let size = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    if size <= threshold_bytes {
+        return Ok(false);
+    }
+    Db::open(db_path)?.vacuum()?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::AgentResult;
+
+    #[test]
+    fn since_window_filters_runs_and_notes() {
+        let db = Db::open_memory().unwrap();
+        let ok = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+        db.insert_run(3, 0, "manager", None, Ok(&ok), None).unwrap();
+        db.insert_run(5, 0, "manager", None, Ok(&ok), None).unwrap();
+        db.insert_notes(
+            1,
+            "manager",
+            &[Note {
+                to: "x".into(),
+                body: "a".into(),
+            }],
+        )
+        .unwrap();
+        db.insert_notes(
+            4,
+            "manager",
+            &[Note {
+                to: "x".into(),
+                body: "b".into(),
+            }],
+        )
+        .unwrap();
+
+        let runs = db
+            .query_runs(&RunFilter {
+                since: Some(3),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(runs.iter().map(|r| r.iteration).collect::<Vec<_>>(), [5, 3]);
+        let notes = db
+            .query_notes(&NoteFilter {
+                since: Some(2),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            notes.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),
+            ["b"]
+        );
+        // since=0 keeps everything.
+        assert_eq!(db.count_runs(&RunFilter::default()).unwrap(), 3);
+        assert_eq!(
+            db.count_runs(&RunFilter {
+                since: Some(3),
+                ..Default::default()
+            })
+            .unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn ever_failed_includes_recovered_retries() {
+        let db = Db::open_memory().unwrap();
+        let ok = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        // iter 1: developer fails then succeeds (retry recovered).
+        db.insert_run(1, 0, "developer", None, Err("boom"), None)
+            .unwrap();
+        db.insert_run(1, 0, "developer", None, Ok(&ok), None)
+            .unwrap();
+        // iter 2: manager fails terminally.
+        db.insert_run(2, 0, "manager", None, Err("down"), None)
+            .unwrap();
+        // iter 3: tester always fine.
+        db.insert_run(3, 0, "tester", None, Ok(&ok), None).unwrap();
+
+        let ever = db
+            .query_runs(&RunFilter {
+                ever_failed: true,
+                ..Default::default()
+            })
+            .unwrap();
+        // Newest first: manager (terminal), recovered developer, then the
+        // original failure. Tester never failed, so it is excluded.
+        let roles: Vec<_> = ever.iter().map(|r| r.role.as_str()).collect();
+        assert_eq!(roles, ["manager", "developer", "developer"]);
+        // Plain --failed keeps only terminal failures.
+        let failed = db
+            .query_runs(&RunFilter {
+                failed: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(failed.len(), 2);
+        assert_eq!(
+            db.count_runs(&RunFilter {
+                ever_failed: true,
+                ..Default::default()
+            })
+            .unwrap(),
+            3
+        );
+    }
+
+    #[test]
+    fn counts_ignore_limit_and_offset() {
+        let db = Db::open_memory().unwrap();
+        for i in 1..=5 {
+            db.insert_run(
+                i,
+                0,
+                "manager",
+                None,
+                Ok(&AgentResult {
+                    summary: "s".into(),
+                    next_hint: None,
+                    notes: vec![],
+                    score: None,
+                    skip_next: vec![],
+                    propose_agent: None,
+                }),
+                None,
+            )
+            .unwrap();
+        }
+        let f = RunFilter {
+            limit: Some(2),
+            offset: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(db.count_runs(&f).unwrap(), 5);
+        assert_eq!(db.query_runs(&f).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn prune_removes_old_iterations() {
+        let db = Db::open_memory().unwrap();
+        let ok = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+        db.insert_run(4, 0, "manager", None, Ok(&ok), None).unwrap();
+        db.insert_notes(
+            1,
+            "manager",
+            &[Note {
+                to: "x".into(),
+                body: "old".into(),
+            }],
+        )
+        .unwrap();
+        db.insert_notes(
+            4,
+            "manager",
+            &[Note {
+                to: "x".into(),
+                body: "new".into(),
+            }],
+        )
+        .unwrap();
+        db.insert_score(1, "manager", 0.1).unwrap();
+        db.insert_score(4, "manager", 0.9).unwrap();
+
+        let (runs, notes, scores) = db.prune_older_than(3).unwrap();
+        assert_eq!((runs, notes, scores), (1, 1, 1));
+        assert_eq!(db.all_runs().unwrap().len(), 1);
+        assert_eq!(db.all_runs().unwrap()[0].iteration, 4);
+        // Pruning nothing is a no-op.
+        assert_eq!(db.prune_older_than(0).unwrap(), (0, 0, 0));
+    }
+
+    #[test]
+    fn auto_vacuum_respects_threshold() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.db");
+        {
+            let db = Db::open(&path).unwrap();
+            let ok = AgentResult {
+                summary: "s".into(),
+                next_hint: None,
+                notes: vec![],
+                score: None,
+                skip_next: vec![],
+                propose_agent: None,
+            };
+            db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+        }
+        // A huge threshold never vacuums; a tiny one does.
+        assert!(!auto_vacuum_if_larger(&path, u64::from(u32::MAX)).unwrap());
+        assert!(auto_vacuum_if_larger(&path, 1).unwrap());
+    }
 
     #[test]
     fn run_and_state_roundtrip() {

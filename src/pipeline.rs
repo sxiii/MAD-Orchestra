@@ -5,8 +5,11 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tracing::{info, warn};
 
 use crate::config::{AgentStore, ContextConfig, RetryConfig, Stage};
@@ -20,6 +23,29 @@ const NOTE_LIMIT: usize = 20;
 /// State-key prefix for transient per-iteration flags.
 const FLAG_PREFIX: &str = "flag.";
 
+/// Per-stage benchmark row: how long the stage took and (when the engine
+/// reported usage) its completion throughput.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StageBench {
+    pub iteration: u32,
+    pub role: String,
+    pub duration_ms: u64,
+    pub prompt_tokens: Option<u32>,
+    pub completion_tokens: Option<u32>,
+}
+
+impl StageBench {
+    /// Completion tokens per second, when usage was reported and the stage
+    /// took measurable time.
+    pub fn tok_per_sec(&self) -> Option<f64> {
+        let tokens = self.completion_tokens?;
+        if self.duration_ms == 0 {
+            return None;
+        }
+        Some(f64::from(tokens) / (self.duration_ms as f64 / 1000.0))
+    }
+}
+
 /// Report of a full pipeline run.
 #[derive(Debug, Default)]
 pub struct PipelineReport {
@@ -27,6 +53,14 @@ pub struct PipelineReport {
     pub stages_ok: usize,
     pub stages_failed: usize,
     pub stages_skipped: usize,
+    /// One row per stage that ran (in execution order).
+    pub benchmarks: Vec<StageBench>,
+}
+
+/// Outcome of a single stage run: validity plus benchmark data.
+struct StageOutcome {
+    ok: bool,
+    bench: StageBench,
 }
 
 pub struct Pipeline<'a, E: Engine> {
@@ -40,6 +74,13 @@ pub struct Pipeline<'a, E: Engine> {
     ctx: ContextBuilder,
     context_cfg: ContextConfig,
     retry: RetryConfig,
+    /// Set by the SIGINT handler; the pipeline finishes the current stage and
+    /// then stops with all committed state intact.
+    stop_flag: Option<Arc<AtomicBool>>,
+    /// Halt the whole pipeline on the first failed stage (debugging aid).
+    stop_on_error: bool,
+    /// Commit PLAN.md/STATE.md to git after each iteration (opt-in).
+    git_snapshot: bool,
 }
 
 impl<'a, E: Engine> Pipeline<'a, E> {
@@ -66,18 +107,55 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             ctx: ContextBuilder::default(),
             context_cfg,
             retry,
+            stop_flag: None,
+            stop_on_error: false,
+            git_snapshot: false,
         }
+    }
+
+    /// Register the SIGINT stop flag (graceful shutdown: the current stage
+    /// finishes, committed state is kept).
+    pub fn with_stop_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.stop_flag = Some(flag);
+        self
+    }
+
+    /// Halt the pipeline on the first failed stage instead of continuing.
+    pub fn with_stop_on_error(mut self, yes: bool) -> Self {
+        self.stop_on_error = yes;
+        self
+    }
+
+    /// `git commit` PLAN.md/STATE.md after each iteration (needs a git repo).
+    pub fn with_git_snapshot(mut self, yes: bool) -> Self {
+        self.git_snapshot = yes;
+        self
+    }
+
+    /// True when a stop was requested (SIGINT handler set the flag).
+    fn stopped(&self) -> bool {
+        self.stop_flag
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
     }
 
     /// Run the chain for `iterations` full loops.
     pub async fn run(&mut self) -> Result<PipelineReport> {
         let mut report = PipelineReport::default();
-        for iteration in 1..=self.iterations {
+        'outer: for iteration in 1..=self.iterations {
+            if self.stopped() {
+                warn!(iteration, "stop requested; keeping committed state");
+                break;
+            }
             self.db.set_state("iteration", &iteration.to_string())?;
             let skip = self.skip_set(iteration)?;
             self.db.clear_state_keys(FLAG_PREFIX)?;
             info!(iteration, "starting chain iteration");
             for stage in self.stages {
+                if self.stopped() {
+                    warn!(iteration, "stop requested after current stage");
+                    break 'outer;
+                }
                 let roles = stage.roles();
                 if let [one] = roles.as_slice() {
                     if self.store.get(one).is_none() {
@@ -98,11 +176,24 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                         )
                         .await
                     {
-                        Ok(true) => report.stages_ok += 1,
-                        Ok(false) => report.stages_failed += 1,
+                        Ok(out) => {
+                            report.benchmarks.push(out.bench);
+                            if out.ok {
+                                report.stages_ok += 1;
+                            } else {
+                                report.stages_failed += 1;
+                                if self.stop_on_error {
+                                    warn!(iteration, role = %one, "stage failed, stopping (--stop-on-error)");
+                                    break 'outer;
+                                }
+                            }
+                        }
                         Err(e) => {
                             report.stages_failed += 1;
                             warn!(iteration, role = %one, error = %e, "stage crashed");
+                            if self.stop_on_error {
+                                break 'outer;
+                            }
                         }
                     }
                 } else {
@@ -122,23 +213,91 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                             Some(self.run_stage(iteration, idx as u32, role))
                         }
                     });
+                    let mut failed_here = false;
                     for result in futures_util::future::join_all(futs).await {
                         match result {
-                            Ok(true) => report.stages_ok += 1,
-                            Ok(false) => report.stages_failed += 1,
+                            Ok(out) => {
+                                report.benchmarks.push(out.bench);
+                                if out.ok {
+                                    report.stages_ok += 1;
+                                } else {
+                                    report.stages_failed += 1;
+                                    failed_here = true;
+                                }
+                            }
                             Err(e) => {
                                 report.stages_failed += 1;
+                                failed_here = true;
                                 warn!(iteration, error = %e, "group stage crashed");
                             }
                         }
+                    }
+                    if failed_here && self.stop_on_error {
+                        warn!(iteration, "group stage failed, stopping (--stop-on-error)");
+                        break 'outer;
                     }
                 }
             }
             report.iterations_run = iteration;
             self.write_state_md()?;
             self.write_plan_md()?;
+            if self.git_snapshot {
+                self.git_snapshot_commit(iteration)?;
+            }
         }
         Ok(report)
+    }
+
+    /// Commit PLAN.md/STATE.md as an iteration snapshot (opt-in; a non-repo
+    /// workspace or an empty diff is not an error).
+    fn git_snapshot_commit(&self, iteration: u32) -> Result<()> {
+        if !self.workspace.join(".git").exists() {
+            return Ok(());
+        }
+        // Snapshot only the files that exist (PLAN.md is optional).
+        let files: Vec<&str> = ["PLAN.md", "STATE.md"]
+            .into_iter()
+            .filter(|f| self.workspace.join(f).exists())
+            .collect();
+        if files.is_empty() {
+            return Ok(());
+        }
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.workspace)
+            .arg("add")
+            .args(&files)
+            .output()
+            .context("git add for iteration snapshot")?;
+        if !out.status.success() {
+            warn!(iteration, "git add failed for snapshot");
+            return Ok(());
+        }
+        let commit = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.workspace)
+            .args([
+                "-c",
+                "user.name=mad-orchestra",
+                "-c",
+                "user.email=mad-orchestra@localhost",
+                "commit",
+                "--quiet",
+                "-m",
+                &format!("iteration {iteration} snapshot"),
+            ])
+            .output()
+            .context("git commit for iteration snapshot")?;
+        if !commit.status.success() {
+            // Nothing changed (or git missing) — snapshots are best-effort.
+            tracing::debug!(
+                iteration,
+                "iteration snapshot commit skipped (nothing to commit?)"
+            );
+        } else {
+            info!(iteration, "iteration snapshot committed");
+        }
+        Ok(())
     }
 
     /// Roles flagged for skipping at this iteration (set by a previous stage
@@ -154,8 +313,9 @@ impl<'a, E: Engine> Pipeline<'a, E> {
         })
     }
 
-    /// Returns `Ok(true)` when the stage produced a valid result.
-    async fn run_stage(&self, iteration: u32, stage: u32, role: &str) -> Result<bool> {
+    /// Runs the stage (with retries) and returns its validity plus benchmark
+    /// data (wall time + engine-reported token usage, when available).
+    async fn run_stage(&self, iteration: u32, stage: u32, role: &str) -> Result<StageOutcome> {
         let (system, user) = self.ctx.build(
             self.store,
             self.db,
@@ -169,6 +329,14 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             .engines
             .get(selection.and_then(|s| s.node.as_deref()))?;
         info!(iteration, role, "running stage");
+        let started = Instant::now();
+        let bench = |usage: Option<(u32, u32)>| StageBench {
+            iteration,
+            role: role.to_string(),
+            duration_ms: started.elapsed().as_millis() as u64,
+            prompt_tokens: usage.map(|u| u.0),
+            completion_tokens: usage.map(|u| u.1),
+        };
 
         // Retry loop for transient engine failures.
         let mut attempt = 0;
@@ -208,7 +376,10 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                         if let Some(prop) = &result.propose_agent {
                             self.write_proposal(prop)?;
                         }
-                        return Ok(true);
+                        return Ok(StageOutcome {
+                            ok: true,
+                            bench: bench(usage),
+                        });
                     }
                     Err(e) => {
                         warn!(iteration, role, error = %e, "unparseable agent output");
@@ -220,7 +391,10 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                             Err("bad agent output"),
                             None,
                         )?;
-                        return Ok(false);
+                        return Ok(StageOutcome {
+                            ok: false,
+                            bench: bench(None),
+                        });
                     }
                 },
                 Err(e) => {
@@ -244,7 +418,10 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             Err(&last_err.to_string()),
             None,
         )?;
-        Ok(false)
+        Ok(StageOutcome {
+            ok: false,
+            bench: bench(None),
+        })
     }
 
     fn storeselection(&self, role: &str) -> Option<&crate::config::AgentSelection> {
@@ -695,6 +872,132 @@ stages = ["manager", "developer", "verifyer"]
         assert!(plan.contains("- [x] manager"));
         let state = std::fs::read_to_string(f.dir.join("STATE.md")).unwrap();
         assert!(state.contains("0.90"));
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn stop_on_error_halts_after_first_failure() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        let engine = registry(crate::engine::FailingEngine);
+        let stages = vec![Stage::One("manager".into()), Stage::One("developer".into())];
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            2,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        )
+        .with_stop_on_error(true);
+        let report = p.run().await.unwrap();
+        // Manager fails; developer never runs (a run would have been
+        // recorded for it by the failing engine).
+        assert_eq!(report.stages_failed, 1);
+        assert_eq!(db.all_runs().unwrap().len(), 1);
+        assert_eq!(report.iterations_run, 0);
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn stop_flag_finishes_current_stage_then_stops() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let engine = registry(crate::engine::StoppingEngine::new(flag.clone()));
+        let stages = vec![Stage::One("manager".into())];
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            3,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        )
+        .with_stop_flag(flag);
+        let report = p.run().await.unwrap();
+        // First stage completed and committed; the flag stopped iteration 2.
+        assert_eq!(report.stages_ok, 1);
+        assert_eq!(report.iterations_run, 1);
+        assert_eq!(engine.local().call_count(), 1);
+        // Committed state survived the graceful stop.
+        assert_eq!(db.all_runs().unwrap().len(), 1);
+        assert!(f.dir.join("STATE.md").exists());
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn benchmarks_record_per_stage_timing() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        let engine = registry(MockEngine::with_responses(vec![
+            result_json("a"),
+            result_json("b"),
+        ]));
+        let stages = vec![Stage::One("manager".into()), Stage::One("developer".into())];
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            1,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        );
+        let report = p.run().await.unwrap();
+        assert_eq!(report.benchmarks.len(), 2);
+        assert_eq!(report.benchmarks[0].role, "manager");
+        assert_eq!(report.benchmarks[0].iteration, 1);
+        // MockEngine reports no usage; tok/s stays None.
+        assert!(report.benchmarks[0].tok_per_sec().is_none());
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn git_snapshot_commits_each_iteration() {
+        let f = fixture();
+        // Make the workspace a git repo with an identity.
+        let git = |args: &[&str]| {
+            let mut c = std::process::Command::new("git");
+            c.arg("-C").arg(&f.dir).args(args);
+            c.output().unwrap()
+        };
+        git(&["init", "--quiet"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        let db = Db::open_memory().unwrap();
+        let engine = registry(MockEngine::with_responses(vec![
+            result_json("i1"),
+            result_json("i2"),
+        ]));
+        let stages = vec![Stage::One("manager".into())];
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            2,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        )
+        .with_git_snapshot(true);
+        p.run().await.unwrap();
+        let log = git(&["log", "--format=%s"]);
+        let log = String::from_utf8_lossy(&log.stdout).into_owned();
+        assert!(
+            log.contains("iteration 1 snapshot") && log.contains("iteration 2 snapshot"),
+            "git log: {log}"
+        );
         std::fs::remove_dir_all(&f.dir).ok();
     }
 

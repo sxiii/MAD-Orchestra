@@ -39,20 +39,23 @@ pub const ENV_BASE_URL: &str = "MAD_BASE_URL";
 /// `project.toml`).
 pub const ENV_API_KEY: &str = "MAD_API_KEY";
 
-/// Which `[model]` settings an environment override replaces.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Which environment overrides are in effect.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvOverrides {
     pub base_url: bool,
     pub api_key: bool,
+    /// Names of `[nodes]` entries whose `base_url` came from the environment
+    /// (`MAD_NODE_<NAME>_URL`).
+    pub nodes: Vec<String>,
 }
 
 impl EnvOverrides {
     /// True when at least one override is in effect.
     pub fn any(&self) -> bool {
-        self.base_url || self.api_key
+        self.base_url || self.api_key || !self.nodes.is_empty()
     }
 
-    /// Human-readable lines explaining the effective `[model]` source, for
+    /// Human-readable lines explaining the effective value sources, for
     /// `doctor`/`validate` output.
     pub fn describe(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -62,8 +65,24 @@ impl EnvOverrides {
         if self.api_key {
             out.push(format!("model.api_key taken from ${ENV_API_KEY}"));
         }
+        for name in &self.nodes {
+            out.push(format!(
+                "nodes.{name}.base_url overridden by ${}",
+                env_node_url_var(name)
+            ));
+        }
         out
     }
+}
+
+/// Environment variable name overriding `[nodes.<NAME>] base_url` (name
+/// uppercased, `-`/`.` mapped to `_`), so remote hosts stay out of
+/// `project.toml` like the `[model]` overrides.
+pub fn env_node_url_var(name: &str) -> String {
+    format!(
+        "MAD_NODE_{}_URL",
+        name.to_uppercase().replace(['-', '.'], "_")
+    )
 }
 
 /// Treat an all-whitespace env value as unset (shell `export FOO=` noise).
@@ -76,7 +95,10 @@ fn non_empty(value: Option<String>) -> Option<String> {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeConfig {
-    pub base_url: String,
+    /// Endpoint URL; may be omitted when `${MAD_NODE_<NAME>_URL}` provides it
+    /// (validation rejects a node with neither).
+    #[serde(default)]
+    pub base_url: Option<String>,
     #[serde(default)]
     pub api_key: Option<String>,
     #[serde(default)]
@@ -228,6 +250,26 @@ impl Default for RetryConfig {
     }
 }
 
+/// Per-iteration artifact snapshots.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotConfig {
+    /// `git commit` PLAN.md/STATE.md after each iteration (only when the
+    /// workspace is a git repo; opt-in).
+    #[serde(default)]
+    pub git: bool,
+}
+
+/// Post-run maintenance options.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaintenanceConfig {
+    /// After `run`, VACUUM the db automatically when the file grew past this
+    /// many MiB (`None` = off).
+    #[serde(default)]
+    pub auto_vacuum_mb: Option<u64>,
+}
+
 /// A fully parsed `project.toml`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -244,18 +286,39 @@ pub struct ProjectConfig {
     pub context: ContextConfig,
     #[serde(default)]
     pub retry: RetryConfig,
+    #[serde(default)]
+    pub maintenance: MaintenanceConfig,
+    #[serde(default)]
+    pub snapshot: SnapshotConfig,
     /// Directory holding `agents/` and workspace files; defaults to the
     /// directory containing this file.
     #[serde(default)]
     pub root: Option<PathBuf>,
 }
 
+/// Parse `project.toml` text, surfacing the toml span as a line/column hint
+/// in the error (raw parser messages alone are hard to locate in big files).
+fn parse_with_span(path: &std::path::Path, text: &str) -> Result<ProjectConfig> {
+    match toml::from_str(text) {
+        Ok(cfg) => Ok(cfg),
+        Err(e) => {
+            let hint = e.span().map(|range| {
+                let line = text[..range.start].matches('\n').count() + 1;
+                let line_start = text[..range.start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+                let col = range.start - line_start + 1;
+                format!(" (line {line}, col {col})")
+            });
+            let hint = hint.unwrap_or_default();
+            Err(anyhow::Error::new(e).context(format!("parsing {}{hint}", path.display())))
+        }
+    }
+}
+
 impl ProjectConfig {
     pub fn load(path: &std::path::Path) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let mut cfg: Self =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let mut cfg: Self = parse_with_span(path, &text)?;
         cfg.apply_env_overrides();
         cfg.validate()?;
         Ok(cfg)
@@ -283,15 +346,29 @@ impl ProjectConfig {
             self.model.api_key = Some(key);
             applied.api_key = true;
         }
+        for (name, node) in &mut self.nodes {
+            if let Some(url) = non_empty(lookup(&env_node_url_var(name))) {
+                node.base_url = Some(url);
+                applied.nodes.push(name.clone());
+            }
+        }
         applied
     }
 
     /// Overrides currently in effect, derived from the process environment —
-    /// lets `doctor`/`validate` say where `[model]` values really came from.
+    /// lets `doctor`/`validate` say where `[model]`/`[nodes]` values really
+    /// came from.
     pub fn active_env_overrides(&self) -> EnvOverrides {
+        let mut nodes = Vec::new();
+        for name in self.nodes.keys() {
+            if non_empty(std::env::var(env_node_url_var(name)).ok()).is_some() {
+                nodes.push(name.clone());
+            }
+        }
         EnvOverrides {
             base_url: non_empty(std::env::var(ENV_BASE_URL).ok()).is_some(),
             api_key: non_empty(std::env::var(ENV_API_KEY).ok()).is_some(),
+            nodes,
         }
     }
 
@@ -321,6 +398,15 @@ impl ProjectConfig {
                 if !self.nodes.contains_key(node) {
                     bail!("agent `{role}`: unknown node `{node}`");
                 }
+            }
+        }
+        for (name, node) in &self.nodes {
+            if node.base_url.as_deref().is_none_or(str::is_empty) {
+                bail!(
+                    "node `{name}`: base_url missing (set it in project.toml \
+                     or via ${})",
+                    env_node_url_var(name)
+                );
             }
         }
         Ok(())
@@ -787,7 +873,8 @@ iterations = 3
             applied,
             EnvOverrides {
                 base_url: true,
-                api_key: true
+                api_key: true,
+                nodes: vec![],
             }
         );
         assert_eq!(cfg.model.base_url, "http://10.1.2.3:9000/v1");
@@ -823,6 +910,88 @@ iterations = 3
         assert!(!applied.any());
         assert!(applied.describe().is_empty());
         assert_eq!(cfg.model.base_url, "http://127.0.0.1:8080/v1");
+    }
+
+    #[test]
+    fn node_env_overrides_replace_base_url() {
+        let mut cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager"]
+[agents.manager]
+node = "box-2"
+[nodes.box-2]
+"#,
+        )
+        .unwrap();
+        // Without the env var, a node has no base_url — invalid.
+        assert!(cfg.validate().is_err());
+        let applied = cfg.apply_env_overrides_with(|k| {
+            (k == "MAD_NODE_BOX_2_URL").then(|| "http://10.0.0.2:8080/v1".to_string())
+        });
+        assert_eq!(applied.nodes, vec!["box-2".to_string()]);
+        assert_eq!(
+            cfg.nodes["box-2"].base_url.as_deref(),
+            Some("http://10.0.0.2:8080/v1")
+        );
+        cfg.validate().unwrap();
+        assert!(applied.describe()[0].contains("nodes.box-2"));
+    }
+
+    #[test]
+    fn node_without_base_url_is_invalid() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager"]
+[nodes.box2]
+"#,
+        )
+        .unwrap();
+        let err = cfg.validate().unwrap_err().to_string();
+        assert!(err.contains("MAD_NODE_BOX2_URL"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn parse_error_carries_line_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.toml");
+        std::fs::write(&path, "[model]\nmodel = \"m\"\nchain = 5\n").unwrap();
+        let err = ProjectConfig::load(&path).unwrap_err().to_string();
+        assert!(err.contains("line 3"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn maintenance_section_defaults_off() {
+        let cfg: ProjectConfig = toml::from_str(MINIMAL).unwrap();
+        assert_eq!(cfg.maintenance.auto_vacuum_mb, None);
+        assert!(!cfg.snapshot.git);
+    }
+
+    #[test]
+    fn snapshot_and_maintenance_sections_parse() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager"]
+[snapshot]
+git = true
+[maintenance]
+auto_vacuum_mb = 256
+"#,
+        )
+        .unwrap();
+        assert!(cfg.snapshot.git);
+        assert_eq!(cfg.maintenance.auto_vacuum_mb, Some(256));
     }
 
     #[test]

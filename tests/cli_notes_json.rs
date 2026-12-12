@@ -79,6 +79,23 @@ fn notes_json_emits_all_notes() {
 }
 
 #[test]
+fn notes_since_and_total() {
+    let dir = scaffold();
+
+    // --since keeps iterations >= n.
+    let stdout = notes_cmd(dir.path(), &["--json", "--since", "2"]);
+    let notes: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(notes.as_array().unwrap().len(), 1);
+    assert_eq!(notes[0]["iteration"], 2);
+
+    // --total wraps the page with the unpaginated match count.
+    let stdout = notes_cmd(dir.path(), &["--json", "--total", "--limit", "1"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["total"], 3);
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn notes_json_respects_filters() {
     let dir = scaffold();
     let stdout = notes_cmd(

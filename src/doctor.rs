@@ -12,17 +12,22 @@ use anyhow::Result;
 
 use crate::config::{AgentStore, ProjectConfig};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Severity {
     Ok,
     Warn,
     Error,
 }
 
-#[derive(Debug)]
+/// One preflight check result; `fix` carries an actionable project.toml edit
+/// hint (`doctor --fix`-style guidance printed under the warning).
+#[derive(Debug, serde::Serialize)]
 pub struct Check {
     pub severity: Severity,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
 }
 
 impl Check {
@@ -30,19 +35,27 @@ impl Check {
         Self {
             severity: Severity::Ok,
             message: msg.into(),
+            fix: None,
         }
     }
     fn warn(msg: impl Into<String>) -> Self {
         Self {
             severity: Severity::Warn,
             message: msg.into(),
+            fix: None,
         }
     }
     fn error(msg: impl Into<String>) -> Self {
         Self {
             severity: Severity::Error,
             message: msg.into(),
+            fix: None,
         }
+    }
+    /// Attach an actionable fix hint (the exact project.toml edit).
+    fn with_fix(mut self, fix: impl Into<String>) -> Self {
+        self.fix = Some(fix.into());
+        self
     }
 }
 
@@ -87,43 +100,37 @@ pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
             )));
             let unknown = store.unknown_stage_roles(&cfg);
             if !unknown.is_empty() {
-                checks.push(Check::warn(format!(
-                    "chain stages with no agent dir (will be skipped): {}",
-                    unknown.join(", ")
-                )));
+                checks.push(
+                    Check::warn(format!(
+                        "chain stages with no agent dir (will be skipped): {}",
+                        unknown.join(", ")
+                    ))
+                    .with_fix(format!(
+                        "create agents/<role>/AGENT.md for each of [{}], \
+                         or remove them from chain.stages",
+                        unknown.join(", ")
+                    )),
+                );
             }
         }
         Err(e) => checks.push(Check::error(format!("agents/: {e:#}"))),
     }
 
-    let unused = cfg.unused_agents();
-    if unused.is_empty() {
-        checks.push(Check::ok("no unused [agents] entries"));
-    } else {
-        checks.push(Check::warn(format!(
-            "unused [agents] entries (not in any chain stage): {}",
-            unused.join(", ")
-        )));
-    }
+    checks.extend(lint_checks(&cfg));
 
-    let unused_nodes = cfg.unused_nodes();
-    if unused_nodes.is_empty() {
-        checks.push(Check::ok("no unused [nodes] entries"));
-    } else {
-        checks.push(Check::warn(format!(
-            "unused [nodes] entries (not selected by any agent): {}",
-            unused_nodes.join(", ")
-        )));
-    }
-
-    if let Some(n) = cfg.warn_large_iterations() {
-        checks.push(Check::warn(format!(
-            "chain.iterations = {n} — unusually large, check for typos"
-        )));
-    }
-
-    for line in cfg.active_env_overrides().describe() {
-        checks.push(Check::ok(line));
+    if let Some(host) =
+        plain_http_remote(&cfg.model.base_url).filter(|_| cfg.model.api_key.is_none())
+    {
+        checks.push(
+            Check::warn(format!(
+                "[model] base_url is plain HTTP on non-loopback host `{host}` \
+                 with no api_key — traffic is unencrypted"
+            ))
+            .with_fix(
+                "switch to https:// or set an api_key via [model] api_key \
+                 / $MAD_API_KEY",
+            ),
+        );
     }
 
     let db_path = workspace.join("orchestra.db");
@@ -171,36 +178,82 @@ pub fn validate(project: &Path) -> Result<Vec<Check>> {
             return Ok(checks);
         }
     };
+    checks.extend(lint_checks(&cfg));
+    checks.push(Check::ok(
+        "config-only check (no agents/, database, or engine)",
+    ));
+    Ok(checks)
+}
+
+/// Lint checks shared by `doctor` and `validate`, each warning carrying an
+/// exact project.toml edit hint in `fix`.
+fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
+    let mut checks = Vec::new();
     let unused = cfg.unused_agents();
     if unused.is_empty() {
         checks.push(Check::ok("no unused [agents] entries"));
     } else {
-        checks.push(Check::warn(format!(
-            "unused [agents] entries (not in any chain stage): {}",
-            unused.join(", ")
-        )));
+        checks.push(
+            Check::warn(format!(
+                "unused [agents] entries (not in any chain stage): {}",
+                unused.join(", ")
+            ))
+            .with_fix(format!(
+                "remove the dead sections: {}",
+                unused
+                    .iter()
+                    .map(|role| format!("[agents.{role}]"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        );
     }
     let unused_nodes = cfg.unused_nodes();
     if unused_nodes.is_empty() {
         checks.push(Check::ok("no unused [nodes] entries"));
     } else {
-        checks.push(Check::warn(format!(
-            "unused [nodes] entries (not selected by any agent): {}",
-            unused_nodes.join(", ")
-        )));
+        checks.push(
+            Check::warn(format!(
+                "unused [nodes] entries (not selected by any agent): {}",
+                unused_nodes.join(", ")
+            ))
+            .with_fix(format!(
+                "remove {} or select it via [agents.<role>] node = \"<name>\"",
+                unused_nodes
+                    .iter()
+                    .map(|name| format!("[nodes.{name}]"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        );
     }
     if let Some(n) = cfg.warn_large_iterations() {
-        checks.push(Check::warn(format!(
-            "chain.iterations = {n} — unusually large, check for typos"
-        )));
+        checks.push(
+            Check::warn(format!(
+                "chain.iterations = {n} — unusually large, check for typos"
+            ))
+            .with_fix("set chain.iterations to the intended number"),
+        );
     }
     for line in cfg.active_env_overrides().describe() {
         checks.push(Check::ok(line));
     }
-    checks.push(Check::ok(
-        "config-only check (no agents/, database, or engine)",
-    ));
-    Ok(checks)
+    checks
+}
+
+/// The host part of a plain-HTTP (non-TLS) URL, when it is not a loopback
+/// address — used to warn about unencrypted remote engine traffic.
+fn plain_http_remote(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("http://")?;
+    let hostport = rest.split('/').next().unwrap_or(rest);
+    let host = hostport
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(hostport);
+    let host = host.split(':').next().unwrap_or(host);
+    let loopback =
+        host == "localhost" || host == "127.0.0.1" || host.starts_with("127.") || host == "::1";
+    (!loopback && !host.is_empty()).then(|| host.to_string())
 }
 
 /// TCP-probe `host:port` from the base URL; unreachable is a warning.
@@ -526,6 +579,65 @@ stages = ["manager"]
                 .iter()
                 .any(|c| c.severity == Severity::Warn && c.message.contains("200")),
             "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn lint_warnings_carry_fix_hints() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("agents/manager")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "# Manager\n").unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\niterations = 500\n\
+             [agents.zombie]\ntemperature = 0.1\n\
+             [nodes.box9]\nbase_url = \"http://10.0.0.9:8080/v1\"\n",
+        )
+        .unwrap();
+        let checks = validate(&dir.path().join("project.toml")).unwrap();
+        let zombie = checks
+            .iter()
+            .find(|c| c.message.contains("zombie"))
+            .expect("unused-agent warning");
+        assert!(zombie.fix.as_deref().unwrap().contains("[agents.zombie]"));
+        let node = checks.iter().find(|c| c.message.contains("box9")).unwrap();
+        assert!(node.fix.as_deref().unwrap().contains("[nodes.box9]"));
+        let iters = checks
+            .iter()
+            .find(|c| c.message.contains("unusually large"))
+            .unwrap();
+        assert!(iters.fix.as_deref().unwrap().contains("chain.iterations"));
+    }
+
+    #[test]
+    fn plain_http_remote_warns_without_api_key() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("agents/manager")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "# Manager\n").unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://10.0.0.5:8080/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let c = checks
+            .iter()
+            .find(|c| c.message.contains("plain HTTP"))
+            .expect("plain-http warning");
+        assert!(c.message.contains("10.0.0.5"));
+        assert!(c.fix.is_some());
+    }
+
+    #[test]
+    fn plain_http_loopback_and_https_are_silent() {
+        assert_eq!(plain_http_remote("http://127.0.0.1:8080/v1"), None);
+        assert_eq!(plain_http_remote("http://localhost:8080/v1"), None);
+        assert_eq!(plain_http_remote("https://10.0.0.5:8080/v1"), None);
+        assert_eq!(
+            plain_http_remote("http://10.0.0.5:8080/v1").as_deref(),
+            Some("10.0.0.5")
         );
     }
 

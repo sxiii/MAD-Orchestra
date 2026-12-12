@@ -30,6 +30,21 @@ enum DbAction {
     /// Full cleanup bundle: integrity check, VACUUM, ANALYZE, then a stats
     /// summary.
     Maintain,
+    /// Drop runs/notes/scores from iterations older than `--older-than <n>`
+    /// (keeps iteration `n` and newer).
+    Prune,
+}
+
+/// Sort order for the `runs` listing.
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq, Default)]
+enum RunSort {
+    /// Default: newest first (by run id).
+    #[default]
+    Id,
+    /// Most tokens first (prompt + completion per run).
+    Tokens,
+    /// Alphabetical by role, then newest first.
+    Role,
 }
 
 #[derive(Subcommand)]
@@ -46,6 +61,18 @@ enum Command {
         /// touching the engine or database, then exit.
         #[arg(long)]
         dry_run: bool,
+        /// Run at most N iterations (caps `chain.iterations`).
+        #[arg(long)]
+        max_iterations: Option<u32>,
+        /// Halt the pipeline on the first failed stage (debugging aid).
+        #[arg(long)]
+        stop_on_error: bool,
+        /// Print per-stage latency and tokens/sec benchmark rows after the run.
+        #[arg(long)]
+        benchmark: bool,
+        /// Structured JSON log output instead of the human-readable format.
+        #[arg(long)]
+        json_logs: bool,
     },
     /// Scaffold an agents/ directory and project.toml template.
     Init {
@@ -65,6 +92,12 @@ enum Command {
         /// instead of the human-readable overview.
         #[arg(long)]
         json: bool,
+        /// Only runs/notes/scores of this role (notes: authored or addressed).
+        #[arg(long)]
+        role: Option<String>,
+        /// Only entries from this iteration.
+        #[arg(long)]
+        iteration: Option<u32>,
     },
     /// List notes from the project database (read-only).
     Notes {
@@ -80,6 +113,9 @@ enum Command {
         /// Only notes from this iteration.
         #[arg(long)]
         iteration: Option<u32>,
+        /// Cumulative window: notes from this iteration onward.
+        #[arg(long)]
+        since: Option<u32>,
         /// Keep only the newest N matches.
         #[arg(long)]
         limit: Option<usize>,
@@ -89,6 +125,10 @@ enum Command {
         /// Emit JSON instead of the human-readable listing.
         #[arg(long)]
         json: bool,
+        /// JSON output as `{"total": N, "items": [...]}` — the unpaginated
+        /// match count for paging consumers.
+        #[arg(long)]
+        total: bool,
     },
     /// List runs from the project database (read-only).
     Runs {
@@ -101,9 +141,21 @@ enum Command {
         /// Only runs from this iteration.
         #[arg(long)]
         iteration: Option<u32>,
-        /// Only failed runs.
+        /// Only failed runs (terminal failures only; use `--ever-failed` to
+        /// also include retries that eventually succeeded).
         #[arg(long)]
         failed: bool,
+        /// Include every run that ever failed: terminal failures plus runs
+        /// that succeeded after an earlier failure of the same
+        /// (iteration, role) — retries that eventually succeeded.
+        #[arg(long)]
+        ever_failed: bool,
+        /// Cumulative window: runs from this iteration onward.
+        #[arg(long)]
+        since: Option<u32>,
+        /// Sort order for the listing (applied after `--limit`/`--offset`).
+        #[arg(long, value_enum, default_value = "id")]
+        sort: RunSort,
         /// Keep only the newest N matches.
         #[arg(long)]
         limit: Option<usize>,
@@ -113,6 +165,10 @@ enum Command {
         /// Emit JSON instead of the human-readable listing.
         #[arg(long)]
         json: bool,
+        /// JSON output as `{"total": N, "items": [...]}` — the unpaginated
+        /// match count for paging consumers.
+        #[arg(long)]
+        total: bool,
         /// Append per-run token usage (prompt/completion) to each line.
         #[arg(long)]
         tokens: bool,
@@ -143,6 +199,10 @@ enum Command {
         /// generalizes `--iteration`, conflicts with `--role`/`--iteration`.
         #[arg(long, conflicts_with_all = ["role", "iteration"])]
         since: Option<u32>,
+        /// Skip runs/notes/scores bodies; dump just `token_totals` (fast cost
+        /// audit on large dbs).
+        #[arg(long)]
+        tokens_only: bool,
     },
     /// Wipe the database and STATE.md for a fresh run (PLAN.md is kept).
     Reset {
@@ -153,8 +213,9 @@ enum Command {
     /// Maintain the project database: `vacuum` reclaims free pages,
     /// `integrity-check` runs SQLite's PRAGMA integrity_check, `stats` shows
     /// the db file size and per-table row counts, `analyze` refreshes the
-    /// query planner statistics, and `maintain` runs the full cleanup bundle
-    /// (integrity check + vacuum + analyze, then a stats summary); `--json`
+    /// query planner statistics, `maintain` runs the full cleanup bundle
+    /// (integrity check + vacuum + analyze, then a stats summary), and
+    /// `prune --older-than <n>` drops rows from iterations `< n`; `--json`
     /// emits a machine-readable object for `stats` and `maintain`.
     Db {
         /// Path to project.toml.
@@ -166,12 +227,22 @@ enum Command {
         /// `db maintain` only).
         #[arg(long)]
         json: bool,
+        /// Iteration cutoff for `prune` (required for it, rejected elsewhere):
+        /// delete runs/notes/scores with `iteration < N`, keeping `N` newer.
+        #[arg(long)]
+        older_than: Option<u32>,
     },
     /// Validate project.toml only (parse + lint; no agents/, db, or engine).
     Validate {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
+        /// Emit a machine-readable JSON check report.
+        #[arg(long)]
+        json: bool,
+        /// Treat lint warnings as errors (non-zero exit) — CI gating.
+        #[arg(long)]
+        strict: bool,
     },
     /// Preflight a project: config validity, agent files, engine reachability.
     Doctor {
@@ -181,13 +252,21 @@ enum Command {
         /// Skip the engine reachability probe.
         #[arg(long)]
         no_engine: bool,
+        /// Emit a machine-readable JSON check report.
+        #[arg(long)]
+        json: bool,
+        /// Treat lint warnings as errors (non-zero exit) — CI gating.
+        #[arg(long)]
+        strict: bool,
     },
-    /// Serve the read-only API over the project database.
+    /// Serve the read-only API (and a minimal embedded UI at `/`) over the
+    /// project database. `--addr` is `host:port`; the default binds
+    /// loopback only — use e.g. `0.0.0.0:7878` to expose on all interfaces.
     Serve {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
-        /// Bind address.
+        /// Bind address as `host:port` (default loopback-only).
         #[arg(long, default_value = "127.0.0.1:7878")]
         addr: String,
     },
@@ -200,29 +279,46 @@ enum Command {
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,mad_orchestra=debug".into()),
-        )
-        .init();
-    if let Err(e) = run().await {
+    // Parse first so `run --json-logs` can pick the JSON formatter.
+    let cli = Cli::parse();
+    let json_logs = matches!(
+        cli.command,
+        Command::Run {
+            json_logs: true,
+            ..
+        }
+    );
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,mad_orchestra=debug".into());
+    if json_logs {
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .json()
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(filter).init();
+    }
+    if let Err(e) = run(cli).await {
         eprintln!("error: {e:#}");
         std::process::exit(1);
     }
 }
 
-async fn run() -> Result<()> {
-    match Cli::parse().command {
+async fn run(cli: Cli) -> Result<()> {
+    match cli.command {
         Command::Run {
             project,
             base_url,
             dry_run,
+            max_iterations,
+            stop_on_error,
+            benchmark,
+            ..
         } => {
             if dry_run {
                 cmd_dry_run(&project, base_url.as_deref())
             } else {
-                cmd_run(&project, base_url).await
+                cmd_run(&project, base_url, max_iterations, stop_on_error, benchmark).await
             }
         }
         Command::Init { dir } => cmd_init(&dir),
@@ -230,24 +326,44 @@ async fn run() -> Result<()> {
             project,
             tokens,
             json,
-        } => cmd_show(&project, tokens, json),
+            role,
+            iteration,
+        } => cmd_show(&project, tokens, json, role.as_deref(), iteration),
         Command::Notes {
             project,
             to,
             from,
             iteration,
+            since,
             limit,
             offset,
             json,
-        } => cmd_notes(&project, to, from, iteration, limit, offset, json),
+            total,
+        } => cmd_notes(
+            &project,
+            &NotesArgs {
+                to: to.as_deref(),
+                from: from.as_deref(),
+                iteration,
+                since,
+                limit,
+                offset,
+                json,
+                total,
+            },
+        ),
         Command::Runs {
             project,
             role,
             iteration,
             failed,
+            ever_failed,
+            since,
+            sort,
             limit,
             offset,
             json,
+            total,
             tokens,
         } => cmd_runs(
             &project,
@@ -255,9 +371,13 @@ async fn run() -> Result<()> {
                 role: role.as_deref(),
                 iteration,
                 failed,
+                ever_failed,
+                since,
+                sort,
                 limit,
                 offset,
                 json,
+                total,
                 tokens,
             },
         ),
@@ -268,6 +388,7 @@ async fn run() -> Result<()> {
             iteration,
             since,
             out,
+            tokens_only,
             ..
         } => cmd_export(
             &project,
@@ -276,15 +397,26 @@ async fn run() -> Result<()> {
             iteration,
             since,
             out.as_deref(),
+            tokens_only,
         ),
         Command::Reset { project } => cmd_reset(&project),
         Command::Db {
             project,
             action,
             json,
-        } => cmd_db(&project, action, json),
-        Command::Validate { project } => cmd_validate(&project),
-        Command::Doctor { project, no_engine } => cmd_doctor(&project, !no_engine),
+            older_than,
+        } => cmd_db(&project, action, json, older_than),
+        Command::Validate {
+            project,
+            json,
+            strict,
+        } => cmd_validate(&project, json, strict),
+        Command::Doctor {
+            project,
+            no_engine,
+            json,
+            strict,
+        } => cmd_doctor(&project, !no_engine, json, strict),
         Command::Serve { project, addr } => {
             let db_path = db_path_for(&project)?;
             mad_orchestra::api::serve(&db_path, &addr).await
@@ -328,7 +460,14 @@ fn project_dir_fallback(project: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-async fn cmd_run(project: &Path, base_url: Option<String>) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+async fn cmd_run(
+    project: &Path,
+    base_url: Option<String>,
+    max_iterations: Option<u32>,
+    stop_on_error: bool,
+    benchmark: bool,
+) -> Result<()> {
     use mad_orchestra::{
         config::{AgentStore, ProjectConfig},
         engine::EngineRegistry,
@@ -358,29 +497,65 @@ async fn cmd_run(project: &Path, base_url: Option<String>) -> Result<()> {
     for role in store.unknown_stage_roles(&cfg) {
         tracing::warn!("chain stage `{role}` has no agent dir; stage will be skipped");
     }
-    let db = Db::open(&db_path_for(project)?)?;
+    let db_path = db_path_for(project)?;
+    let db = Db::open(&db_path)?;
     let stages = cfg.chain.stages();
     ensure_plan_md(&workspace, &stages)?;
 
     let engines =
         EngineRegistry::<mad_orchestra::engine::RigEngine>::from_config(&cfg.model, &cfg.nodes)?;
+    // Graceful SIGINT: finish the current stage, keep committed state.
+    let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let flag = stop_flag.clone();
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+    }
+    let iterations = max_iterations
+        .unwrap_or(cfg.chain.iterations)
+        .min(cfg.chain.iterations);
     let mut pipeline = Pipeline::new(
         &db,
         &engines,
         &store,
         &cfg.agents,
         &stages,
-        cfg.chain.iterations,
+        iterations,
         workspace.clone(),
         cfg.context.clone(),
         cfg.retry.clone(),
-    );
+    )
+    .with_stop_flag(stop_flag)
+    .with_stop_on_error(stop_on_error)
+    .with_git_snapshot(cfg.snapshot.git);
     let report = pipeline.run().await?;
     println!(
         "done: {} iterations, {} ok, {} failed, {} skipped",
         report.iterations_run, report.stages_ok, report.stages_failed, report.stages_skipped
     );
-    let _ = workspace;
+    if benchmark {
+        for b in &report.benchmarks {
+            let rate = b
+                .tok_per_sec()
+                .map(|t| format!(", {t:.1} tok/s"))
+                .unwrap_or_default();
+            println!(
+                "bench: iter{} {} {}ms{rate}",
+                b.iteration, b.role, b.duration_ms
+            );
+        }
+    }
+    if let Some(mb) = cfg.maintenance.auto_vacuum_mb {
+        if mad_orchestra::db::auto_vacuum_if_larger(&db_path, mb.saturating_mul(1024 * 1024))? {
+            tracing::info!(
+                threshold_mb = mb,
+                "auto-vacuum ran (db grew past threshold)"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -474,7 +649,10 @@ fn cmd_dry_run(project: &Path, base_url_override: Option<&str>) -> Result<()> {
     if !cfg.nodes.is_empty() {
         println!("\n== nodes ==");
         for (name, node) in &cfg.nodes {
-            println!("  {name}: {} (streaming={})", node.base_url, node.streaming);
+            let url = node.base_url.clone().unwrap_or_else(|| {
+                format!("(from ${})", mad_orchestra::config::env_node_url_var(name))
+            });
+            println!("  {name}: {url} (streaming={})", node.streaming);
         }
     }
 
@@ -603,16 +781,80 @@ variant = "default"
     Ok(())
 }
 
-fn cmd_show(project: &Path, tokens: bool, json: bool) -> Result<()> {
-    let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
+/// Db path for read-only listings: the resolved workspace when the config
+/// loads, else the db next to the project file (broken project.toml must not
+/// break `show`/`runs`/`notes`).
+fn db_path_best_effort(project: &Path) -> Result<PathBuf> {
+    match db_path_for(project) {
+        Ok(path) => Ok(path),
+        Err(_) => Ok(project_dir_fallback(project).join("orchestra.db")),
+    }
+}
+
+fn cmd_show(
+    project: &Path,
+    tokens: bool,
+    json: bool,
+    role: Option<&str>,
+    iteration: Option<u32>,
+) -> Result<()> {
+    let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
     if json {
         // Machine-readable overview: same shape as `export` (runs, notes,
-        // scores, token_totals).
-        println!("{}", serde_json::to_string_pretty(&db.export_json()?)?);
+        // scores, token_totals), narrowed by --role/--iteration when given.
+        let mut value = db.export_json()?;
+        if let (Some(role), Some(obj)) = (role, value.as_object_mut()) {
+            let filter_runs = |runs: &serde_json::Value| -> Vec<serde_json::Value> {
+                runs.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["role"] == role && iter_match(r, iteration))
+                    .cloned()
+                    .collect()
+            };
+            obj.insert(
+                "runs".into(),
+                serde_json::Value::Array(filter_runs(&obj["runs"])),
+            );
+            obj.insert(
+                "notes".into(),
+                serde_json::Value::Array(
+                    obj["notes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|n| {
+                            (n["from_role"] == role || n["to_role"] == role)
+                                && iter_match(n, iteration)
+                        })
+                        .cloned()
+                        .collect(),
+                ),
+            );
+            obj.insert(
+                "scores".into(),
+                serde_json::Value::Array(
+                    obj["scores"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| s["role"] == role && iter_match(s, iteration))
+                        .cloned()
+                        .collect(),
+                ),
+            );
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
     println!("== runs ==");
-    let runs = db.all_runs()?;
+    let mut runs = db.all_runs()?;
+    if let Some(role) = role {
+        runs.retain(|r| r.role == role);
+    }
+    if let Some(iteration) = iteration {
+        runs.retain(|r| r.iteration == iteration);
+    }
     for r in &runs {
         println!("{}", format_run_line(r, tokens));
     }
@@ -631,6 +873,14 @@ fn cmd_show(project: &Path, tokens: bool, json: bool) -> Result<()> {
     }
     println!("== notes ==");
     for n in db.all_notes()? {
+        if let Some(role) = role {
+            if n.from_role != role && n.to_role != role {
+                continue;
+            }
+        }
+        if iteration.is_some_and(|i| n.iteration != i) {
+            continue;
+        }
         println!(
             "  #{} iter{} {} -> {}: {}",
             n.id,
@@ -645,10 +895,34 @@ fn cmd_show(project: &Path, tokens: bool, json: bool) -> Result<()> {
         );
     }
     println!("== scores ==");
-    for s in db.all_scores()? {
-        println!("  #{} iter{} {}: {:.2}", s.id, s.iteration, s.role, s.score);
+    // Score trend: each score (newest first) is compared against the
+    // previous score of the same role, printed as a delta.
+    let scores = db.all_scores()?;
+    for (i, s) in scores.iter().enumerate() {
+        if let Some(role) = role {
+            if s.role != role {
+                continue;
+            }
+        }
+        if iteration.is_some_and(|i| s.iteration != i) {
+            continue;
+        }
+        let prev = scores[i + 1..].iter().find(|p| p.role == s.role);
+        let trend = match prev {
+            Some(p) => format!(" ({:+.2} vs iter{})", s.score - p.score, p.iteration),
+            None => String::new(),
+        };
+        println!(
+            "  #{} iter{} {}: {:.2}{trend}",
+            s.id, s.iteration, s.role, s.score
+        );
     }
     Ok(())
+}
+
+/// `true` when a JSON record matches an optional `--iteration` filter.
+fn iter_match(record: &serde_json::Value, iteration: Option<u32>) -> bool {
+    iteration.is_none_or(|i| record["iteration"].as_u64() == Some(u64::from(i)))
 }
 
 /// One human-readable line for a run record (shared by `show` and `runs`).
@@ -689,26 +963,54 @@ struct RunsArgs<'a> {
     role: Option<&'a str>,
     iteration: Option<u32>,
     failed: bool,
+    ever_failed: bool,
+    since: Option<u32>,
+    sort: RunSort,
     limit: Option<usize>,
     offset: Option<usize>,
     json: bool,
+    total: bool,
     tokens: bool,
 }
 
 fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
     use mad_orchestra::db::RunFilter;
 
-    let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
+    let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
     let filter = RunFilter {
         role: args.role,
         iteration: args.iteration,
         failed: if args.failed { Some(true) } else { None },
+        ever_failed: args.ever_failed,
+        since: args.since,
         limit: args.limit,
         offset: args.offset,
     };
-    let runs = db.query_runs(&filter)?;
+    let mut runs = db.query_runs(&filter)?;
+    match args.sort {
+        RunSort::Id => {}
+        RunSort::Tokens => runs.sort_by(|a, b| {
+            let ta = u64::from(a.prompt_tokens.unwrap_or(0))
+                + u64::from(a.completion_tokens.unwrap_or(0));
+            let tb = u64::from(b.prompt_tokens.unwrap_or(0))
+                + u64::from(b.completion_tokens.unwrap_or(0));
+            tb.cmp(&ta).then(b.id.cmp(&a.id))
+        }),
+        RunSort::Role => runs.sort_by(|a, b| a.role.cmp(&b.role).then(b.id.cmp(&a.id))),
+    }
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&runs)?);
+        if args.total {
+            let total = db.count_runs(&filter)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "total": total,
+                    "items": runs,
+                }))?
+            );
+        } else {
+            println!("{}", serde_json::to_string_pretty(&runs)?);
+        }
         return Ok(());
     }
     for r in &runs {
@@ -733,28 +1035,45 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
     Ok(())
 }
 
-fn cmd_notes(
-    project: &Path,
-    to: Option<String>,
-    from: Option<String>,
+/// Argument bundle for [`cmd_notes`] (kept in a struct to stay under the
+/// clippy argument-count limit).
+struct NotesArgs<'a> {
+    to: Option<&'a str>,
+    from: Option<&'a str>,
     iteration: Option<u32>,
+    since: Option<u32>,
     limit: Option<usize>,
     offset: Option<usize>,
     json: bool,
-) -> Result<()> {
+    total: bool,
+}
+
+fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
     use mad_orchestra::db::NoteFilter;
 
-    let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
+    let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
     let filter = NoteFilter {
-        to: to.as_deref(),
-        from: from.as_deref(),
-        iteration,
-        limit,
-        offset,
+        to: args.to,
+        from: args.from,
+        iteration: args.iteration,
+        since: args.since,
+        limit: args.limit,
+        offset: args.offset,
     };
     let notes = db.query_notes(&filter)?;
-    if json {
-        println!("{}", serde_json::to_string_pretty(&notes)?);
+    if args.json {
+        if args.total {
+            let total = db.count_notes(&filter)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "total": total,
+                    "items": notes,
+                }))?
+            );
+        } else {
+            println!("{}", serde_json::to_string_pretty(&notes)?);
+        }
         return Ok(());
     }
     for n in &notes {
@@ -784,6 +1103,7 @@ fn cmd_export(
     iteration: Option<u32>,
     since: Option<u32>,
     out: Option<&Path>,
+    tokens_only: bool,
 ) -> Result<()> {
     // The data dump works even when project.toml is missing or invalid —
     // only the `pipeline` section is then omitted (with a warning below).
@@ -802,6 +1122,14 @@ fn cmd_export(
     } else {
         db.export_json()?
     };
+    if tokens_only {
+        // Fast cost audit: drop the body sections, keep just token_totals.
+        if let Some(obj) = value.as_object_mut() {
+            obj.remove("runs");
+            obj.remove("notes");
+            obj.remove("scores");
+        }
+    }
     // Make the dump self-describing: when project.toml loads, record the
     // resolved pipeline (stage roles + iteration count) alongside the data.
     match mad_orchestra::config::ProjectConfig::load(project) {
@@ -854,48 +1182,84 @@ fn pipeline_section(cfg: &mad_orchestra::config::ProjectConfig) -> serde_json::V
     })
 }
 
-fn cmd_doctor(project: &Path, check_engine: bool) -> Result<()> {
+fn cmd_doctor(project: &Path, check_engine: bool, json: bool, strict: bool) -> Result<()> {
     let checks = mad_orchestra::doctor::doctor(project, check_engine)?;
-    report_checks(&checks)
+    report_checks(&checks, json, strict)
 }
 
-fn cmd_validate(project: &Path) -> Result<()> {
+fn cmd_validate(project: &Path, json: bool, strict: bool) -> Result<()> {
     let checks = mad_orchestra::doctor::validate(project)?;
-    report_checks(&checks)
+    report_checks(&checks, json, strict)
 }
 
-/// Print a check list; fail if any check is an error.
-fn report_checks(checks: &[mad_orchestra::doctor::Check]) -> Result<()> {
+/// Print a check list (with `fix` hints under warnings); fail if any check is
+/// an error — or, with `--strict`, a warning. `--json` emits a machine-readable
+/// report for CI dashboards instead of the text listing.
+fn report_checks(checks: &[mad_orchestra::doctor::Check], json: bool, strict: bool) -> Result<()> {
     use mad_orchestra::doctor::Severity;
 
     let mut problems = 0;
+    let mut warnings = 0;
     for c in checks {
+        match c.severity {
+            Severity::Error => problems += 1,
+            Severity::Warn => warnings += 1,
+            Severity::Ok => {}
+        }
+        if json {
+            continue;
+        }
         let tag = match c.severity {
             Severity::Ok => "ok  ",
             Severity::Warn => "warn",
             Severity::Error => "FAIL",
         };
         println!("[{tag}] {}", c.message);
-        if c.severity == Severity::Error {
-            problems += 1;
+        if let Some(fix) = &c.fix {
+            println!("      hint: {fix}");
         }
     }
-    if problems > 0 {
-        anyhow::bail!("{problems} problem(s) found");
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "checks": checks,
+                "problems": problems,
+                "warnings": warnings,
+                "strict": strict,
+            }))?
+        );
     }
-    println!("all checks passed");
+    let failing = problems + if strict { warnings } else { 0 };
+    if failing > 0 {
+        anyhow::bail!("{failing} problem(s) found");
+    }
+    if !json {
+        println!("all checks passed");
+    }
     Ok(())
 }
 
 /// Run database maintenance: VACUUM (report file size before/after) or
 /// PRAGMA integrity_check (exit non-zero when the db reports a problem).
-fn cmd_db(project: &Path, action: DbAction, json: bool) -> Result<()> {
+fn cmd_db(project: &Path, action: DbAction, json: bool, older_than: Option<u32>) -> Result<()> {
     if json && action != DbAction::Stats && action != DbAction::Maintain {
         anyhow::bail!("--json is only supported for `db stats`/`db maintain`");
+    }
+    if action == DbAction::Prune && older_than.is_none() {
+        anyhow::bail!("`db prune` requires --older-than <n>");
+    }
+    if action != DbAction::Prune && older_than.is_some() {
+        anyhow::bail!("--older-than is only supported for `db prune`");
     }
     let db_path = db_path_for(project)?;
     let db = mad_orchestra::Db::open(&db_path)?;
     match action {
+        DbAction::Prune => {
+            let before = older_than.expect("validated above");
+            let (runs, notes, scores) = db.prune_older_than(before)?;
+            println!("pruned {runs} runs, {notes} notes, {scores} scores (iteration < {before})");
+        }
         DbAction::Vacuum => {
             let before = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
             db.vacuum()?;

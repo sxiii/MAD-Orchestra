@@ -50,6 +50,35 @@ fn env_overrides_are_reported_by_validate() {
 }
 
 #[test]
+fn node_env_overrides_are_reported_by_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.toml");
+    std::fs::write(
+        &path,
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\"]\niterations = 1\n\
+         [agents.manager]\nnode = \"box2\"\n\
+         [nodes.box2]\n",
+    )
+    .unwrap();
+    // Without the env var, the node has no base_url — invalid.
+    let out = validate_with(&path, &[]);
+    assert!(!out.status.success());
+
+    let out = validate_with(&path, &[("MAD_NODE_BOX2_URL", "http://10.0.0.2:8080/v1")]);
+    assert!(
+        out.status.success(),
+        "validate failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains("nodes.box2.base_url overridden by $MAD_NODE_BOX2_URL"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn no_env_overrides_reported_when_unset() {
     let dir = tempfile::tempdir().unwrap();
     let project = project_with(dir.path());

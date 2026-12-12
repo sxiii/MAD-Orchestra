@@ -30,15 +30,28 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   MAD-Engine instances (`node = "box2"` per agent).
 - **SSE streaming** — optional `streaming = true` for long runs.
 - **Env overrides** — `MAD_BASE_URL` / `MAD_API_KEY` replace the `[model]`
-  `base_url` / `api_key` at load time (empty values ignored), so hosts and
-  secrets stay out of `project.toml`; `run --base-url` still wins. `doctor`
-  and `validate` report which values came from the environment.
+  `base_url` / `api_key` at load time (empty values ignored), and
+  `MAD_NODE_<NAME>_URL` replaces a `[nodes.<name>]` `base_url` (name
+  uppercased, `-`/`.` → `_`), so hosts and secrets stay out of `project.toml`;
+  `run --base-url` still wins. `doctor` and `validate` report which values
+  came from the environment.
+- **Run controls** — `run --max-iterations <n>` caps the iteration count,
+  `run --stop-on-error` halts on the first failed stage (debugging),
+  `run --benchmark` prints per-stage latency and tokens/sec, and
+  `run --json-logs` switches logs to structured JSON. A SIGINT during `run`
+  is graceful: the current stage finishes and all committed state is kept.
+- **Iteration snapshots** — `[snapshot] git = true` commits PLAN.md/STATE.md
+  after each iteration when the workspace is a git repo (best-effort).
 - **Role proposals** — agents can propose new roles, written to `proposals/`
   as drafts for human review (never auto-added to the chain).
-- **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores` over Axum.
-  `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?limit=`, `?offset=`;
-  `/notes` accepts `?to=`, `?from=`, `?iteration=`, `?limit=`, `?offset=`
-  (same filter semantics as the `runs`/`notes` CLI commands).
+- **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores`, and
+  `/export` over Axum, with every request logged (method, path, status).
+  `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?since=`, `?limit=`,
+  `?offset=`; `/notes` accepts `?to=`, `?from=`, `?iteration=`, `?since=`,
+  `?limit=`, `?offset=` (same filter semantics as the `runs`/`notes` CLI
+  commands); `/export` mirrors the CLI export JSON with `?role=`,
+  `?iteration=`, `?since=`. `GET /` serves a minimal embedded UI (runs
+  timeline, notes, scores) over the same endpoints.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration) plus a self-describing `pipeline` section (resolved chain stages
@@ -48,18 +61,25 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   token totals), `--iteration <n>` narrows it to one iteration (conflicts
   with `--role`), and `--since <n>` dumps cumulatively from iteration `n`
   onward (`iteration >= n`; conflicts with `--role`/`--iteration`). A
-  missing or invalid `project.toml` is not fatal: the data sections are still
-  dumped, the `pipeline` section is omitted, and a warning goes to stderr.
+  `--tokens-only` skips the runs/notes/scores bodies and dumps just
+  `token_totals` (fast cost audit); a missing or invalid `project.toml` is
+  not fatal: the data sections are still dumped, the `pipeline` section is
+  omitted, and a warning goes to stderr.
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
-  filterable by `--to`, `--from`, `--iteration`, and `--limit` (with `--offset`
-  for pagination); `--json` emits a machine-readable array.
+  filterable by `--to`, `--from`, `--iteration`, `--since`, and `--limit`
+  (with `--offset` for pagination); `--json` emits a machine-readable array,
+  or `{"total": N, "items": [...]}` with `--total` for paging consumers.
 - **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
-  by `--role`, `--iteration`, `--failed`, and `--limit` (with `--offset` for
-  pagination); `--json` emits a machine-readable array; `--tokens` appends
-  per-run prompt/completion usage plus a total line.
-- **Run/score overview** — `mad-orchestra show` prints all runs, notes, and
-  scores; `show --tokens` appends per-run token usage and a total line (same
-  as `runs --tokens`); `show --json` emits the machine-readable overview
+  by `--role`, `--iteration`, `--failed`, `--since`, and `--limit` (with
+  `--offset` for pagination); `--ever-failed` also includes retries that
+  eventually succeeded; `--sort tokens|role` reorders the listing; `--json`
+  emits a machine-readable array (or `--total`-wrapped object); `--tokens`
+  appends per-run prompt/completion usage plus a total line.
+- **Run/score overview** — `mad-orchestra show` prints runs, notes, and
+  scores, narrowed by `--role`/`--iteration` when given; scores show a trend
+  delta vs the previous iteration (`+0.15 vs iter1`); `show --tokens`
+  appends per-run token usage and a total line (same as `runs --tokens`);
+  `show --json` emits the machine-readable overview
   (runs/notes/scores/token_totals) with the same shape as `export`.
 - **Shell completions** — `mad-orchestra completions <shell>` prints a
   bash/zsh/fish completion script.
@@ -75,7 +95,15 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `mad-orchestra db analyze` refreshes SQLite's query-planner statistics;
   `mad-orchestra db maintain` bundles the full cleanup (integrity check,
   vacuum, analyze) and finishes with a stats summary (`--json` emits a
-  machine-readable bundle summary for cron jobs).
+  machine-readable bundle summary for cron jobs); `mad-orchestra db prune
+  --older-than <n>` drops runs/notes/scores from iterations `< n` to cap db
+  growth. `[maintenance] auto_vacuum_mb = <n>` additionally vacuums
+  automatically after `run` when the db file grew past the threshold.
+- **Preflight checks** — `mad-orchestra doctor` (config, agent files, engine
+  reachability, plain-HTTP-without-key warning) and `mad-orchestra validate`
+  (config-only) print actionable `hint:` fix suggestions per warning, and
+  support `--json` (machine-readable report for CI dashboards) and
+  `--strict` (warnings fail the check — CI gating).
 
 ## Try it in 30 seconds (no GPU needed)
 
@@ -131,7 +159,8 @@ cargo build --release
 ./target/release/mad-orchestra db vacuum
 ./target/release/mad-orchestra db integrity-check
 
-# serve the read-only API (default 127.0.0.1:7878)
+# serve the read-only API + embedded UI at / (default 127.0.0.1:7878;
+# use --addr 0.0.0.0:7878 to bind all interfaces)
 ./target/release/mad-orchestra serve
 
 # shell completions (bash/zsh/fish/…): install per your shell's docs
@@ -173,7 +202,7 @@ temperature = 0.2
 node = "box2"
 
 [nodes.box2]             # another machine's MAD-Engine
-base_url = "http://10.0.0.2:8080/v1"
+base_url = "http://10.0.0.2:8080/v1"   # or omit and set $MAD_NODE_BOX2_URL
 
 [context]                # prompt budget
 note_max_chars = 500
@@ -183,6 +212,12 @@ state_max_entries = 20
 [retry]
 attempts = 2
 delay_ms = 250
+
+[snapshot]               # git-commit PLAN.md/STATE.md per iteration
+git = false
+
+[maintenance]            # auto-VACUUM after run past this db size (MiB)
+# auto_vacuum_mb = 256
 ```
 
 ## Agent output contract

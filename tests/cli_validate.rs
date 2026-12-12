@@ -68,6 +68,59 @@ fn invalid_config_fails_with_nonzero_exit() {
 }
 
 #[test]
+fn json_report_is_machine_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\"]\n\
+         [agents.zombie]\ntemperature = 0.1\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["validate", "--json", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(v["warnings"], 1);
+    assert_eq!(v["problems"], 0);
+    assert!(v["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| { c["severity"] == "warn" && c["message"].as_str().unwrap().contains("zombie") }));
+    // Warnings carry actionable fix hints.
+    assert!(v["checks"].as_array().unwrap().iter().any(|c| c["fix"]
+        .as_str()
+        .is_some_and(|f| f.contains("[agents.zombie]"))));
+}
+
+#[test]
+fn strict_treats_warnings_as_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\"]\n\
+         [agents.zombie]\ntemperature = 0.1\n",
+    )
+    .unwrap();
+    // Without --strict the warning passes...
+    assert!(validate_cmd(dir.path()).status.success());
+    // ...with it, the same config fails CI-style.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["validate", "--strict", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("problem"));
+}
+
+#[test]
 fn unparseable_toml_fails() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("project.toml"), "not = valid = toml").unwrap();

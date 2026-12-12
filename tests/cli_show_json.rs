@@ -127,6 +127,60 @@ iterations = 1
 }
 
 #[test]
+fn show_filters_by_role_and_iteration() {
+    let dir = scaffold();
+    // Add an iteration-2 developer run + score.
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let ok = AgentResult {
+        summary: "s2".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(2, 0, "developer", None, Ok(&ok), None)
+        .unwrap();
+    db.insert_score(2, "developer", 0.9).unwrap();
+    drop(db);
+
+    // Text mode: --role narrows the runs section (the manager note is kept
+    // because it is addressed to developer, like `export` role semantics).
+    let stdout = show_cmd(dir.path(), &["--role", "developer"]);
+    assert!(stdout.contains("developer [ok]"));
+    assert!(!stdout.contains("manager [ok]"));
+
+    // --iteration narrows further (developer only exists at iteration 2).
+    let stdout = show_cmd(dir.path(), &["--role", "developer", "--iteration", "2"]);
+    assert!(stdout.contains("developer"));
+    let stdout = show_cmd(dir.path(), &["--role", "developer", "--iteration", "1"]);
+    assert!(!stdout.contains("developer ["));
+
+    // JSON mode: same narrowing, export shape.
+    let stdout = show_cmd(dir.path(), &["--json", "--role", "manager"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(v["scores"].as_array().unwrap().len(), 1);
+    assert_eq!(v["scores"][0]["role"], "manager");
+    // token_totals are unfiltered by role (they mirror `export` semantics).
+    let _ = v["token_totals"].as_array().unwrap().len();
+}
+
+#[test]
+fn show_score_trend_shows_delta() {
+    let dir = scaffold();
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    db.insert_score(2, "manager", 0.9).unwrap();
+    drop(db);
+
+    let stdout = show_cmd(dir.path(), &[]);
+    // Newest score (0.90) shows the delta vs the previous iteration; the
+    // oldest has nothing to compare against.
+    assert!(stdout.contains("0.90 (+0.15 vs iter1)"), "{stdout}");
+    assert!(stdout.contains("0.75\n"), "{stdout}");
+}
+
+#[test]
 fn show_without_json_stays_human_readable() {
     let dir = scaffold();
     let stdout = show_cmd(dir.path(), &[]);

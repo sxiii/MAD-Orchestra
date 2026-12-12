@@ -7,13 +7,77 @@
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use axum::{extract::Query, extract::State, routing::get, Json, Router};
+use axum::{
+    extract::Query, extract::State, middleware::Next, response::IntoResponse, routing::get, Json,
+    Router,
+};
 
 use crate::db::{Db, NoteFilter, RunFilter};
 
 pub struct ApiState {
     pub db: Mutex<Db>,
 }
+
+/// Log every API request (method, path, status) via tracing.
+async fn log_requests(req: axum::extract::Request, next: Next) -> impl IntoResponse {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let res = next.run(req).await;
+    tracing::info!(
+        method = %method,
+        path = %path,
+        status = res.status().as_u16(),
+        "api request"
+    );
+    res
+}
+
+/// Minimal embedded UI: fetches the read-only JSON endpoints and renders
+/// runs, notes, and scores. No build step — served from `GET /`.
+const UI_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MAD-Orchestra</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:2rem;max-width:60rem}
+h2{margin-top:1.5rem;border-bottom:1px solid #ccc}
+table{border-collapse:collapse;width:100%}
+td,th{padding:.2rem .5rem;border-bottom:1px solid #eee;text-align:left;
+vertical-align:top;font-size:.9rem}
+.fail{color:#c00;font-weight:bold}
+.ok{color:#0a0}
+</style>
+</head>
+<body>
+<h1>MAD-Orchestra</h1>
+<h2>Runs</h2><table id="runs"></table>
+<h2>Notes</h2><table id="notes"></table>
+<h2>Scores</h2><table id="scores"></table>
+<script>
+async function load(){
+  const runs = await (await fetch('/runs')).json();
+  document.getElementById('runs').innerHTML =
+    '<tr><th>id</th><th>iter</th><th>role</th><th>status</th><th>summary</th></tr>' +
+    runs.runs.map(r => `<tr><td>${r.id}</td><td>${r.iteration}</td><td>${r.role}</td>` +
+      `<td class="${r.ok?'ok':'fail'}">${r.ok?'ok':'FAIL'}</td>` +
+      `<td>${r.error || r.summary}</td></tr>`).join('');
+  const notes = await (await fetch('/notes')).json();
+  document.getElementById('notes').innerHTML =
+    '<tr><th>id</th><th>iter</th><th>from</th><th>to</th><th>body</th></tr>' +
+    notes.notes.map(n => `<tr><td>${n.id}</td><td>${n.iteration}</td><td>${n.from}</td>` +
+      `<td>${n.to || 'team'}</td><td>${n.body}</td></tr>`).join('');
+  const scores = await (await fetch('/scores')).json();
+  document.getElementById('scores').innerHTML =
+    '<tr><th>id</th><th>iter</th><th>role</th><th>score</th></tr>' +
+    scores.scores.map(s => `<tr><td>${s.id}</td><td>${s.iteration}</td>` +
+      `<td>${s.role}</td><td>${s.score.toFixed(2)}</td></tr>`).join('');
+}
+load().catch(e => document.body.innerHTML += `<p class="fail">${e}</p>`);
+</script>
+</body>
+</html>
+"#;
 
 /// Query parameters for `GET /notes`, mirroring [`NoteFilter`].
 #[derive(Debug, Default, serde::Deserialize)]
@@ -29,6 +93,8 @@ pub struct NoteQuery {
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
     pub offset: Option<usize>,
+    /// Cumulative window: notes from this iteration onward.
+    pub since: Option<u32>,
 }
 
 /// Query parameters for `GET /runs`, mirroring [`RunFilter`].
@@ -44,19 +110,59 @@ pub struct RunQuery {
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
     pub offset: Option<usize>,
+    /// Cumulative window: runs from this iteration onward.
+    pub since: Option<u32>,
+}
+
+/// Query parameters for `GET /export`, mirroring the CLI `export` filters.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ExportQuery {
+    /// Narrow the dump to one agent role.
+    pub role: Option<String>,
+    /// Narrow the dump to one iteration.
+    pub iteration: Option<u32>,
+    /// Cumulative dump from this iteration onward.
+    pub since: Option<u32>,
 }
 
 pub fn router(state: std::sync::Arc<ApiState>) -> Router {
     Router::new()
+        .route("/", get(index))
         .route("/health", get(health))
         .route("/runs", get(runs))
         .route("/notes", get(notes))
         .route("/scores", get(scores))
+        .route("/export", get(export))
+        .layer(axum::middleware::from_fn(log_requests))
         .with_state(state)
+}
+
+/// The embedded read-only UI (runs timeline, notes, scores).
+async fn index() -> axum::response::Html<&'static str> {
+    axum::response::Html(UI_HTML)
 }
 
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok" }))
+}
+
+/// `GET /export` — mirrors the CLI `export` JSON for remote tooling;
+/// optional `?role=`, `?iteration=`, `?since=` narrow the dump.
+async fn export(
+    State(state): State<std::sync::Arc<ApiState>>,
+    Query(q): Query<ExportQuery>,
+) -> Json<serde_json::Value> {
+    let db = state.db.lock().unwrap();
+    let value = if let Some(role) = q.role.as_deref() {
+        db.export_json_role(role)
+    } else if let Some(iteration) = q.iteration {
+        db.export_json_iteration(iteration)
+    } else if let Some(since) = q.since {
+        db.export_json_since(since)
+    } else {
+        db.export_json()
+    };
+    Json(value.unwrap_or_else(|_| serde_json::json!({})))
 }
 
 async fn runs(
@@ -69,6 +175,8 @@ async fn runs(
         failed: q.failed,
         limit: q.limit,
         offset: q.offset,
+        since: q.since,
+        ..Default::default()
     };
     let runs = state
         .db
@@ -94,6 +202,7 @@ async fn notes(
         iteration: q.iteration,
         limit: q.limit,
         offset: q.offset,
+        since: q.since,
     };
     let notes = state
         .db
@@ -257,6 +366,85 @@ mod tests {
 
         let (_, body) = get_json(seeded_state(), "/notes?to=tester").await;
         assert_eq!(body["notes"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn index_serves_embedded_ui() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let req = axum::http::Request::builder()
+            .uri("/")
+            .body(Body::empty())
+            .unwrap();
+        let res = router(seeded_state()).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), axum::http::StatusCode::OK);
+        let ctype = res
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        assert!(ctype.contains("text/html"), "got {ctype}");
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&bytes);
+        assert!(html.contains("MAD-Orchestra"));
+        assert!(html.contains("/runs"));
+    }
+
+    #[tokio::test]
+    async fn export_endpoint_mirrors_cli_shape() {
+        let (status, body) = get_json(seeded_state(), "/export").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["runs"].as_array().unwrap().len(), 2);
+        assert_eq!(body["notes"].as_array().unwrap().len(), 1);
+        assert!(body["token_totals"].is_array());
+
+        // Role narrowing works like the CLI `export --role`.
+        let (_, body) = get_json(seeded_state(), "/export?role=developer").await;
+        assert_eq!(body["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(body["runs"][0]["role"], "developer");
+    }
+
+    #[tokio::test]
+    async fn runs_and_notes_accept_since_param() {
+        let (_, body) = get_json(seeded_state(), "/runs?since=2").await;
+        assert_eq!(body["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(body["runs"][0]["iteration"], 2);
+        let (_, body) = get_json(seeded_state(), "/notes?since=2").await;
+        assert_eq!(body["notes"].as_array().unwrap().len(), 0);
+    }
+
+    /// Pagination smoke test over a large seeded db (1k runs): pages through
+    /// `/runs?limit=&offset=` to catch slow-scan regressions.
+    #[tokio::test]
+    async fn pagination_smoke_over_large_db() {
+        let db = Db::open_memory().unwrap();
+        let ok = crate::types::AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        for i in 0..1000 {
+            db.insert_run(i / 100, 0, "manager", None, Ok(&ok), Some((5, 10)))
+                .unwrap();
+        }
+        let state = std::sync::Arc::new(ApiState { db: Mutex::new(db) });
+        let started = std::time::Instant::now();
+        let (_, body) = get_json(state, "/runs?limit=100&offset=900").await;
+        let elapsed = started.elapsed();
+        let runs = body["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 100);
+        assert_eq!(runs[0]["id"], 100, "page is the oldest 100, newest first");
+        assert!(
+            elapsed.as_secs() < 5,
+            "pagination too slow: {elapsed:?} over 1k runs"
+        );
     }
 
     #[tokio::test]

@@ -179,7 +179,9 @@ impl<E: Engine> EngineRegistry<E> {
         let mut nodes = BTreeMap::new();
         for (name, node) in node_configs {
             let cfg = ModelConfig {
-                base_url: node.base_url.clone(),
+                // Validated at config load: base_url is set here or via
+                // MAD_NODE_<NAME>_URL.
+                base_url: node.base_url.clone().unwrap_or_default(),
                 model: model.model.clone(),
                 api_key: node.api_key.clone().or_else(|| model.api_key.clone()),
                 temperature: model.temperature,
@@ -286,6 +288,41 @@ impl Engine for FlakyEngine {
                     completion_tokens: None,
                 })
             }
+        })
+    }
+}
+
+/// Mock engine that flips a shared flag once its first completion ran —
+/// stands in for the SIGINT handler in graceful-stop tests.
+#[derive(Debug)]
+pub struct StoppingEngine {
+    inner: MockEngine,
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl StoppingEngine {
+    pub fn new(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            inner: MockEngine::default(),
+            flag,
+        }
+    }
+
+    pub fn call_count(&self) -> usize {
+        self.inner.call_count()
+    }
+}
+
+impl Engine for StoppingEngine {
+    fn complete<'a>(
+        &'a self,
+        req: Completion<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionOut>> + Send + 'a>> {
+        let fut = self.inner.complete(req);
+        Box::pin(async move {
+            let out = fut.await?;
+            self.flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(out)
         })
     }
 }

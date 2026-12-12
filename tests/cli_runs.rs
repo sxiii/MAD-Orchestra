@@ -123,6 +123,66 @@ fn runs_offset_paginates() {
 }
 
 #[test]
+fn runs_since_and_total_and_sort() {
+    let dir = scaffold();
+
+    // --since keeps iterations >= n.
+    let stdout = runs_cmd(dir.path(), &["--json", "--since", "2"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+    assert_eq!(runs[0]["iteration"], 2);
+
+    // --total wraps the page with the unpaginated match count.
+    let stdout = runs_cmd(dir.path(), &["--json", "--total", "--limit", "2"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["total"], 3);
+    assert_eq!(v["items"].as_array().unwrap().len(), 2);
+
+    // --sort tokens orders by usage (run #1 has 5/10; others none).
+    let stdout = runs_cmd(dir.path(), &["--json", "--sort", "tokens"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(runs[0]["id"], 1);
+
+    // --sort role is alphabetical, newest first within a role.
+    let stdout = runs_cmd(dir.path(), &["--json", "--sort", "role"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(runs[0]["role"], "developer");
+    assert_eq!(runs[1]["role"], "manager");
+    assert_eq!(runs[1]["id"], 3);
+}
+
+#[test]
+fn runs_ever_failed_includes_recovered_retries() {
+    let dir = scaffold();
+    // Append a retry that succeeds after the developer failure (iter 1).
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let ok = AgentResult {
+        summary: "recovered".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(1, 1, "developer", None, Ok(&ok), None)
+        .unwrap();
+    drop(db);
+
+    // --failed still sees only the terminal failure.
+    let stdout = runs_cmd(dir.path(), &["--json", "--failed"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+
+    // --ever-failed adds the recovered run.
+    let stdout = runs_cmd(dir.path(), &["--json", "--ever-failed"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = runs.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["ok"], true, "recovered retry, newest first");
+    assert_eq!(arr[1]["ok"], false);
+}
+
+#[test]
 fn runs_tokens_flag_appends_usage_and_total() {
     let dir = scaffold();
     let stdout = runs_cmd(dir.path(), &["--tokens"]);

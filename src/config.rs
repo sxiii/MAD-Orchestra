@@ -324,6 +324,15 @@ impl ProjectConfig {
         Ok(cfg)
     }
 
+    /// Parse and validate TOML text **without** env overrides — used by the
+    /// API config editor, where the submitted text must round-trip verbatim.
+    /// Parse errors carry line/column hints via [`parse_with_span`].
+    pub fn parse_validated(text: &str) -> Result<Self> {
+        let cfg: Self = parse_with_span(std::path::Path::new("<input>"), text)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
     /// Apply [`ENV_BASE_URL`] / [`ENV_API_KEY`] overrides from the process
     /// environment. Empty values are ignored; CLI `--base-url` still wins
     /// (callers apply it after loading).

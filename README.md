@@ -52,6 +52,14 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   commands); `/export` mirrors the CLI export JSON with `?role=`,
   `?iteration=`, `?since=`. `GET /` serves a minimal embedded UI (runs
   timeline, notes, scores) over the same endpoints.
+- **Control API** — `serve` also runs the pipeline in-process: `POST
+  /api/run` (start; `base_url`/`max_iterations`/`stop_on_error` options),
+  `POST /api/run/stop` (graceful), `GET /api/run` (status), `GET
+  /api/run/events` (SSE: `run`/`status`/`done` events), `GET/PUT /api/config`
+  (project.toml editor with validation), `GET/PUT/DELETE /api/agents[/{role}]`
+  (AGENT.md + variants), `POST /api/db/maintenance` (vacuum/analyze/integrity/
+  prune). `/api/*` is gated by `MAD_UI_TOKEN` (Bearer header or `?token=` for
+  EventSource) when set; a non-loopback bind without a token warns.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration) plus a self-describing `pipeline` section (resolved chain stages
@@ -159,8 +167,9 @@ cargo build --release
 ./target/release/mad-orchestra db vacuum
 ./target/release/mad-orchestra db integrity-check
 
-# serve the read-only API + embedded UI at / (default 127.0.0.1:7878;
-# use --addr 0.0.0.0:7878 to bind all interfaces)
+# serve the API + embedded UI at / (default 127.0.0.1:7878; use --addr
+# 0.0.0.0:7878 to bind all interfaces). Set MAD_UI_TOKEN to gate /api/*
+# when exposing beyond loopback.
 ./target/release/mad-orchestra serve
 
 # shell completions (bash/zsh/fish/…): install per your shell's docs

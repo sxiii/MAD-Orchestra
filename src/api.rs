@@ -4,18 +4,82 @@
 //! SQLite's `Connection` is not `Sync`, so a mutex serializes the read-only
 //! handlers; contention is negligible at this scale.
 
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use axum::{
-    extract::Query, extract::State, middleware::Next, response::IntoResponse, routing::get, Json,
-    Router,
+    extract::Path,
+    extract::Query,
+    extract::State,
+    http::StatusCode,
+    middleware::Next,
+    response::sse::Event,
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
 };
 
 use crate::db::{Db, NoteFilter, RunFilter};
+use crate::runner::{RunOptions, Runner, StartError};
 
+/// Shared state for the read-only endpoints plus the control API.
+/// `project`/`workspace` are `None` for read-only states; the control
+/// endpoints then answer 501.
 pub struct ApiState {
     pub db: Mutex<Db>,
+    /// Path to the project.toml being served (control endpoints).
+    pub project: Option<PathBuf>,
+    /// Resolved workspace directory (agents/, db, PLAN/STATE).
+    pub workspace: Option<PathBuf>,
+    /// In-process pipeline runner (`POST /api/run`).
+    pub runner: Runner,
+    /// Bearer token required by `/api/*` when set (`MAD_UI_TOKEN`).
+    pub token: Option<String>,
+}
+
+impl ApiState {
+    /// Read-only state (tests and pure-query serving).
+    pub fn read_only(db: Db) -> Arc<ApiState> {
+        Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: None,
+            workspace: None,
+            runner: Runner::default(),
+            token: None,
+        })
+    }
+}
+
+/// Auth for the control API: when a token is configured, `/api/*` requests
+/// must carry it as `Authorization: Bearer <token>` (or `?token=` for
+/// EventSource clients, which cannot set headers).
+async fn require_token(
+    State(state): State<Arc<ApiState>>,
+    req: axum::extract::Request,
+    next: Next,
+) -> axum::response::Response {
+    let Some(expected) = &state.token else {
+        return next.run(req).await;
+    };
+    let header_ok = req
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == format!("Bearer {expected}"));
+    let query_ok = req
+        .uri()
+        .query()
+        .is_some_and(|q| q.split('&').any(|pair| pair == format!("token={expected}")));
+    if header_ok || query_ok {
+        next.run(req).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "missing or invalid token" })),
+        )
+            .into_response()
+    }
 }
 
 /// Log every API request (method, path, status) via tracing.
@@ -125,7 +189,24 @@ pub struct ExportQuery {
     pub since: Option<u32>,
 }
 
-pub fn router(state: std::sync::Arc<ApiState>) -> Router {
+pub fn router(state: Arc<ApiState>) -> Router {
+    // Control API (write endpoints + run control), token-gated when configured.
+    let api = Router::new()
+        .route("/run", post(run_start).get(run_status))
+        .route("/run/stop", post(run_stop))
+        .route("/run/events", get(run_events))
+        .route("/config", get(config_get).put(config_put))
+        .route("/agents", get(agents_list))
+        .route(
+            "/agents/{role}",
+            get(agent_get).put(agent_put).delete(agent_delete),
+        )
+        .route("/db/maintenance", post(db_maintenance))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_token,
+        ))
+        .with_state(state.clone());
     Router::new()
         .route("/", get(index))
         .route("/health", get(health))
@@ -133,6 +214,7 @@ pub fn router(state: std::sync::Arc<ApiState>) -> Router {
         .route("/notes", get(notes))
         .route("/scores", get(scores))
         .route("/export", get(export))
+        .nest("/api", api)
         .layer(axum::middleware::from_fn(log_requests))
         .with_state(state)
 }
@@ -227,20 +309,484 @@ async fn scores(State(state): State<std::sync::Arc<ApiState>>) -> Json<serde_jso
     }))
 }
 
-/// Bind and serve until the process is signalled.
-pub async fn serve(db_path: &std::path::Path, addr: &str) -> Result<()> {
-    let db = Db::open(db_path).context("opening db for api")?;
+// ---------------------------------------------------------------------------
+// Control API (token-gated via `require_token`)
+// ---------------------------------------------------------------------------
+
+/// `POST /api/run` — start a pipeline run in-process (409 when one is active,
+/// 400 on invalid config, 501 when served without a project).
+async fn run_start(
+    State(state): State<Arc<ApiState>>,
+    Json(opts): Json<RunOptions>,
+) -> axum::response::Response {
+    let Some(project) = &state.project else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(serde_json::json!({ "error": "served without a project" })),
+        )
+            .into_response();
+    };
+    match state.runner.start(project, opts) {
+        Ok(()) => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "status": "started" })),
+        )
+            .into_response(),
+        Err(StartError::AlreadyRunning) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "a run is already in progress" })),
+        )
+            .into_response(),
+        Err(StartError::Config(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+        Err(StartError::Thread(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /api/run/status` — runner snapshot (running, stop_requested, summary).
+async fn run_status(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
+    Json(serde_json::to_value(state.runner.status()).unwrap())
+}
+
+/// `POST /api/run/stop` — graceful stop request (409 when idle).
+async fn run_stop(State(state): State<Arc<ApiState>>) -> axum::response::Response {
+    if state.runner.stop() {
+        (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "stop_requested": true })),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "no run in progress" })),
+        )
+            .into_response()
+    }
+}
+
+/// `GET /api/run/events` — SSE stream: `run` events for each new run row,
+/// periodic `status` heartbeats while running, and a final `done` event with
+/// the summary when the run finishes (or immediately when idle).
+async fn run_events(
+    State(state): State<Arc<ApiState>>,
+) -> axum::response::Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>
+{
+    use axum::response::sse::{KeepAlive, Sse};
+    use std::collections::VecDeque;
+    let state = state.clone();
+    let last_id = state
+        .db
+        .lock()
+        .unwrap()
+        .query_runs(&RunFilter::default())
+        .map(|runs| runs.iter().map(|r| r.id).max().unwrap_or(0))
+        .unwrap_or(0);
+    // Stream state: (last run id seen, final `done` emitted, queued events).
+    // Each tick produces a batch (new runs + status); queued events drain one
+    // per step so no batch is lost.
+    let stream = futures_util::stream::unfold(
+        (last_id, false, VecDeque::new()),
+        move |(mut last_id, sent_done, mut pending)| {
+            // Clone per step: the async block must not consume the Arc.
+            let state = state.clone();
+            async move {
+                if let Some(ev) = pending.pop_front() {
+                    return Some((Ok(ev), (last_id, sent_done, pending)));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                let status = state.runner.status();
+                let mut events: Vec<Event> = Vec::new();
+                if let Ok(runs) = state.db.lock().unwrap().query_runs(&RunFilter::default()) {
+                    for r in runs.iter().rev() {
+                        if r.id > last_id {
+                            last_id = r.id;
+                            events.push(
+                                Event::default()
+                                    .event("run")
+                                    .data(serde_json::to_string(r).unwrap_or_default()),
+                            );
+                        }
+                    }
+                }
+                let payload = serde_json::to_string(&status).unwrap_or_default();
+                if status.running {
+                    events.push(Event::default().event("status").data(payload));
+                } else if sent_done {
+                    // Idle after the final event: close the stream.
+                    return None;
+                } else {
+                    // Run finished (or none active): emit the final status once.
+                    events.push(Event::default().event("done").data(payload));
+                }
+                let mut queued: VecDeque<Event> = events.into();
+                let Some(ev) = queued.pop_front() else {
+                    return None; // unreachable in practice; closes the stream safely
+                };
+                Some((Ok(ev), (last_id, sent_done || !status.running, queued)))
+            }
+        },
+    );
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+/// `GET /api/config` — raw project.toml text (404 when missing).
+async fn config_get(State(state): State<Arc<ApiState>>) -> axum::response::Response {
+    let Some(project) = &state.project else {
+        return not_served();
+    };
+    match std::fs::read_to_string(project) {
+        Ok(text) => (
+            StatusCode::OK,
+            [("content-type", "text/plain; charset=utf-8")],
+            text,
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+/// `PUT /api/config` — replace project.toml; validated (parse + lint, with
+/// line/column hints) before writing. Invalid text is rejected with 400.
+async fn config_put(State(state): State<Arc<ApiState>>, body: String) -> axum::response::Response {
+    let Some(project) = &state.project else {
+        return not_served();
+    };
+    match crate::config::ProjectConfig::parse_validated(&body) {
+        Ok(_) => {}
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("{e:#}") })),
+            )
+                .into_response()
+        }
+    }
+    match std::fs::write(project, body) {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "saved": true }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+/// Role/variant names must be filesystem-safe (no path traversal).
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn not_served() -> axum::response::Response {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(serde_json::json!({ "error": "served without a project" })),
+    )
+        .into_response()
+}
+
+fn agents_dir(state: &ApiState) -> Option<PathBuf> {
+    state.workspace.as_ref().map(|ws| ws.join("agents"))
+}
+
+/// `GET /api/agents` — all roles on disk with their variants and the
+/// variant selected in project.toml.
+async fn agents_list(State(state): State<Arc<ApiState>>) -> axum::response::Response {
+    let Some(dir) = agents_dir(&state) else {
+        return not_served();
+    };
+    let cfg = state
+        .project
+        .as_deref()
+        .and_then(|p| crate::config::ProjectConfig::load(p).ok());
+    let mut roles = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let mut names: Vec<String> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        names.sort();
+        for name in names {
+            let role_dir = dir.join(&name);
+            let variants = std::fs::read_dir(role_dir.join("variants"))
+                .map(|entries| {
+                    let mut v: Vec<String> = entries
+                        .filter_map(|e| e.ok())
+                        .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+                        .filter_map(|e| {
+                            e.path()
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                        })
+                        .collect();
+                    v.sort();
+                    v
+                })
+                .unwrap_or_default();
+            let selected = cfg
+                .as_ref()
+                .and_then(|c| c.variant_of(&name).map(str::to_string));
+            roles.push(serde_json::json!({
+                "name": name, "variants": variants, "selected": selected,
+            }));
+        }
+    }
+    Json(serde_json::json!({ "roles": roles })).into_response()
+}
+
+/// `GET /api/agents/{role}` — AGENT.md text plus every variant's content.
+async fn agent_get(
+    State(state): State<Arc<ApiState>>,
+    Path(role): Path<String>,
+) -> axum::response::Response {
+    if !valid_name(&role) {
+        return bad_name();
+    }
+    let Some(dir) = agents_dir(&state) else {
+        return not_served();
+    };
+    let role_dir = dir.join(&role);
+    if !role_dir.is_dir() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("no agent `{role}`") })),
+        )
+            .into_response();
+    }
+    let description = std::fs::read_to_string(role_dir.join("AGENT.md")).unwrap_or_default();
+    let mut variants = serde_json::Map::new();
+    if let Ok(entries) = std::fs::read_dir(role_dir.join("variants")) {
+        for e in entries.filter_map(|e| e.ok()) {
+            if e.path().extension().is_some_and(|x| x == "md") {
+                if let Ok(text) = std::fs::read_to_string(e.path()) {
+                    let name = e
+                        .path()
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    variants.insert(name, serde_json::Value::String(text));
+                }
+            }
+        }
+    }
+    Json(serde_json::json!({
+        "name": role, "description": description, "variants": variants,
+    }))
+    .into_response()
+}
+
+/// Body of `PUT /api/agents/{role}`.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentPutBody {
+    /// Replace AGENT.md (creates the role when missing).
+    description: Option<String>,
+    /// Write/replace these variants.
+    set_variants: Option<std::collections::BTreeMap<String, String>>,
+    /// Delete these variants.
+    delete_variants: Option<Vec<String>>,
+}
+
+/// `PUT /api/agents/{role}` — update AGENT.md and/or variants.
+async fn agent_put(
+    State(state): State<Arc<ApiState>>,
+    Path(role): Path<String>,
+    Json(body): Json<AgentPutBody>,
+) -> axum::response::Response {
+    if !valid_name(&role) {
+        return bad_name();
+    }
+    if body
+        .set_variants
+        .as_ref()
+        .into_iter()
+        .flat_map(|m| m.keys())
+        .chain(body.delete_variants.iter().flatten())
+        .any(|name| !valid_name(name))
+    {
+        return bad_name();
+    }
+    let Some(dir) = agents_dir(&state) else {
+        return not_served();
+    };
+    let role_dir = dir.join(&role);
+    if let Err(e) = std::fs::create_dir_all(role_dir.join("variants")) {
+        return server_error(e);
+    }
+    if let Some(description) = &body.description {
+        if let Err(e) = std::fs::write(role_dir.join("AGENT.md"), description) {
+            return server_error(e);
+        }
+    }
+    if let Some(variants) = &body.set_variants {
+        for (name, text) in variants {
+            if let Err(e) =
+                std::fs::write(role_dir.join("variants").join(format!("{name}.md")), text)
+            {
+                return server_error(e);
+            }
+        }
+    }
+    if let Some(delete) = &body.delete_variants {
+        for name in delete {
+            let _ = std::fs::remove_file(role_dir.join("variants").join(format!("{name}.md")));
+        }
+    }
+    agent_get(State(state), Path(role)).await
+}
+
+/// `DELETE /api/agents/{role}` — remove the role directory.
+async fn agent_delete(
+    State(state): State<Arc<ApiState>>,
+    Path(role): Path<String>,
+) -> axum::response::Response {
+    if !valid_name(&role) {
+        return bad_name();
+    }
+    let Some(dir) = agents_dir(&state) else {
+        return not_served();
+    };
+    let role_dir = dir.join(&role);
+    if !role_dir.is_dir() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("no agent `{role}`") })),
+        )
+            .into_response();
+    }
+    match std::fs::remove_dir_all(&role_dir) {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "deleted": role }))).into_response(),
+        Err(e) => server_error(e),
+    }
+}
+
+fn bad_name() -> axum::response::Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "error": "invalid name: use letters, digits, '-' or '_'"
+        })),
+    )
+        .into_response()
+}
+
+fn server_error(e: std::io::Error) -> axum::response::Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({ "error": format!("{e:#}") })),
+    )
+        .into_response()
+}
+
+/// Body of `POST /api/db/maintenance`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MaintenanceBody {
+    /// One of `vacuum`, `analyze`, `integrity`, `prune`.
+    action: String,
+    /// Iteration cutoff for `prune` (rows with `iteration < N` are dropped).
+    older_than: Option<u32>,
+}
+
+/// `POST /api/db/maintenance` — vacuum/analyze/integrity/prune over the
+/// served database.
+async fn db_maintenance(
+    State(state): State<Arc<ApiState>>,
+    Json(body): Json<MaintenanceBody>,
+) -> axum::response::Response {
+    let db = state.db.lock().unwrap();
+    let result = match body.action.as_str() {
+        "vacuum" => db.vacuum().map(|()| serde_json::json!({ "vacuum": true })),
+        "analyze" => db.analyze().map(|()| serde_json::json!({ "analyze": true })),
+        "integrity" => db.integrity_check().map(|r| serde_json::json!({ "integrity": r })),
+        "prune" => match body.older_than {
+            Some(n) => db
+                .prune_older_than(n)
+                .map(|(runs, notes, scores)| {
+                    serde_json::json!({ "pruned": { "runs": runs, "notes": notes, "scores": scores } })
+                }),
+            None => Err(anyhow::anyhow!("prune requires older_than")),
+        },
+        other => Err(anyhow::anyhow!("unknown action `{other}`")),
+    };
+    match result {
+        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+/// Bind and serve until the process is signalled. `project` is the
+/// project.toml path; the db is resolved from it (best-effort: a broken
+/// config still serves, falling back to the db next to the project file).
+/// `MAD_UI_TOKEN` (non-empty) gates the `/api/*` control endpoints.
+pub async fn serve(project: &std::path::Path, addr: &str) -> Result<()> {
+    let dir = project
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let workspace = match crate::config::ProjectConfig::load(project) {
+        Ok(cfg) => match &cfg.root {
+            Some(root) => dir.join(root),
+            None => dir.to_path_buf(),
+        },
+        Err(e) => {
+            tracing::warn!("serving read-only: cannot load config, using project dir: {e:#}");
+            dir.to_path_buf()
+        }
+    };
+    let db_path = workspace.join("orchestra.db");
+    let db = Db::open(&db_path).context("opening db for api")?;
+    let token = std::env::var("MAD_UI_TOKEN")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    if token.is_none() && !is_loopback_addr(addr) {
+        tracing::warn!(
+            "serving on non-loopback {addr} without MAD_UI_TOKEN — \
+             /api control endpoints are unauthenticated"
+        );
+    }
+    let state = Arc::new(ApiState {
+        db: Mutex::new(db),
+        project: Some(project.to_path_buf()),
+        workspace: Some(workspace),
+        runner: Runner::default(),
+        token,
+    });
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
-    let app = router(std::sync::Arc::new(ApiState { db: Mutex::new(db) }));
-    axum::serve(listener, app)
+    axum::serve(listener, router(state))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
         .await
         .context("api server")?;
     Ok(())
+}
+
+/// True when a bind address targets loopback only.
+fn is_loopback_addr(addr: &str) -> bool {
+    let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr);
+    host == "localhost" || host == "127.0.0.1" || host.starts_with("127.") || host == "::1"
 }
 
 #[cfg(test)]
@@ -266,7 +812,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let state = std::sync::Arc::new(ApiState { db: Mutex::new(db) });
+        let state = ApiState::read_only(db);
         assert!(!state.db.lock().unwrap().all_runs().unwrap().is_empty());
     }
 
@@ -294,7 +840,7 @@ mod tests {
             }],
         )
         .unwrap();
-        std::sync::Arc::new(ApiState { db: Mutex::new(db) })
+        ApiState::read_only(db)
     }
 
     /// GET `uri` against the router and return the parsed JSON body.
@@ -434,7 +980,7 @@ mod tests {
             db.insert_run(i / 100, 0, "manager", None, Ok(&ok), Some((5, 10)))
                 .unwrap();
         }
-        let state = std::sync::Arc::new(ApiState { db: Mutex::new(db) });
+        let state = ApiState::read_only(db);
         let started = std::time::Instant::now();
         let (_, body) = get_json(state, "/runs?limit=100&offset=900").await;
         let elapsed = started.elapsed();
@@ -445,6 +991,469 @@ mod tests {
             elapsed.as_secs() < 5,
             "pagination too slow: {elapsed:?} over 1k runs"
         );
+    }
+
+    // --- control API tests -----------------------------------------------
+
+    /// Method+body request against the router; returns status, parsed JSON
+    /// (or null), and the raw text body.
+    async fn req(
+        state: Arc<ApiState>,
+        method: axum::http::Method,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (axum::http::StatusCode, serde_json::Value, String) {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json");
+        for (k, v) in headers {
+            builder = builder.header(*k, *v);
+        }
+        let req = builder.body(Body::from(body.to_string())).unwrap();
+        let res = router(state).oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let json = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+        (status, json, text)
+    }
+
+    const FAST_TOML: &str = "\
+[model]
+base_url = \"http://127.0.0.1:1/v1\"
+model = \"m\"
+[chain]
+stages = [\"manager\"]
+iterations = 1
+";
+
+    /// Wait until the runner is idle again (max `tries` polls).
+    async fn wait_idle(state: &Arc<ApiState>, tries: u32) -> serde_json::Value {
+        for _ in 0..tries {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let v = serde_json::to_value(state.runner.status()).unwrap();
+            if !v["running"].as_bool().unwrap_or(true) {
+                return v;
+            }
+        }
+        panic!("run never finished");
+    }
+
+    #[tokio::test]
+    async fn run_start_completes_and_reports_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        // Empty agents/ dir: the stage is skipped as unknown, so the run
+        // finishes fast and deterministically.
+        std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            token: None,
+        });
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/run",
+            &[],
+            "{}",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+        let final_status = wait_idle(&state, 100).await;
+        assert_eq!(final_status["summary"]["stages_skipped"], 1);
+        assert_eq!(final_status["summary"]["iterations_run"], 1);
+    }
+
+    #[tokio::test]
+    async fn run_stop_idle_conflicts_and_graceful_stop_works() {
+        let dir = tempfile::tempdir().unwrap();
+        // Engine unreachable with a long retry backoff keeps the run alive
+        // long enough to observe 409 + a graceful stop.
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\niterations = 1\n\
+             [retry]\nattempts = 2\ndelay_ms = 800\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("agents/manager")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "Mgr\n").unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            token: None,
+        });
+
+        // Stopping an idle runner conflicts.
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/run/stop",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CONFLICT);
+
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/run",
+            &[],
+            "{}",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+
+        // A second start conflicts while the first runs.
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/run",
+            &[],
+            "{}",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CONFLICT);
+
+        // Graceful stop is accepted; the run finishes with committed state.
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/run/stop",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+        let final_status = wait_idle(&state, 100).await;
+        assert!(!final_status["running"].as_bool().unwrap());
+    }
+
+    #[tokio::test]
+    async fn config_roundtrip_and_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            token: None,
+        });
+
+        // GET returns the raw text.
+        let (status, _, text) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/config",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(text.contains("[model]"));
+
+        // PUT invalid toml: 400 with a line hint, file untouched.
+        let (status, body, _) = req(
+            state.clone(),
+            axum::http::Method::PUT,
+            "/api/config",
+            &[],
+            "[model]\nmodel = \"m\"\nchain = 5\n",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("line"));
+        let text = std::fs::read_to_string(dir.path().join("project.toml")).unwrap();
+        assert_eq!(text, FAST_TOML);
+
+        // PUT valid toml: saved and readable back.
+        let new_toml = FAST_TOML.replace("iterations = 1", "iterations = 3");
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::PUT,
+            "/api/config",
+            &[],
+            &new_toml,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("project.toml")).unwrap(),
+            new_toml
+        );
+    }
+
+    #[tokio::test]
+    async fn agents_crud_and_name_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            token: None,
+        });
+        // PUT creates the role with description + variant.
+        let body = r#"{"description":"Dev writes code.","set_variants":{"strict":"Be strict."}}"#;
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::PUT,
+            "/api/agents/dev",
+            &[],
+            body,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(dir.path().join("agents/dev/AGENT.md").exists());
+
+        // GET lists the role; GET detail returns variant content.
+        let (status, listed, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/agents",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(listed["roles"][0]["name"], "dev");
+        assert_eq!(listed["roles"][0]["variants"][0], "strict");
+
+        let (_, detail, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/agents/dev",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(detail["variants"]["strict"], "Be strict.");
+
+        // Delete one variant, then the role.
+        let (_, _, _) = req(
+            state.clone(),
+            axum::http::Method::PUT,
+            "/api/agents/dev",
+            &[],
+            r#"{"delete_variants":["strict"]}"#,
+        )
+        .await;
+        assert!(!dir.path().join("agents/dev/variants/strict.md").exists());
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::DELETE,
+            "/api/agents/dev",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(body["deleted"], "dev");
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/agents/dev",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+
+        // Invalid names (traversal attempts) are rejected.
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::PUT,
+            "/api/agents/evil%3Brm",
+            &[],
+            r#"{"description":"x"}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn db_maintenance_via_api() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let ok = crate::types::AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+        db.insert_run(9, 0, "manager", None, Ok(&ok), None).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            token: None,
+        });
+
+        let (status, body, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/db/maintenance",
+            &[],
+            r#"{"action":"vacuum"}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["vacuum"], true);
+
+        // prune requires older_than; with it, old rows go.
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/db/maintenance",
+            &[],
+            r#"{"action":"prune"}"#,
+        )
+        .await;
+        assert!(body["error"].as_str().unwrap().contains("older_than"));
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/db/maintenance",
+            &[],
+            r#"{"action":"prune","older_than":5}"#,
+        )
+        .await;
+        assert_eq!(body["pruned"]["runs"], 1);
+        // Verify through a second connection (the first lives in the state).
+        let survivor = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        assert_eq!(survivor.all_runs().unwrap().len(), 1);
+
+        // Unknown actions are rejected.
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/db/maintenance",
+            &[],
+            r#"{"action":"drop-tables"}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn token_gates_api_but_not_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            token: Some("secret".into()),
+        });
+
+        // /api without the token: 401. Read-only routes stay open.
+        let (status, _, _) = req(state.clone(), axum::http::Method::GET, "/api/run", &[], "").await;
+        assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+        let (status, _, _) = req(state.clone(), axum::http::Method::GET, "/runs", &[], "").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+
+        // Wrong token: 401. Right header token: allowed.
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/run",
+            &[("authorization", "Bearer wrong")],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/run",
+            &[("authorization", "Bearer secret")],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+
+        // EventSource-style query token also works.
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/run?token=secret",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn events_stream_closes_when_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            token: None,
+        });
+        let (status, _, text) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/run/events",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(text.contains("event: done"), "got: {text}");
+    }
+
+    #[tokio::test]
+    async fn control_endpoints_need_a_project() {
+        let state = seeded_state();
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/run",
+            &[],
+            "{}",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::NOT_IMPLEMENTED);
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/config",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::NOT_IMPLEMENTED);
     }
 
     #[tokio::test]

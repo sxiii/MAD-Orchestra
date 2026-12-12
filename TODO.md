@@ -161,6 +161,15 @@ are listed at the bottom.
 - [x] `db prune --older-than <n>` — drop runs/notes/scores with
       `iteration < n` via `Db::prune_older_than` (2026-12-12)
 
+- [x] Control API (phase 1 of the web control center): in-process runner in
+      `serve` (`runner::Runner`, dedicated thread — `&Db` is !Sync), run
+      control endpoints (`POST /api/run`, `POST /api/run/stop`,
+      `GET /api/run`, SSE `GET /api/run/events`), config editor
+      (`GET/PUT /api/config` with `ProjectConfig::parse_validated`), agents
+      CRUD (`/api/agents[/{role}]` with name-traversal guard), db maintenance
+      (`POST /api/db/maintenance`), `MAD_UI_TOKEN` bearer/query gating for
+      `/api/*` (2026-12-12)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -170,5 +179,12 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
+- [ ] Web UI (phase 2): Leptos control center — dark theme; dashboard with
+      live run status over the `/api/run/events` SSE stream, pipeline/config
+      editor over `/api/config`, agents file editor over `/api/agents`,
+      runs/notes/scores browsing, maintenance actions; served from the same
+      binary via `leptos_axum` + cargo-leptos (wasm32 target in CI).
 - [ ] Web UI: pagination controls and a score trend chart.
 - [ ] `/scores` API filtering (`?role=`, `?iteration=`) like the other endpoints.
+- [ ] Runner: surface per-stage events (start/finish) over SSE instead of
+      polling the runs table.

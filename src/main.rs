@@ -417,10 +417,7 @@ async fn run(cli: Cli) -> Result<()> {
             json,
             strict,
         } => cmd_doctor(&project, !no_engine, json, strict),
-        Command::Serve { project, addr } => {
-            let db_path = db_path_for(&project)?;
-            mad_orchestra::api::serve(&db_path, &addr).await
-        }
+        Command::Serve { project, addr } => mad_orchestra::api::serve(&project, &addr).await,
         Command::Completions { shell } => cmd_completions(shell),
     }
 }

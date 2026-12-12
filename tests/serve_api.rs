@@ -14,6 +14,12 @@ fn free_port() -> u16 {
 /// Seed a file-backed db with two runs (one failed) and a note addressed to
 /// `developer`; returns the db path after closing the connection.
 fn seeded_db(dir: &std::path::Path) -> std::path::PathBuf {
+    std::fs::write(
+        dir.join("project.toml"),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"test\"\n\
+         [chain]\nstages = [\"manager\"]\niterations = 1\n",
+    )
+    .unwrap();
     let path = dir.join("orchestra.db");
     let db = Db::open(&path).unwrap();
     let ok = AgentResult {
@@ -43,9 +49,13 @@ fn seeded_db(dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[test]
-fn serve_serves_health_runs_notes_scores_over_http() {
+fn serve_control_api_over_http() {
     let dir = tempfile::tempdir().unwrap();
-    let db_path = seeded_db(dir.path());
+    // An empty agents/ dir makes controlled runs deterministic: the stage is
+    // skipped as unknown, no engine involved.
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+    let project = dir.path().join("project.toml");
     let addr = format!("127.0.0.1:{}", free_port());
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -54,7 +64,82 @@ fn serve_serves_health_runs_notes_scores_over_http() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&db_path, &addr).await.expect("api::serve");
+        api::serve(&project, &addr).await.expect("api::serve");
+    });
+
+    let client = reqwest::blocking::Client::new();
+    for _ in 0..200 {
+        if client
+            .get(format!("{base}/health"))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    // Config editor: invalid text is rejected, valid text round-trips.
+    let res = client
+        .put(format!("{base}/api/config"))
+        .body("[model]\nmodel = \"m\"\nchain = 5\n")
+        .send()
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    let res = client
+        .put(format!("{base}/api/config"))
+        .body(
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"test\"\n\
+             [chain]\nstages = [\"manager\"]\niterations = 1\n",
+        )
+        .send()
+        .unwrap();
+    assert_eq!(res.status(), 200);
+
+    // Run control: start, then the run completes with a summary.
+    let res = client
+        .post(format!("{base}/api/run"))
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .unwrap();
+    assert_eq!(res.status(), 202);
+    let mut summary = None;
+    for _ in 0..200 {
+        let v: serde_json::Value = client
+            .get(format!("{base}/api/run"))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        if !v["running"].as_bool().unwrap_or(true) {
+            summary = Some(v["summary"].clone());
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let summary = summary.expect("run never finished");
+    assert_eq!(summary["stages_skipped"], 1);
+
+    // Stopping an idle runner conflicts.
+    let res = client.post(format!("{base}/api/run/stop")).send().unwrap();
+    assert_eq!(res.status(), 409);
+}
+
+#[test]
+fn serve_serves_health_runs_notes_scores_over_http() {
+    let dir = tempfile::tempdir().unwrap();
+    seeded_db(dir.path());
+    let project = dir.path().join("project.toml");
+    let addr = format!("127.0.0.1:{}", free_port());
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let base = format!("http://{addr}");
+    rt.spawn(async move {
+        api::serve(&project, &addr).await.expect("api::serve");
     });
 
     let client = reqwest::blocking::Client::new();

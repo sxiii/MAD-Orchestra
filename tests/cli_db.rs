@@ -268,6 +268,105 @@ fn prune_json_reports_machine_readable_result() {
 }
 
 #[test]
+fn prune_keep_latest_keeps_newest_iterations() {
+    let dir = scaffold();
+    // Add iteration-3 rows so keep-latest has something to drop.
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let ok = AgentResult {
+        summary: "s".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(3, 0, "manager", None, Ok(&ok), None).unwrap();
+    db.insert_notes(
+        3,
+        "manager",
+        &[mad_orchestra::types::Note {
+            to: "developer".into(),
+            body: "new".into(),
+        }],
+    )
+    .unwrap();
+    drop(db);
+
+    // Dry run: newest iteration is 3, keep-latest 1 → cutoff 3, so only the
+    // iteration-1 run would go (the iteration-3 note survives).
+    let out = db_cmd_extra(dir.path(), "prune", &["--keep-latest", "1", "--dry-run"]);
+    assert!(
+        out.status.success(),
+        "prune --keep-latest --dry-run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("would prune 1 runs, 0 notes, 0 scores"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("keep latest 1 (iteration >= 3)"),
+        "{stdout}"
+    );
+
+    // Nothing was deleted by the dry run.
+    let stats = db_cmd_str(dir.path(), "stats");
+    assert!(stats.contains("runs: 2"), "{stats}");
+
+    // JSON form: reports both cutoff styles (older_than null here) plus the
+    // resolved cutoff.
+    let out = db_cmd_extra(
+        dir.path(),
+        "prune",
+        &["--keep-latest", "1", "--json", "--dry-run"],
+    );
+    assert!(
+        out.status.success(),
+        "prune --keep-latest --json failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim())
+            .expect("stdout is valid JSON");
+    assert!(value["older_than"].is_null());
+    assert_eq!(value["keep_latest"].as_i64().unwrap(), 1);
+    assert_eq!(value["cutoff"].as_i64().unwrap(), 3);
+    assert_eq!(value["pruned"]["runs"].as_i64().unwrap(), 1);
+    assert_eq!(value["pruned"]["notes"].as_i64().unwrap(), 0);
+
+    // Real prune: only the newest iteration survives.
+    let out = db_cmd_extra(dir.path(), "prune", &["--keep-latest", "1"]);
+    assert!(
+        out.status.success(),
+        "prune --keep-latest failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stats = db_cmd_str(dir.path(), "stats");
+    assert!(stats.contains("runs: 1"), "{stats}");
+    assert!(stats.contains("notes: 1"), "{stats}");
+
+    // --older-than and --keep-latest are mutually exclusive (clap rejects).
+    let out = db_cmd_extra(
+        dir.path(),
+        "prune",
+        &["--older-than", "2", "--keep-latest", "1"],
+    );
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("cannot be used with"), "stderr: {stderr}");
+
+    // --keep-latest is prune-only.
+    let out = db_cmd_extra(dir.path(), "vacuum", &["--keep-latest", "1"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--keep-latest is only supported"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn json_flag_rejected_for_non_stats_actions() {
     let dir = scaffold();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))

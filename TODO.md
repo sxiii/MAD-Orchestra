@@ -282,6 +282,10 @@ are listed at the bottom.
       `--tokens-only` (mutually exclusive; `token_totals`/`pipeline`/
       `schema_version` stay); `cmd_export` refactored to an `ExportArgs`
       bundle (2026-12-12)
+- [x] `db prune --keep-latest <n>` — prune by "keep the newest N iterations"
+      instead of an absolute cutoff (`Db::keep_latest_cutoff`; mutually
+      exclusive with `--older-than`, works with `--dry-run`/`--json` which
+      now also report `keep_latest` + resolved `cutoff`) (2026-12-12)
 
 ## Deferred (by design)
 
@@ -309,8 +313,8 @@ are listed at the bottom.
       UI preview button) — API/UI parity for the new CLI `--dry-run`
 - [ ] `run --dry-run --json` — machine-readable resolved plan (chain, agents,
       variants, nodes) for CI/automation
-- [ ] `db prune --keep-latest <n>` — prune by "keep the newest N iterations"
-      instead of an absolute cutoff (pairs with `--dry-run`/`--json`)
+- [ ] `db prune` also clears stale per-iteration `state` rows belonging to
+      pruned iterations (currently only runs/notes/scores are dropped)
 - [ ] `db backup <path>` — consistent offline copy via the SQLite online
       backup API (rusqlite `backup`) for safe archiving before maintenance
 - [ ] `POST /api/run` with `"dry_run": true` — return the resolved plan as
@@ -329,4 +333,8 @@ are listed at the bottom.
       be told apart by external tools
 - [ ] `POST /api/agents/{role}/variants` bulk variant import (upload several
       variant files at once instead of one PUT each)
+- [ ] `notes --sort <id|iteration|to>` ordering, mirroring `runs --sort`
+- [ ] `run --resume` — continue the chain from the last committed iteration
+      (read `state.iteration`) instead of restarting at 1, for crashed-run
+      recovery without a full replay
 

@@ -254,9 +254,9 @@ enum Command {
     /// the db file size and per-table row counts, `analyze` refreshes the
     /// query planner statistics, `maintain` runs the full cleanup bundle
     /// (integrity check + vacuum + analyze, then a stats summary), and
-    /// `prune --older-than <n>` drops rows from iterations `< n` (`--dry-run`
-    /// reports what it would drop without deleting); `--json` emits a
-    /// machine-readable object for `stats`, `maintain`, and `prune`.
+    /// `prune --older-than <n>` / `prune --keep-latest <n>` drop old rows
+    /// (`--dry-run` reports what it would drop without deleting); `--json`
+    /// emits a machine-readable object for `stats`, `maintain`, and `prune`.
     Db {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
@@ -267,12 +267,18 @@ enum Command {
         /// `db maintain`, and `db prune` only).
         #[arg(long)]
         json: bool,
-        /// Iteration cutoff for `prune` (required for it, rejected elsewhere):
-        /// delete runs/notes/scores with `iteration < N`, keeping `N` newer.
-        #[arg(long)]
+        /// Iteration cutoff for `prune` (one of the two cutoffs is required
+        /// for it, both rejected elsewhere): delete runs/notes/scores with
+        /// `iteration < N`, keeping `N` newer.
+        #[arg(long, conflicts_with = "keep_latest")]
         older_than: Option<u32>,
-        /// Report how many rows `prune --older-than <n>` would drop without
-        /// deleting anything (`db prune` only).
+        /// Keep the newest N iterations for `prune` (alternative to
+        /// `--older-than`): delete runs/notes/scores older than the newest
+        /// `N` iterations present in the db.
+        #[arg(long)]
+        keep_latest: Option<u32>,
+        /// Report how many rows a `prune` would drop without deleting
+        /// anything (`db prune` only).
         #[arg(long)]
         dry_run: bool,
     },
@@ -480,8 +486,9 @@ async fn run(cli: Cli) -> Result<()> {
             action,
             json,
             older_than,
+            keep_latest,
             dry_run,
-        } => cmd_db(&project, action, json, older_than, dry_run),
+        } => cmd_db(&project, action, json, older_than, keep_latest, dry_run),
         Command::Validate {
             project,
             json,
@@ -1409,6 +1416,7 @@ fn cmd_db(
     action: DbAction,
     json: bool,
     older_than: Option<u32>,
+    keep_latest: Option<u32>,
     dry_run: bool,
 ) -> Result<()> {
     if json
@@ -1418,11 +1426,14 @@ fn cmd_db(
     {
         anyhow::bail!("--json is only supported for `db stats`/`db maintain`/`db prune`");
     }
-    if action == DbAction::Prune && older_than.is_none() {
-        anyhow::bail!("`db prune` requires --older-than <n>");
+    if action == DbAction::Prune && older_than.is_none() && keep_latest.is_none() {
+        anyhow::bail!("`db prune` requires --older-than <n> or --keep-latest <n>");
     }
     if action != DbAction::Prune && older_than.is_some() {
         anyhow::bail!("--older-than is only supported for `db prune`");
+    }
+    if action != DbAction::Prune && keep_latest.is_some() {
+        anyhow::bail!("--keep-latest is only supported for `db prune`");
     }
     if action != DbAction::Prune && dry_run {
         anyhow::bail!("--dry-run is only supported for `db prune`");
@@ -1431,38 +1442,51 @@ fn cmd_db(
     let db = mad_orchestra::Db::open(&db_path)?;
     match action {
         DbAction::Prune => {
-            let before = older_than.expect("validated above");
+            // Resolve either cutoff style to an absolute iteration cutoff;
+            // --keep-latest keeps the newest N iterations present in the db.
+            let (cutoff, cutoff_desc) = if let Some(keep) = keep_latest {
+                let cutoff = db.keep_latest_cutoff(keep)?;
+                (
+                    cutoff,
+                    format!("keep latest {keep} (iteration >= {cutoff})"),
+                )
+            } else {
+                let before = older_than.expect("validated above");
+                (before, format!("iteration < {before}"))
+            };
             if dry_run {
-                let (runs, notes, scores) = db.count_older_than(before)?;
+                let (runs, notes, scores) = db.count_older_than(cutoff)?;
                 if json {
                     println!(
                         "{}",
                         serde_json::to_string(&serde_json::json!({
-                            "older_than": before,
+                            "older_than": older_than,
+                            "keep_latest": keep_latest,
+                            "cutoff": cutoff,
                             "dry_run": true,
                             "pruned": {"runs": runs, "notes": notes, "scores": scores},
                         }))?
                     );
                 } else {
                     println!(
-                        "would prune {runs} runs, {notes} notes, {scores} scores (iteration < {before})"
+                        "would prune {runs} runs, {notes} notes, {scores} scores ({cutoff_desc})"
                     );
                 }
             } else {
-                let (runs, notes, scores) = db.prune_older_than(before)?;
+                let (runs, notes, scores) = db.prune_older_than(cutoff)?;
                 if json {
                     println!(
                         "{}",
                         serde_json::to_string(&serde_json::json!({
-                            "older_than": before,
+                            "older_than": older_than,
+                            "keep_latest": keep_latest,
+                            "cutoff": cutoff,
                             "dry_run": false,
                             "pruned": {"runs": runs, "notes": notes, "scores": scores},
                         }))?
                     );
                 } else {
-                    println!(
-                        "pruned {runs} runs, {notes} notes, {scores} scores (iteration < {before})"
-                    );
+                    println!("pruned {runs} runs, {notes} notes, {scores} scores ({cutoff_desc})");
                 }
             }
         }

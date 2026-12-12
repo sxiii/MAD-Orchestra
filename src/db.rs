@@ -892,6 +892,34 @@ impl Db {
         Ok((runs, notes, scores))
     }
 
+    /// Highest iteration present in runs/notes/scores, or 0 when all three
+    /// tables are empty.
+    fn max_iteration(&self) -> Result<u32> {
+        let max_of = |table: &str| -> Result<u32> {
+            self.conn
+                .query_row(&format!("SELECT MAX(iteration) FROM {table}"), [], |r| {
+                    r.get::<_, Option<i64>>(0)
+                })
+                .with_context(|| format!("reading max iteration from {table}"))
+                .map(|m| m.unwrap_or(0) as u32)
+        };
+        Ok(max_of("runs")?.max(max_of("notes")?).max(max_of("scores")?))
+    }
+
+    /// Cutoff iteration for a "keep the newest N iterations" prune
+    /// (`db prune --keep-latest <n>`): everything with `iteration < cutoff`
+    /// goes, so feeding the result to [`Db::prune_older_than`] keeps exactly
+    /// the newest `n` iterations present in the db. `n = 0` yields a cutoff
+    /// above the newest iteration (wipe everything); an empty db yields 0
+    /// (nothing to prune).
+    pub fn keep_latest_cutoff(&self, keep: u32) -> Result<u32> {
+        let max = self.max_iteration()?;
+        if max == 0 {
+            return Ok(0);
+        }
+        Ok(max.saturating_add(1).saturating_sub(keep))
+    }
+
     /// All notes, newest first.
     pub fn all_notes(&self) -> Result<Vec<StoredNote>> {
         let mut stmt = self
@@ -1177,6 +1205,50 @@ mod tests {
         assert_eq!(db.all_runs().unwrap()[0].iteration, 4);
         // Pruning nothing is a no-op.
         assert_eq!(db.prune_older_than(0).unwrap(), (0, 0, 0));
+    }
+
+    #[test]
+    fn keep_latest_cutoff_keeps_newest_iterations() {
+        let db = Db::open_memory().unwrap();
+        // Empty db: no iterations to keep, nothing to prune.
+        assert_eq!(db.keep_latest_cutoff(2).unwrap(), 0);
+        assert_eq!(db.keep_latest_cutoff(0).unwrap(), 0);
+
+        let ok = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(2, 0, "manager", None, Ok(&ok), None).unwrap();
+        db.insert_run(5, 0, "manager", None, Ok(&ok), None).unwrap();
+        db.insert_notes(
+            3,
+            "manager",
+            &[Note {
+                to: "x".into(),
+                body: "n".into(),
+            }],
+        )
+        .unwrap();
+        db.insert_score(5, "manager", 0.5).unwrap();
+
+        // Newest iteration is 5: keep-latest 2 → cutoff 4 (keeps 4, 5; the
+        // note at 3 goes too since iteration < cutoff).
+        assert_eq!(db.keep_latest_cutoff(2).unwrap(), 4);
+        assert_eq!(db.count_older_than(4).unwrap(), (1, 1, 0));
+        // Keep more than exists → cutoff saturates to 0, nothing pruned.
+        assert_eq!(db.keep_latest_cutoff(10).unwrap(), 0);
+        assert_eq!(db.count_older_than(0).unwrap(), (0, 0, 0));
+        // Keep 0 → cutoff above the newest iteration wipes everything.
+        assert_eq!(db.keep_latest_cutoff(0).unwrap(), 6);
+        assert_eq!(db.count_older_than(6).unwrap(), (2, 1, 1));
+        // The actual prune at cutoff 4 drops iterations 2 and 3 only.
+        let (runs, notes, scores) = db.prune_older_than(4).unwrap();
+        assert_eq!((runs, notes, scores), (1, 1, 0));
+        assert_eq!(db.keep_latest_cutoff(1).unwrap(), 5);
     }
 
     #[test]

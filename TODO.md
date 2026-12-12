@@ -52,8 +52,6 @@ are listed at the bottom.
 - [ ] Per-iteration artifact snapshots (git commit per iteration of PLAN/STATE).
 - [ ] Benchmark mode — measure tokens/sec and stage latency per iteration.
 - [ ] Structured (JSON) log output option for run logs (`run --json-logs`).
-- [ ] API query params for `/notes` and `/runs` (`?to=`, `?from=`, `?iteration=`,
-      `?role=`, `?failed=`), reusing `Db::query_notes`-style filters.
 
 
 - [ ] Graceful SIGINT during `run`: stop after the current stage, keep committed state.

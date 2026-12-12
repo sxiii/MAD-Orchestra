@@ -32,6 +32,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 - **Role proposals** — agents can propose new roles, written to `proposals/`
   as drafts for human review (never auto-added to the chain).
 - **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores` over Axum.
+  `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?limit=`, `?offset=`;
+  `/notes` accepts `?to=`, `?from=`, `?iteration=`, `?limit=`, `?offset=`
+  (same filter semantics as the `runs`/`notes` CLI commands).
 - **JSON export** — `mad-orchestra export` dumps runs, notes, and scores for
   external tooling; pretty by default (`--compact` for one line), `--out <file>`
   writes to a file instead of stdout.

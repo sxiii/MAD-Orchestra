@@ -86,6 +86,9 @@ enum Command {
         /// Emit JSON instead of the human-readable listing.
         #[arg(long)]
         json: bool,
+        /// Append per-run token usage (prompt/completion) to each line.
+        #[arg(long)]
+        tokens: bool,
     },
     /// Dump runs, notes, and scores as JSON (for external tooling).
     Export {
@@ -170,14 +173,18 @@ async fn run() -> Result<()> {
             limit,
             offset,
             json,
+            tokens,
         } => cmd_runs(
             &project,
-            role.as_deref(),
-            iteration,
-            failed,
-            limit,
-            offset,
-            json,
+            &RunsArgs {
+                role: role.as_deref(),
+                iteration,
+                failed,
+                limit,
+                offset,
+                json,
+                tokens,
+            },
         ),
         Command::Export {
             project,
@@ -321,7 +328,7 @@ fn cmd_show(project: &Path) -> Result<()> {
     let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
     println!("== runs ==");
     for r in db.all_runs()? {
-        println!("{}", format_run_line(&r));
+        println!("{}", format_run_line(&r, false));
     }
     println!("== notes ==");
     for n in db.all_notes()? {
@@ -346,9 +353,20 @@ fn cmd_show(project: &Path) -> Result<()> {
 }
 
 /// One human-readable line for a run record (shared by `show` and `runs`).
-fn format_run_line(r: &mad_orchestra::db::Run) -> String {
+/// `tokens` controls whether per-run token usage is appended (opt-in via
+/// `runs --tokens`; `show` keeps the default short line).
+fn format_run_line(r: &mad_orchestra::db::Run, tokens: bool) -> String {
+    let token_suffix = if tokens {
+        format!(
+            " (tok {}/{})",
+            r.prompt_tokens.unwrap_or(0),
+            r.completion_tokens.unwrap_or(0)
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "  #{} iter{} stage{} {} [{}]{}{}",
+        "  #{} iter{} stage{} {} [{}]{}{}{}",
         r.id,
         r.iteration,
         r.stage,
@@ -361,39 +379,57 @@ fn format_run_line(r: &mad_orchestra::db::Run) -> String {
         r.error
             .as_deref()
             .map(|e| format!(" — {e}"))
-            .unwrap_or_default()
+            .unwrap_or_default(),
+        token_suffix
     )
 }
 
-fn cmd_runs(
-    project: &Path,
-    role: Option<&str>,
+/// Argument bundle for [`cmd_runs`] (kept in a struct to stay under the
+/// clippy argument-count limit).
+struct RunsArgs<'a> {
+    role: Option<&'a str>,
     iteration: Option<u32>,
     failed: bool,
     limit: Option<usize>,
     offset: Option<usize>,
     json: bool,
-) -> Result<()> {
+    tokens: bool,
+}
+
+fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
     use mad_orchestra::db::RunFilter;
 
     let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
     let filter = RunFilter {
-        role,
-        iteration,
-        failed: if failed { Some(true) } else { None },
-        limit,
-        offset,
+        role: args.role,
+        iteration: args.iteration,
+        failed: if args.failed { Some(true) } else { None },
+        limit: args.limit,
+        offset: args.offset,
     };
     let runs = db.query_runs(&filter)?;
-    if json {
+    if args.json {
         println!("{}", serde_json::to_string_pretty(&runs)?);
         return Ok(());
     }
     for r in &runs {
-        println!("{}", format_run_line(r));
+        println!("{}", format_run_line(r, args.tokens));
     }
     if runs.is_empty() {
         println!("no runs match the filters");
+    }
+    if args.tokens && !runs.is_empty() {
+        let total_p: u64 = runs
+            .iter()
+            .filter_map(|r| r.prompt_tokens)
+            .map(u64::from)
+            .sum();
+        let total_c: u64 = runs
+            .iter()
+            .filter_map(|r| r.completion_tokens)
+            .map(u64::from)
+            .sum();
+        println!("  total tokens: {total_p} prompt / {total_c} completion");
     }
     Ok(())
 }

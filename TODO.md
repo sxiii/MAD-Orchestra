@@ -39,6 +39,8 @@ are listed at the bottom.
       `?role=`, `?failed=`, `?limit=`, `?offset=`) reusing `Db::query_*` filters (2026-12-12)
 - [x] `mad-orchestra validate` — standalone config check (parse + lint, no
       engine/DB), handy for CI on project.toml-only changes (2026-12-12)
+- [x] Token usage in `runs` output (`--tokens` column + total line; DB already
+      stores `prompt_tokens`/`completion_tokens`) (2026-12-12)
 
 ## Deferred (by design)
 
@@ -59,16 +61,17 @@ are listed at the bottom.
 - [ ] Graceful SIGINT during `run`: stop after the current stage, keep committed state.
 
 - [ ] Shell completions via `clap_complete` (`mad-orchestra completions <shell>`).
-- [ ] `mad-orchestra validate` — standalone config check (parse + lint, no
-      engine/DB), handy for CI on project.toml-only changes.
 - [ ] Note dedup: collapse identical `to`/`body` notes across iterations
       before injecting into prompts (saves context budget).
 - [ ] Per-stage token usage aggregation in `export` (sum prompt/completion
       tokens by role and iteration).
-- [ ] Token usage in `runs` human-readable output (`--tokens` column; DB
-      already stores `prompt_tokens`/`completion_tokens`).
 - [ ] Config parse errors: surface toml span/line info instead of raw message.
 - [ ] `serve`: log each API request (method, path, status) via tracing.
 - [ ] `doctor`/`validate` `--json` output for CI dashboards.
 - [ ] Lint `[nodes]` entries no agent references (dead node config, like
       `unused_agents`).
+- [ ] `run --dry-run` — print the resolved chain, agents, variants, and node
+      assignments without touching the engine or DB.
+- [ ] Env-var overrides for `[model] base_url` / `api_key` (e.g. `MAD_BASE_URL`,
+      `MAD_API_KEY`) so secrets stay out of project.toml.
+- [ ] `show --tokens` — reuse the `runs` token suffix in the `show` output.

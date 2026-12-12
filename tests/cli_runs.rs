@@ -121,3 +121,23 @@ fn runs_offset_paginates() {
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["id"], 2);
 }
+
+#[test]
+fn runs_tokens_flag_appends_usage_and_total() {
+    let dir = scaffold();
+    let stdout = runs_cmd(dir.path(), &["--tokens"]);
+    // Run #1 recorded (5, 10) tokens; missing usage renders as 0/0.
+    assert!(stdout.contains("#1 iter1 stage0 manager [ok] (tok 5/10)"));
+    assert!(stdout.contains("#3 iter2 stage0 manager [ok] (tok 0/0)"));
+    assert!(stdout.contains("total tokens: 5 prompt / 10 completion"));
+
+    // Without the flag, no token info appears.
+    let stdout = runs_cmd(dir.path(), &[]);
+    assert!(!stdout.contains("tok "));
+    assert!(!stdout.contains("total tokens"));
+
+    // Empty result sets print no total line.
+    let stdout = runs_cmd(dir.path(), &["--tokens", "--role", "nobody"]);
+    assert!(stdout.contains("no runs match the filters"));
+    assert!(!stdout.contains("total tokens"));
+}

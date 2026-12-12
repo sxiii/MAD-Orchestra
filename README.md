@@ -43,7 +43,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   for pagination); `--json` emits a machine-readable array.
 - **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
   by `--role`, `--iteration`, `--failed`, and `--limit` (with `--offset` for
-  pagination); `--json` emits a machine-readable array.
+  pagination); `--json` emits a machine-readable array; `--tokens` appends
+  per-run prompt/completion usage plus a total line.
 
 ## Try it in 30 seconds (no GPU needed)
 

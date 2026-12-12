@@ -37,6 +37,8 @@ are listed at the bottom.
       `AgentStore::unknown_stage_roles`, runtime warn+skip, doctor warning (2026-12-12)
 - [x] API query params for `/notes` and `/runs` (`?to=`, `?from=`, `?iteration=`,
       `?role=`, `?failed=`, `?limit=`, `?offset=`) reusing `Db::query_*` filters (2026-12-12)
+- [x] `mad-orchestra validate` — standalone config check (parse + lint, no
+      engine/DB), handy for CI on project.toml-only changes (2026-12-12)
 
 ## Deferred (by design)
 
@@ -67,3 +69,6 @@ are listed at the bottom.
       already stores `prompt_tokens`/`completion_tokens`).
 - [ ] Config parse errors: surface toml span/line info instead of raw message.
 - [ ] `serve`: log each API request (method, path, status) via tracing.
+- [ ] `doctor`/`validate` `--json` output for CI dashboards.
+- [ ] Lint `[nodes]` entries no agent references (dead node config, like
+      `unused_agents`).

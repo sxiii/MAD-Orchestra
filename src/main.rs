@@ -108,6 +108,12 @@ enum Command {
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
     },
+    /// Validate project.toml only (parse + lint; no agents/, db, or engine).
+    Validate {
+        /// Path to project.toml.
+        #[arg(long, default_value = "project.toml")]
+        project: PathBuf,
+    },
     /// Preflight a project: config validity, agent files, engine reachability.
     Doctor {
         /// Path to project.toml.
@@ -180,6 +186,7 @@ async fn run() -> Result<()> {
             ..
         } => cmd_export(&project, compact, out.as_deref()),
         Command::Reset { project } => cmd_reset(&project),
+        Command::Validate { project } => cmd_validate(&project),
         Command::Doctor { project, no_engine } => cmd_doctor(&project, !no_engine),
         Command::Serve { project, addr } => {
             let db_path = db_path_for(&project)?;
@@ -454,11 +461,21 @@ fn cmd_export(project: &Path, compact: bool, out: Option<&Path>) -> Result<()> {
 }
 
 fn cmd_doctor(project: &Path, check_engine: bool) -> Result<()> {
-    use mad_orchestra::doctor::{doctor, Severity};
+    let checks = mad_orchestra::doctor::doctor(project, check_engine)?;
+    report_checks(&checks)
+}
 
-    let checks = doctor(project, check_engine)?;
+fn cmd_validate(project: &Path) -> Result<()> {
+    let checks = mad_orchestra::doctor::validate(project)?;
+    report_checks(&checks)
+}
+
+/// Print a check list; fail if any check is an error.
+fn report_checks(checks: &[mad_orchestra::doctor::Check]) -> Result<()> {
+    use mad_orchestra::doctor::Severity;
+
     let mut problems = 0;
-    for c in &checks {
+    for c in checks {
         let tag = match c.severity {
             Severity::Ok => "ok  ",
             Severity::Warn => "warn",
@@ -472,7 +489,7 @@ fn cmd_doctor(project: &Path, check_engine: bool) -> Result<()> {
     if problems > 0 {
         anyhow::bail!("{problems} problem(s) found");
     }
-    println!("doctor: all checks passed");
+    println!("all checks passed");
     Ok(())
 }
 

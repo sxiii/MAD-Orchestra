@@ -131,6 +131,41 @@ pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
     Ok(checks)
 }
 
+/// Config-only preflight (`mad-orchestra validate`): parse project.toml and
+/// lint it — no agents/, database, or engine access. Handy for CI on
+/// project.toml-only changes.
+pub fn validate(project: &Path) -> Result<Vec<Check>> {
+    let mut checks = Vec::new();
+    let cfg = match ProjectConfig::load(project) {
+        Ok(cfg) => {
+            checks.push(Check::ok(format!(
+                "{} parsed and valid ({} stages, {} iterations)",
+                project.display(),
+                cfg.chain.stages().len(),
+                cfg.chain.iterations
+            )));
+            cfg
+        }
+        Err(e) => {
+            checks.push(Check::error(format!("{}: {e:#}", project.display())));
+            return Ok(checks);
+        }
+    };
+    let unused = cfg.unused_agents();
+    if unused.is_empty() {
+        checks.push(Check::ok("no unused [agents] entries"));
+    } else {
+        checks.push(Check::warn(format!(
+            "unused [agents] entries (not in any chain stage): {}",
+            unused.join(", ")
+        )));
+    }
+    checks.push(Check::ok(
+        "config-only check (no agents/, database, or engine)",
+    ));
+    Ok(checks)
+}
+
 /// TCP-probe `host:port` from the base URL; unreachable is a warning.
 fn check_engine_reachability(base_url: &str, checks: &mut Vec<Check>) {
     let Some(addr) = host_port_of(base_url) else {
@@ -281,6 +316,74 @@ stages = ["manager"]
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("project.toml"), "not = valid = toml").unwrap();
         let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn validate_passes_with_only_config_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        let checks = validate(&dir.path().join("project.toml")).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.severity == Severity::Error),
+            "{checks:?}"
+        );
+        // No agents/, db, or engine checks happen — validate stays config-only.
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("database") && !c.message.contains("config-only")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn validate_does_not_need_agent_dirs_or_db() {
+        // A project with a missing agents/ dir still validates fine.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"ghost\"]\n",
+        )
+        .unwrap();
+        let checks = validate(&dir.path().join("project.toml")).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.severity == Severity::Error),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn validate_warns_on_unused_agent_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\n\
+             [agents.zombie]\ntemperature = 0.1\n",
+        )
+        .unwrap();
+        let checks = validate(&dir.path().join("project.toml")).unwrap();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.severity == Severity::Warn && c.message.contains("zombie")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn validate_reports_invalid_config_as_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = []\n",
+        )
+        .unwrap();
+        let checks = validate(&dir.path().join("project.toml")).unwrap();
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].severity, Severity::Error);
     }

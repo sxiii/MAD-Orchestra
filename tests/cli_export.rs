@@ -328,6 +328,26 @@ fn export_pretty_and_compact_conflict() {
 }
 
 #[test]
+fn export_includes_schema_version() {
+    let dir = scaffold();
+    let stdout = export_cmd(dir.path(), &[]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    assert_eq!(
+        value["schema_version"], 1,
+        "the dump must carry the db schema version stamp"
+    );
+}
+
+#[test]
+fn export_tokens_only_keeps_schema_version() {
+    let dir = scaffold();
+    let stdout = export_cmd(dir.path(), &["--tokens-only"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    assert_eq!(value["schema_version"], 1);
+    assert!(value.get("runs").is_none());
+}
+
+#[test]
 fn export_includes_pipeline_section() {
     let dir = scaffold();
     let stdout = export_cmd(dir.path(), &[]);

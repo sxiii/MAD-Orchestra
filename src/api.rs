@@ -336,7 +336,8 @@ async fn health(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
 }
 
 /// `GET /export` — mirrors the CLI `export` JSON for remote tooling;
-/// optional `?role=`, `?iteration=`, `?since=` narrow the dump.
+/// optional `?role=`, `?iteration=`, `?since=` narrow the dump. Both include
+/// a `schema_version` stamp from `schema_meta`.
 async fn export(
     State(state): State<std::sync::Arc<ApiState>>,
     Query(q): Query<ExportQuery>,
@@ -358,6 +359,13 @@ async fn export(
             obj.remove("notes");
             obj.remove("scores");
         }
+    }
+    // Tie the dump to its db schema, like the CLI export.
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "schema_version".to_string(),
+            serde_json::json!(db.schema_version().unwrap_or_default()),
+        );
     }
     Json(value)
 }
@@ -1453,6 +1461,7 @@ mod tests {
         assert_eq!(body["runs"].as_array().unwrap().len(), 2);
         assert_eq!(body["notes"].as_array().unwrap().len(), 1);
         assert!(body["token_totals"].is_array());
+        assert_eq!(body["schema_version"], 1, "dump ties to its db schema");
 
         // Role narrowing works like the CLI `export --role`.
         let (_, body) = get_json(seeded_state(), "/export?role=developer").await;

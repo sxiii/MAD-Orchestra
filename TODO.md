@@ -258,7 +258,11 @@ are listed at the bottom.
       `--dry-run` rejected for non-prune actions) (2026-12-12)
 - [x] `db prune --json` — machine-readable prune result
       (`{"older_than", "dry_run", "pruned": {...}}`) for cron/automation,
-      mirroring `db maintain --json` (2026-12-12)
+      mirroring `db maintain --json`
+- [x] `export` includes `schema_version` from `schema_meta` in the dump so
+      external tools can tie a dump to its db schema — CLI `export` and
+      `GET /export` both carry it (kept under `--tokens-only` too)
+      (2026-12-12) (2026-12-12)
 
 ## Deferred (by design)
 
@@ -278,12 +282,16 @@ are listed at the bottom.
 
 - [ ] `POST /api/db/maintenance` prune with a `"dry_run": true` field (plus a
       UI preview button) — API/UI parity for the new CLI `--dry-run`
-- [ ] `export` includes `schema_version` from `schema_meta` in the dump so
-      external tools can tie a dump to its db schema
 - [ ] `notes --search <substr>` — case-insensitive body/recipient substring
       filter for the `notes` listing and a `?search=` API param
 - [ ] `run --dry-run --json` — machine-readable resolved plan (chain, agents,
       variants, nodes) for CI/automation
 - [ ] `db prune --keep-latest <n>` — prune by "keep the newest N iterations"
       instead of an absolute cutoff (pairs with `--dry-run`/`--json`)
+- [ ] `db backup <path>` — consistent offline copy via the SQLite online
+      backup API (rusqlite `backup`) for safe archiving before maintenance
+- [ ] `doctor` schema-drift warning — flag when the `schema_meta` version in
+      the db differs from the version the code expects (currently 1)
+- [ ] `POST /api/run` with `"dry_run": true` — return the resolved plan as
+      JSON without starting; a UI "preview" button beside Start
 

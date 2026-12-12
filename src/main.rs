@@ -856,8 +856,15 @@ fn cmd_show(
     let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
     if json {
         // Machine-readable overview: same shape as `export` (runs, notes,
-        // scores, token_totals), narrowed by --role/--iteration when given.
+        // scores, token_totals, schema_version), narrowed by --role/
+        // --iteration when given.
         let mut value = db.export_json()?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(
+                "schema_version".into(),
+                serde_json::json!(db.schema_version()?),
+            );
+        }
         if let (Some(role), Some(obj)) = (role, value.as_object_mut()) {
             let filter_runs = |runs: &serde_json::Value| -> Vec<serde_json::Value> {
                 runs.as_array()
@@ -1233,6 +1240,14 @@ fn cmd_export(
             obj.remove("notes");
             obj.remove("scores");
         }
+    }
+    // Tie the dump to its db schema so external tools can detect a dump
+    // written against a different schema version than they expect.
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "schema_version".to_string(),
+            serde_json::json!(db.schema_version()?),
+        );
     }
     // Make the dump self-describing: when project.toml loads, record the
     // resolved pipeline (stage roles + iteration count) alongside the data.

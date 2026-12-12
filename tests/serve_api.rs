@@ -402,7 +402,7 @@ fn spawn_serve(dir: &std::path::Path, extra: &[&str]) -> (std::process::Child, S
         .args(extra)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
-    let child = cmd.spawn().expect("spawning mad-orchestra serve");
+    let mut child = cmd.spawn().expect("spawning mad-orchestra serve");
     let base = format!("http://{addr}");
     let client = reqwest::blocking::Client::new();
     for _ in 0..200 {
@@ -415,6 +415,9 @@ fn spawn_serve(dir: &std::path::Path, extra: &[&str]) -> (std::process::Child, S
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
+    // Don't leave a zombie behind on the failure path.
+    let _ = child.kill();
+    let _ = child.wait();
     panic!("serve did not become ready at {base}");
 }
 
@@ -436,7 +439,7 @@ fn serve_json_logs_emits_json_lines() {
     // only arrives once the server process (the other write end) is gone.
     child.kill().unwrap();
     let _ = child.wait();
-    let mut stderr = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
+    let stderr = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
 
     let request_lines: Vec<_> = stderr
         .lines()
@@ -477,7 +480,7 @@ fn serve_plain_logs_are_not_json() {
     // only arrives once the server process (the other write end) is gone.
     child.kill().unwrap();
     let _ = child.wait();
-    let mut stderr = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
+    let stderr = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
 
     let request_lines: Vec<_> = stderr
         .lines()

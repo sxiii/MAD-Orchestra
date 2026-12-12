@@ -60,6 +60,41 @@ project.toml                  # per-project chain + chosen variants
 - **Filesystem + Git:** `PLAN.md`, `STATE.md`, artifacts — human-readable, versioned, reviewable.
 - No separate KV store (redb rejected: SQLite covers queries + notes + scores with one dependency).
 
+## Control API & UI
+
+`serve` is both the read-only API and the control plane:
+
+- **In-process runner** (`runner.rs`) — `POST /api/run` starts a pipeline on a
+  dedicated thread with its own current-thread runtime and its own `Db`
+  connection. A dedicated thread (not `tokio::spawn`) because the pipeline
+  borrows `&Db` across awaits and rusqlite is `!Sync`; WAL keeps the writer
+  and the API's readers concurrent. `POST /api/run/stop` is graceful (the
+  current stage finishes, committed state is kept); SIGINT/ctrl_c during
+  `serve` requests the same stop and drains the run before exiting.
+- **Event flow** — the pipeline emits `RunEvent`s (iteration/stage
+  start/finish) on a broadcast channel; `GET /api/run/events` (SSE)
+  subscribes directly instead of polling the runs table, and closes with a
+  final `done` status event.
+- **Write endpoints** — config editor (`PUT /api/config`, validated with
+  line/col hints before writing), agents CRUD (`/api/agents`), maintenance
+  (`/api/db/maintenance`, `/api/db/stats`), preflight (`/api/doctor`),
+  workspace file viewer (`/api/files`, allowlist PLAN.md/STATE.md), and a
+  confirm-gated `POST /api/reset` (API-safe: wipes rows, keeps the file and
+  connection valid).
+- **Auth** — `/api/*` is gated by `MAD_UI_TOKEN` (Bearer header or `?token=`
+  for EventSource, which cannot set headers); a non-loopback bind without a
+  token warns.
+- **UI** — the control center is a separate Leptos CSR crate (`ui/`, wasm32,
+  no SSR): dark theme, dashboard with live SSE log and run options, config
+  and agents editors, paginated runs/notes browsing, score-trend sparkline,
+  maintenance. Built with `ui/build.sh` (cargo + wasm-bindgen-cli) and served
+  via `serve --site <dir>`; the minimal embedded page remains the no-build
+  fallback. Pure UI logic lives in `ui/src/lib.rs` and is covered by host +
+  wasm-bindgen-test suites.
+
+This keeps the API-first decision: every UI action is an ordinary HTTP
+endpoint, testable without a browser.
+
 ## Future path (multi-machine / IaC)
 
 Designed for, not built now:

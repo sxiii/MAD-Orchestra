@@ -219,6 +219,22 @@ are listed at the bottom.
 - [x] UI: notes browser pagination — 25 rows per page with Prev/Next over
       `/notes?limit=&offset=&total=true` (2026-12-12)
 
+- [x] Graceful `serve` shutdown: ctrl_c requests a stop of an active run and
+      drains it (`Runner::wait_until_idle`, 30s cap) before exiting
+      (2026-12-12)
+- [x] UI: SSE stream reconnects on mount and after Start, so runs begun
+      later still stream live into the dashboard log (2026-12-12)
+- [x] `POST /api/reset` — confirm-gated, refused while a run is active;
+      API-safe wipe (`Db::wipe`: rows removed, db file/connection stay valid)
+      + STATE.md removal, PLAN.md kept; UI button with a confirm dialog
+      (2026-12-12)
+- [x] `GET /api/files/{PLAN.md|STATE.md}` — allowlisted human-readable state
+      viewer (no arbitrary file reads); UI Plan/State panel (2026-12-12)
+- [x] `/health` reports version and run state; `/export?tokens_only=`,
+      `maintain` bundle action for parity with the CLI (2026-12-12)
+- [x] ARCHITECTURE.md: documented the control plane (in-process runner,
+      event flow, write endpoints, auth, UI) (2026-12-12)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -228,5 +244,9 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-(nothing open — add new ideas here)
+- [ ] Constant-time token comparison in the API auth middleware (timing-safe
+      compare instead of string equality).
+- [ ] UI: expandable per-run rows (full summary/error without leaving the
+      table).
+- [ ] `POST /api/notes` — manually inject a note to steer agents mid-run.
 

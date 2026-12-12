@@ -61,9 +61,11 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `base_url` override),
   pipeline/config editor, agents file editor (AGENT.md + variants), runs /
   notes / scores browser, and db maintenance actions — all over the Control
-  API, a maintenance panel with preflight checks (`/api/doctor`) and db
-  stats (`/api/db/stats`), paginated runs and notes browsing with exact page
-  counts (`?total=true`), and an inline score-trend sparkline. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served
+  API, a maintenance panel with preflight checks (`/api/doctor`), db stats,
+  PLAN/STATE viewer, and a confirm-gated project reset, paginated runs and
+  notes browsing with exact page counts (`?total=true`), and an inline
+  score-trend sparkline; the SSE stream reconnects automatically so every
+  run streams live. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served
   via `serve --site ui/target/site`; the API keeps working alongside it.
 - **Control API** — `serve` also runs the pipeline in-process: `POST
   /api/run` (start; `base_url`/`max_iterations`/`stop_on_error` options),
@@ -71,10 +73,14 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   /api/run/events` (SSE: `run`/`status`/`done` events), `GET/PUT /api/config`
   (project.toml editor with validation), `GET/PUT/DELETE /api/agents[/{role}]`
   (AGENT.md + variants), `POST /api/db/maintenance` (vacuum/analyze/integrity/
-  prune), `GET /api/db/stats` (file size, page metrics, table counts),
-  `GET /api/doctor` (preflight checks as JSON, no engine probe). Run status
-  and the SSE `done` event carry per-stage benchmarks (latency + tokens/sec
-  when reported). `/api/*` is gated by `MAD_UI_TOKEN` (Bearer header or
+  prune/maintain bundle), `GET /api/db/stats` (file size, page metrics, table
+  counts), `GET /api/doctor` (preflight checks as JSON, no engine probe),
+  `GET /api/files/{PLAN.md|STATE.md}` (allowlisted workspace files), and
+  `POST /api/reset` (confirm-gated, API-safe: wipes rows, keeps the db file
+  valid). Run status and the SSE `done` event carry per-stage benchmarks
+  (latency + tokens/sec when reported); `/health` reports version and run
+  state. SIGINT during `serve` gracefully stops an active run and drains it
+  before exiting. `/api/*` is gated by `MAD_UI_TOKEN` (Bearer header or
   `?token=` for EventSource) when set; a non-loopback bind without a token
   warns.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a

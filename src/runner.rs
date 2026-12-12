@@ -147,6 +147,21 @@ impl Runner {
         Ok(())
     }
 
+    /// Wait until no run is active (or `timeout` elapses); returns whether
+    /// the runner went idle. Used by `serve`'s graceful shutdown.
+    pub async fn wait_until_idle(&self, timeout: std::time::Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if !self.status().running {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
     /// Request a graceful stop (finish the current stage, keep state).
     /// Returns whether a run was active.
     pub fn stop(&self) -> bool {
@@ -232,6 +247,35 @@ fn now_unix() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn wait_until_idle_returns_for_idle_and_running_runs() {
+        let runner = Runner::default();
+        // Idle runner: immediate.
+        assert!(
+            runner
+                .wait_until_idle(std::time::Duration::from_millis(50))
+                .await
+        );
+        // A fast run: the wait drains it instead of timing out.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\niterations = 1\n",
+        )
+        .unwrap();
+        runner
+            .start(&dir.path().join("project.toml"), RunOptions::default())
+            .unwrap();
+        assert!(
+            runner
+                .wait_until_idle(std::time::Duration::from_secs(10))
+                .await
+        );
+        assert!(!runner.status().running);
+    }
 
     #[tokio::test]
     async fn runner_emits_live_events_and_completes() {

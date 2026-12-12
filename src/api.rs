@@ -210,6 +210,9 @@ pub struct ExportQuery {
     pub iteration: Option<u32>,
     /// Cumulative dump from this iteration onward.
     pub since: Option<u32>,
+    /// Skip runs/notes/scores bodies; dump just `token_totals` (fast cost
+    /// audit, mirrors the CLI `--tokens-only`).
+    pub tokens_only: Option<bool>,
 }
 
 pub fn router(state: Arc<ApiState>) -> Router {
@@ -227,6 +230,8 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/db/maintenance", post(db_maintenance))
         .route("/db/stats", get(db_stats))
         .route("/doctor", get(doctor_api))
+        .route("/reset", post(api_reset))
+        .route("/files/{name}", get(files_get))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_token,
@@ -312,8 +317,12 @@ async fn index() -> axum::response::Html<&'static str> {
     axum::response::Html(UI_HTML)
 }
 
-async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "ok" }))
+async fn health(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "running": state.runner.status().running,
+    }))
 }
 
 /// `GET /export` — mirrors the CLI `export` JSON for remote tooling;
@@ -332,7 +341,15 @@ async fn export(
     } else {
         db.export_json()
     };
-    Json(value.unwrap_or_else(|_| serde_json::json!({})))
+    let mut value = value.unwrap_or_else(|_| serde_json::json!({}));
+    if q.tokens_only.unwrap_or(false) {
+        if let Some(obj) = value.as_object_mut() {
+            obj.remove("runs");
+            obj.remove("notes");
+            obj.remove("scores");
+        }
+    }
+    Json(value)
 }
 
 async fn runs(
@@ -802,6 +819,35 @@ fn server_error(e: std::io::Error) -> axum::response::Response {
         .into_response()
 }
 
+/// The `db maintain` bundle: integrity check, vacuum, analyze, then a
+/// stats summary (mirrors the CLI).
+fn maintain_bundle(db: &Db, workspace: Option<&std::path::Path>) -> Result<serde_json::Value> {
+    let integrity = db.integrity_check()?;
+    anyhow::ensure!(integrity == "ok", "integrity check failed: {integrity}");
+    db.vacuum()?;
+    db.analyze()?;
+    let size = std::fs::metadata(
+        workspace
+            .unwrap_or(std::path::Path::new("."))
+            .join("orchestra.db"),
+    )
+    .map(|m| m.len())
+    .unwrap_or(0);
+    let pages = db.page_info()?;
+    let mut tables = serde_json::Map::new();
+    for (table, count) in db.table_counts()? {
+        tables.insert(table.to_string(), serde_json::json!(count));
+    }
+    Ok(serde_json::json!({
+        "maintain": true,
+        "integrity": integrity,
+        "db_file_bytes": size,
+        "page_count": pages.page_count,
+        "freelist_count": pages.freelist_count,
+        "tables": tables,
+    }))
+}
+
 /// Body of `POST /api/db/maintenance`.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -831,6 +877,9 @@ async fn db_maintenance(
                 }),
             None => Err(anyhow::anyhow!("prune requires older_than")),
         },
+        // The full bundle: integrity check, vacuum, analyze, stats summary
+        // (mirrors the CLI `db maintain`).
+        "maintain" => maintain_bundle(&db, state.workspace.as_deref()),
         other => Err(anyhow::anyhow!("unknown action `{other}`")),
     };
     match result {
@@ -876,6 +925,87 @@ async fn db_stats(State(state): State<Arc<ApiState>>) -> axum::response::Respons
         "tables": tables,
     }))
     .into_response()
+}
+
+/// Body of `POST /api/reset`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResetBody {
+    /// Must be `true` — the reset is destructive and explicitly confirmed.
+    confirm: bool,
+}
+
+/// `POST /api/reset` — wipe pipeline data (the API-safe counterpart of the
+/// CLI `reset`: the db file and open connection stay valid, STATE.md goes
+/// away, PLAN.md is kept). Refused while a run is active; requires
+/// `{"confirm": true}`.
+async fn api_reset(
+    State(state): State<Arc<ApiState>>,
+    Json(body): Json<ResetBody>,
+) -> axum::response::Response {
+    if !body.confirm {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "destructive: pass {\"confirm\": true} to reset"
+            })),
+        )
+            .into_response();
+    }
+    if state.runner.status().running {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "a run is in progress — stop it first" })),
+        )
+            .into_response();
+    }
+    let Some(workspace) = &state.workspace else {
+        return not_served();
+    };
+    if let Err(e) = state.db.lock().unwrap().wipe() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("{e:#}") })),
+        )
+            .into_response();
+    }
+    let _ = std::fs::remove_file(workspace.join("STATE.md"));
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "reset": true,
+            "note": "db wiped, STATE.md removed, PLAN.md kept",
+        })),
+    )
+        .into_response()
+}
+
+/// `GET /api/files/{name}` — read the human-readable workspace files
+/// (allowlist: PLAN.md, STATE.md).
+async fn files_get(
+    State(state): State<Arc<ApiState>>,
+    Path(name): Path<String>,
+) -> axum::response::Response {
+    if !matches!(name.as_str(), "PLAN.md" | "STATE.md") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "only PLAN.md and STATE.md are served"
+            })),
+        )
+            .into_response();
+    }
+    let Some(workspace) = &state.workspace else {
+        return not_served();
+    };
+    match std::fs::read_to_string(workspace.join(&name)) {
+        Ok(text) => Json(serde_json::json!({ "name": name, "text": text })).into_response(),
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("no {name} yet") })),
+        )
+            .into_response(),
+    }
 }
 
 /// `GET /api/doctor` — preflight checks (config, agents, db) as JSON; the
@@ -954,9 +1084,19 @@ pub async fn serve(
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
+    let shutdown_state = state.clone();
     axum::serve(listener, router(state))
-        .with_graceful_shutdown(async {
+        .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
+            // Graceful shutdown: ask an active run to stop after its current
+            // stage, then give it a moment to drain before exiting.
+            if shutdown_state.runner.stop() {
+                tracing::info!("shutdown: draining active run");
+                shutdown_state
+                    .runner
+                    .wait_until_idle(std::time::Duration::from_secs(30))
+                    .await;
+            }
         })
         .await
         .context("api server")?;
@@ -1286,6 +1426,174 @@ mod tests {
         )
         .await;
         assert_eq!(body["scores"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn health_reports_version_and_run_state() {
+        let state = seeded_state();
+        let (status, body, _) =
+            req(state.clone(), axum::http::Method::GET, "/health", &[], "").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+        assert!(body["version"].as_str().is_some());
+        assert_eq!(body["running"], false);
+    }
+
+    #[tokio::test]
+    async fn reset_requires_confirm_and_wipes_data() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        std::fs::write(dir.path().join("STATE.md"), "stale state").unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let ok = crate::types::AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: None,
+        });
+
+        // Without confirm: refused, data untouched.
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/reset",
+            &[],
+            r#"{"confirm": false}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+
+        // With confirm: wiped, STATE.md gone.
+        let (status, body, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/reset",
+            &[],
+            r#"{"confirm": true}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["reset"], true);
+        let survivor = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        assert!(survivor.all_runs().unwrap().is_empty());
+        assert!(!dir.path().join("STATE.md").exists());
+    }
+
+    #[tokio::test]
+    async fn files_endpoint_serves_plan_and_state_only() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        std::fs::write(dir.path().join("PLAN.md"), "- [x] manager").unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: None,
+        });
+
+        let (status, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/files/PLAN.md",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["text"], "- [x] manager");
+
+        // STATE.md does not exist yet.
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/files/STATE.md",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+
+        // Anything else is refused (no arbitrary file reads).
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/api/files/orchestra.db",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn export_tokens_only_and_maintain_action() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.insert_run(
+            1,
+            0,
+            "manager",
+            None,
+            Ok(&crate::types::AgentResult {
+                summary: "s".into(),
+                next_hint: None,
+                notes: vec![],
+                score: None,
+                skip_next: vec![],
+                propose_agent: None,
+            }),
+            Some((5, 10)),
+        )
+        .unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: None,
+        });
+
+        // tokens_only drops the bodies, keeps token_totals.
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/export?tokens_only=true",
+            &[],
+            "",
+        )
+        .await;
+        assert!(body.get("runs").is_none());
+        assert!(body["token_totals"].is_array());
+
+        // The maintain bundle runs integrity + vacuum + analyze.
+        let (status, body, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/db/maintenance",
+            &[],
+            r#"{"action":"maintain"}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["maintain"], true);
+        assert_eq!(body["integrity"], "ok");
+        assert_eq!(body["tables"]["runs"], 1);
     }
 
     #[tokio::test]

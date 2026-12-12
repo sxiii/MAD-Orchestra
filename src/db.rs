@@ -787,6 +787,18 @@ impl Db {
             .context("counting notes")
     }
 
+    /// Wipe all pipeline data (runs, notes, scores, state) but keep the db
+    /// file and connection valid — the API-safe counterpart of the CLI
+    /// `reset` (which deletes the file while no server holds it).
+    pub fn wipe(&self) -> Result<()> {
+        for table in ["runs", "notes", "scores", "state"] {
+            self.conn
+                .execute(&format!("DELETE FROM {table}"), [])
+                .with_context(|| format!("wiping {table}"))?;
+        }
+        Ok(())
+    }
+
     /// Delete runs, notes, and scores from iterations strictly before
     /// `before` (`db prune --older-than`); returns the number of rows removed
     /// from each table, in (runs, notes, scores) order.
@@ -1067,6 +1079,39 @@ mod tests {
         assert_eq!(db.all_runs().unwrap()[0].iteration, 4);
         // Pruning nothing is a no-op.
         assert_eq!(db.prune_older_than(0).unwrap(), (0, 0, 0));
+    }
+
+    #[test]
+    fn wipe_clears_all_pipeline_data() {
+        let db = Db::open_memory().unwrap();
+        let ok = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+        db.insert_notes(
+            1,
+            "manager",
+            &[Note {
+                to: "developer".into(),
+                body: "go".into(),
+            }],
+        )
+        .unwrap();
+        db.insert_score(1, "manager", 0.5).unwrap();
+        db.set_state("iteration", "1").unwrap();
+
+        db.wipe().unwrap();
+        assert!(db.all_runs().unwrap().is_empty());
+        assert!(db.all_notes().unwrap().is_empty());
+        assert!(db.all_scores().unwrap().is_empty());
+        assert!(db.get_state("iteration").unwrap().is_none());
+        // Schema metadata survives (the db stays valid).
+        assert_eq!(db.schema_version().unwrap(), 1);
     }
 
     #[test]

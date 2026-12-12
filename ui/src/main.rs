@@ -188,6 +188,11 @@ fn App() -> impl IntoView {
 // Dashboard: run control + live SSE + recent runs
 // ---------------------------------------------------------------------------
 
+/// True when a run status JSON reports an active run.
+fn is_running(v: &Value) -> bool {
+    v.get("running").and_then(Value::as_bool).unwrap_or(false)
+}
+
 #[component]
 fn Dashboard() -> impl IntoView {
     let (status, set_status) = signal(Value::Null);
@@ -214,7 +219,9 @@ fn Dashboard() -> impl IntoView {
     refresh();
 
     // Live updates: pipeline events stream in and land in the live log;
-    // `done` refreshes once more and closes the stream.
+    // `done` refreshes once more and closes the stream. The stream is
+    // reconnectable so runs started later (e.g. from this dialog) still
+    // stream live.
     let (log, set_log) = signal(Vec::<String>::new());
     let push_log = {
         let set_log = set_log;
@@ -227,10 +234,20 @@ fn Dashboard() -> impl IntoView {
             });
         }
     };
-    {
-        let (refresh, push_log) = (refresh, push_log);
-        if let Ok(es) = web_sys::EventSource::new(&with_token("/api/run/events")) {
+    let es_holder: std::rc::Rc<std::cell::RefCell<Option<std::rc::Rc<web_sys::EventSource>>>> =
+        std::rc::Rc::default();
+    let connect_sse: std::rc::Rc<dyn Fn()> = {
+        let (refresh, push_log, es_holder) = (refresh, push_log, es_holder.clone());
+        std::rc::Rc::new(move || {
+            // Close a previous connection before opening a new one.
+            if let Some(old) = es_holder.borrow_mut().take() {
+                old.close();
+            }
+            let Ok(es) = web_sys::EventSource::new(&with_token("/api/run/events")) else {
+                return;
+            };
             let es_rc = std::rc::Rc::new(es);
+            *es_holder.borrow_mut() = Some(es_rc.clone());
             for ev in ["iteration", "stage"] {
                 let cb = Closure::wrap(Box::new(move |m: web_sys::MessageEvent| {
                     if let Some(data) = m.data().as_string() {
@@ -247,8 +264,9 @@ fn Dashboard() -> impl IntoView {
             }) as Box<dyn FnMut(web_sys::MessageEvent)>);
             let _ = es_rc.add_event_listener_with_callback("done", cb.as_ref().unchecked_ref());
             cb.forget();
-        }
-    }
+        })
+    };
+    connect_sse();
 
     let start = move || {
         let (set_msg, max_iter, stop_err, base_url, refresh) =
@@ -261,14 +279,21 @@ fn Dashboard() -> impl IntoView {
             }
         };
         set_msg.set(String::new());
+        // Clone the Rc here (not a move) so `start` stays callable (Fn).
+        let connect = connect_sse.clone();
         spawn_local(async move {
             match api("POST", "/api/run", Some(&opts.to_string())).await {
-                Ok(_) => set_msg.set("run started".into()),
+                Ok(_) => {
+                    set_msg.set("run started".into());
+                    // Re-open the event stream so this run streams live.
+                    connect();
+                }
                 Err(e) => set_msg.set(format!("start failed: {e}")),
             }
             refresh();
         });
     };
+    let start: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(start);
     let stop = move || {
         let set_msg = set_msg;
         let refresh = refresh;
@@ -285,50 +310,47 @@ fn Dashboard() -> impl IntoView {
         <>
             <h2>"Dashboard"</h2>
             <div class="panel">
-                {move || {
-                    let s = status.get();
-                    let running = s.get("running").and_then(Value::as_bool).unwrap_or(false);
-                    let (max_iter, set_max_iter, stop_err, set_stop_err, base_url, set_base_url, start) =
-                        (max_iter, set_max_iter, stop_err, set_stop_err, base_url, set_base_url, start);
-                    view! {
-                        <div class="row">
+                <div class="row">
+                    {move || {
+                        let s = status.get();
+                        let running = is_running(&s);
+                        view! {
                             <span class=if running { "ok" } else { "dim" }>
                                 {if running { "● running" } else { "○ idle" }}
                             </span>
                             <span class="dim">
                                 {format!("iterations: {}", s.get("iterations").and_then(Value::as_u64).unwrap_or(0))}
                             </span>
-                        </div>
-                        <div class="row">
-                            <input
-                                prop:value=max_iter
-                                on:input=move |ev| set_max_iter.set(event_target_value(&ev))
-                                placeholder="max iterations"
-                                style="max-width:9rem"
-                            />
-                            <label class="dim" style="display:flex;gap:.4rem;align-items:center">
-                                <input
-                                    type="checkbox"
-                                    prop:checked=stop_err
-                                    on:change=move |ev| set_stop_err.set(event_target_checked(&ev))
-                                />
-                                "stop on error"
-                            </label>
-                            <input
-                                prop:value=base_url
-                                on:input=move |ev| set_base_url.set(event_target_value(&ev))
-                                placeholder="base_url override"
-                            />
-                            <button class="act" on:click=move |_| start() disabled=running>
-                                "Start run"
-                            </button>
-                            <button class="act danger" on:click=move |_| stop() disabled=!running>
-                                "Stop (graceful)"
-                            </button>
-                        </div>
-                    }
-                    .into_any()
-                }}
+                        }
+                    }}
+                </div>
+                <div class="row">
+                    <input
+                        prop:value=max_iter
+                        on:input=move |ev| set_max_iter.set(event_target_value(&ev))
+                        placeholder="max iterations"
+                        style="max-width:9rem"
+                    />
+                    <label class="dim" style="display:flex;gap:.4rem;align-items:center">
+                        <input
+                            type="checkbox"
+                            prop:checked=stop_err
+                            on:change=move |ev| set_stop_err.set(event_target_checked(&ev))
+                        />
+                        "stop on error"
+                    </label>
+                    <input
+                        prop:value=base_url
+                        on:input=move |ev| set_base_url.set(event_target_value(&ev))
+                        placeholder="base_url override"
+                    />
+                    <button class="act" on:click=move |_| start() disabled=move || is_running(&status.get())>
+                        "Start run"
+                    </button>
+                    <button class="act danger" on:click=move |_| stop() disabled=move || !is_running(&status.get())>
+                        "Stop (graceful)"
+                    </button>
+                </div>
                 {move || {
                     let s = status.get();
                     match (s.get("summary"), s.get("error").and_then(Value::as_str)) {
@@ -975,6 +997,47 @@ fn Maintenance() -> impl IntoView {
         });
     };
 
+    let (files, set_files) = signal(Vec::<(String, String)>::new());
+
+    // Destructive: wipe db + STATE.md (confirm dialog first).
+    let reset = {
+        let set_msg = set_msg;
+        move || {
+            let confirmed = web_sys::window()
+                .map(|w| w.confirm().unwrap_or(false))
+                .unwrap_or(false);
+            if !confirmed {
+                return;
+            }
+            let set_msg = set_msg;
+            spawn_local(async move {
+                match api("POST", "/api/reset", Some(r#"{"confirm": true}"#)).await {
+                    Ok(v) => set_msg.set(cell(v.get("note").unwrap_or(&Value::Null))),
+                    Err(e) => set_msg.set(format!("reset failed: {e}")),
+                }
+            });
+        }
+    };
+    let load_files = {
+        let set_files = set_files;
+        move || {
+            let set_files = set_files;
+            spawn_local(async move {
+                let mut out = Vec::new();
+                for name in ["PLAN.md", "STATE.md"] {
+                    match api("GET", &format!("/api/files/{name}"), None).await {
+                        Ok(v) => out.push((
+                            name.to_string(),
+                            cell(v.get("text").unwrap_or(&Value::Null)),
+                        )),
+                        Err(e) => out.push((name.to_string(), format!("({e})"))),
+                    }
+                }
+                set_files.set(out);
+            });
+        }
+    };
+
     let run_doctor = {
         let (set_doctor_report, set_msg) = (set_doctor_report, set_msg);
         move || {
@@ -1041,7 +1104,30 @@ fn Maintenance() -> impl IntoView {
                         "Prune older than"
                     </button>
                 </div>
+                <div class="row">
+                    <button class="act danger" on:click=move |_| reset()>
+                        "Reset project (wipe db + STATE.md)"
+                    </button>
+                </div>
                 {move || view! { <div class="msg">{msg.get()}</div> }}
+            </div>
+            <div class="panel">
+                <h2>"Plan / state"</h2>
+                <div class="row">
+                    <button class="act" on:click=move |_| load_files()>"Load PLAN.md / STATE.md"</button>
+                </div>
+                <For
+                    each=move || files.get()
+                    key=|(name, _)| name.clone()
+                    children=move |(name, text)| {
+                        view! {
+                            <div>
+                                <div class="dim">{name.clone()}</div>
+                                <pre class="mono" style="white-space:pre-wrap">{text}</pre>
+                            </div>
+                        }
+                    }
+                />
             </div>
             <div class="panel">
                 <h2>"Preflight (doctor)"</h2>

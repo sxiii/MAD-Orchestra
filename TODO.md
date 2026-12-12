@@ -93,6 +93,9 @@ are listed at the bottom.
 - [x] `db maintain --json` — machine-readable bundle summary for cron jobs
       (`integrity`, `vacuum_before_bytes`/`vacuum_after_bytes`, page metrics,
       `tables`) (2026-12-12)
+- [x] `export` includes a self-describing `pipeline` section (resolved chain
+      stages + iteration count from project.toml; omitted with a warning if
+      the config can't be loaded) (2026-12-12)
 
 ## Deferred (by design)
 
@@ -141,8 +144,7 @@ are listed at the bottom.
       end of a long `run` when the db file grew past a threshold.
 - [ ] `doctor --strict` / `validate --strict` — treat lint warnings as errors
       (non-zero exit) so CI can gate on them explicitly.
-- [ ] `export` should include a `pipeline` section (resolved chain stages and
-      iteration count) so dumps are self-describing.
+
 - [ ] `runs --failed` should also include retries that eventually succeeded
       (currently only terminal failures) — clarify in `--help` or add
       `--ever-failed`.

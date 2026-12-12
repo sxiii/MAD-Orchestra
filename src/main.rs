@@ -775,7 +775,7 @@ fn cmd_export(
     out: Option<&Path>,
 ) -> Result<()> {
     let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
-    let value = if let Some(role) = role {
+    let mut value = if let Some(role) = role {
         db.export_json_role(role)?
     } else if let Some(iteration) = iteration {
         db.export_json_iteration(iteration)?
@@ -784,6 +784,18 @@ fn cmd_export(
     } else {
         db.export_json()?
     };
+    // Make the dump self-describing: when project.toml loads, record the
+    // resolved pipeline (stage roles + iteration count) alongside the data.
+    match mad_orchestra::config::ProjectConfig::load(project) {
+        Ok(cfg) => {
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("pipeline".to_string(), pipeline_section(&cfg));
+            }
+        }
+        Err(err) => {
+            eprintln!("warning: cannot read pipeline config, omitting `pipeline` section: {err}");
+        }
+    }
     let text = if compact {
         serde_json::to_string(&value)?
     } else {
@@ -797,6 +809,31 @@ fn cmd_export(
         None => println!("{text}"),
     }
     Ok(())
+}
+
+/// The `pipeline` section of an export: resolved chain stages (each a role
+/// string or a parallel group) and the configured iteration count.
+fn pipeline_section(cfg: &mad_orchestra::config::ProjectConfig) -> serde_json::Value {
+    use mad_orchestra::config::Stage;
+    let stages: Vec<serde_json::Value> = cfg
+        .chain
+        .stages()
+        .iter()
+        .map(|stage| match stage {
+            Stage::One(role) => serde_json::Value::String(role.clone()),
+            Stage::Group(roles) => serde_json::Value::Array(
+                roles
+                    .iter()
+                    .cloned()
+                    .map(serde_json::Value::String)
+                    .collect(),
+            ),
+        })
+        .collect();
+    serde_json::json!({
+        "iterations": cfg.chain.iterations,
+        "stages": stages,
+    })
 }
 
 fn cmd_doctor(project: &Path, check_engine: bool) -> Result<()> {

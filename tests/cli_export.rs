@@ -313,3 +313,54 @@ fn export_pretty_and_compact_conflict() {
         .expect("running mad-orchestra export");
     assert!(!out.status.success(), "--pretty and --compact conflict");
 }
+
+#[test]
+fn export_includes_pipeline_section() {
+    let dir = scaffold();
+    let stdout = export_cmd(dir.path(), &[]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    assert_eq!(value["pipeline"]["iterations"], 1);
+    assert_eq!(
+        value["pipeline"]["stages"],
+        serde_json::json!(["manager"]),
+        "single-stage chain exports as a plain role string"
+    );
+}
+
+#[test]
+fn export_pipeline_groups_survive_serialization() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "test"
+
+[chain]
+stages = ["manager", ["scorer", "critic"], ["verifyer"]]
+iterations = 3
+"#,
+    )
+    .unwrap();
+    Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let stdout = export_cmd(dir.path(), &[]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    assert_eq!(value["pipeline"]["iterations"], 3);
+    assert_eq!(
+        value["pipeline"]["stages"],
+        serde_json::json!(["manager", ["scorer", "critic"], "verifyer"]),
+        "single-role groups collapse to strings, parallel groups stay arrays"
+    );
+}
+
+#[test]
+fn export_still_works_when_pipeline_section_present() {
+    // The pipeline section must not disturb data sections or ordering.
+    let dir = scaffold();
+    let stdout = export_cmd(dir.path(), &[]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    assert!(value["pipeline"].is_object());
+    assert!(value["notes"].as_array().unwrap().len() == 1);
+    assert!(value["token_totals"].is_array());
+}

@@ -135,7 +135,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   vacuum, analyze) and finishes with a stats summary (`--json` emits a
   machine-readable bundle summary for cron jobs); `mad-orchestra db prune
   --older-than <n>` drops runs/notes/scores from iterations `< n` to cap db
-  growth. `[maintenance] auto_vacuum_mb = <n>` additionally vacuums
+  growth (`--dry-run` reports what it would drop without deleting). `[maintenance] auto_vacuum_mb = <n>` additionally vacuums
   automatically after `run` when the db file grew past the threshold.
 - **Preflight checks** — `mad-orchestra doctor` (config, agent files, engine
   reachability, plain-HTTP-without-key warning) and `mad-orchestra validate`

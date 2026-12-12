@@ -253,6 +253,9 @@ are listed at the bottom.
       or `?last_id=`, replays missed buffered events before going live, and
       lagged subscribers catch up from the buffer; UI tracks the last id and
       sends it on reconnect (2026-12-12)
+- [x] `db prune --dry-run` — report how many runs/notes/scores would be
+      dropped by `--older-than <n>` without deleting (`Db::count_older_than`;
+      `--dry-run` rejected for non-prune actions) (2026-12-12)
 
 ## Deferred (by design)
 
@@ -265,10 +268,14 @@ are listed at the bottom.
 
 - [ ] `export --notes-only` / `--runs-only` section filters, mirroring
       `--tokens-only`, for targeted cost/audit dumps
-- [ ] `db prune --dry-run` — report how many rows *would* be dropped by
-      `--older-than <n>` without deleting
 - [ ] `serve --token-file <path>` — read `MAD_UI_TOKEN` from a file so long
       tokens need not sit in the process environment
 - [ ] `run --only-iteration <n>` — re-run a single iteration for debugging
       without rewinding the chain
+- [ ] `db prune --json` — machine-readable prune result (`{"pruned": {...}}`)
+      for cron/automation, mirroring `db maintain --json`
+- [ ] `POST /api/db/maintenance` prune with a `"dry_run": true` field (plus a
+      UI preview button) — API/UI parity for the new CLI `--dry-run`
+- [ ] `export` includes `schema_version` from `schema_meta` in the dump so
+      external tools can tie a dump to its db schema
 

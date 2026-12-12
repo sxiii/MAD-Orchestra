@@ -84,6 +84,28 @@ fn prune_drops_old_iterations() {
     // ...and rejected for other actions.
     let out = db_cmd_extra(dir.path(), "stats", &["--older-than", "3"]);
     assert!(!out.status.success());
+    // --dry-run is prune-only.
+    let out = db_cmd_extra(dir.path(), "stats", &["--dry-run"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--dry-run"));
+
+    // --dry-run reports the would-be deletion without touching the db.
+    let out = db_cmd_extra(dir.path(), "prune", &["--older-than", "3", "--dry-run"]);
+    assert!(
+        out.status.success(),
+        "dry-run prune failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    // The scaffold's iteration-1 run plus the iteration-3 note/score... the
+    // iteration-3 rows survive; the dry run only counts the iteration-1 rows.
+    assert!(
+        stdout.contains("would prune 1 runs, 0 notes, 0 scores"),
+        "{stdout}"
+    );
+    let stats = db_cmd_str(dir.path(), "stats");
+    assert!(stats.contains("runs: 2"), "{stats}");
+    assert!(stats.contains("scores: 1"), "{stats}");
 
     let out = db_cmd_extra(dir.path(), "prune", &["--older-than", "3"]);
     assert!(

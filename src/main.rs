@@ -240,8 +240,9 @@ enum Command {
     /// the db file size and per-table row counts, `analyze` refreshes the
     /// query planner statistics, `maintain` runs the full cleanup bundle
     /// (integrity check + vacuum + analyze, then a stats summary), and
-    /// `prune --older-than <n>` drops rows from iterations `< n`; `--json`
-    /// emits a machine-readable object for `stats` and `maintain`.
+    /// `prune --older-than <n>` drops rows from iterations `< n` (`--dry-run`
+    /// reports what it would drop without deleting); `--json` emits a
+    /// machine-readable object for `stats` and `maintain`.
     Db {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
@@ -256,6 +257,10 @@ enum Command {
         /// delete runs/notes/scores with `iteration < N`, keeping `N` newer.
         #[arg(long)]
         older_than: Option<u32>,
+        /// Report how many rows `prune --older-than <n>` would drop without
+        /// deleting anything (`db prune` only).
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Validate project.toml only (parse + lint; no agents/, db, or engine).
     Validate {
@@ -453,7 +458,8 @@ async fn run(cli: Cli) -> Result<()> {
             action,
             json,
             older_than,
-        } => cmd_db(&project, action, json, older_than),
+            dry_run,
+        } => cmd_db(&project, action, json, older_than, dry_run),
         Command::Validate {
             project,
             json,
@@ -1340,7 +1346,13 @@ fn report_checks(checks: &[mad_orchestra::doctor::Check], json: bool, strict: bo
 
 /// Run database maintenance: VACUUM (report file size before/after) or
 /// PRAGMA integrity_check (exit non-zero when the db reports a problem).
-fn cmd_db(project: &Path, action: DbAction, json: bool, older_than: Option<u32>) -> Result<()> {
+fn cmd_db(
+    project: &Path,
+    action: DbAction,
+    json: bool,
+    older_than: Option<u32>,
+    dry_run: bool,
+) -> Result<()> {
     if json && action != DbAction::Stats && action != DbAction::Maintain {
         anyhow::bail!("--json is only supported for `db stats`/`db maintain`");
     }
@@ -1350,13 +1362,25 @@ fn cmd_db(project: &Path, action: DbAction, json: bool, older_than: Option<u32>)
     if action != DbAction::Prune && older_than.is_some() {
         anyhow::bail!("--older-than is only supported for `db prune`");
     }
+    if action != DbAction::Prune && dry_run {
+        anyhow::bail!("--dry-run is only supported for `db prune`");
+    }
     let db_path = db_path_for(project)?;
     let db = mad_orchestra::Db::open(&db_path)?;
     match action {
         DbAction::Prune => {
             let before = older_than.expect("validated above");
-            let (runs, notes, scores) = db.prune_older_than(before)?;
-            println!("pruned {runs} runs, {notes} notes, {scores} scores (iteration < {before})");
+            if dry_run {
+                let (runs, notes, scores) = db.count_older_than(before)?;
+                println!(
+                    "would prune {runs} runs, {notes} notes, {scores} scores (iteration < {before})"
+                );
+            } else {
+                let (runs, notes, scores) = db.prune_older_than(before)?;
+                println!(
+                    "pruned {runs} runs, {notes} notes, {scores} scores (iteration < {before})"
+                );
+            }
         }
         DbAction::Vacuum => {
             let before = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);

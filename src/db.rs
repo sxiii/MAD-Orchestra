@@ -820,6 +820,26 @@ impl Db {
         Ok(())
     }
 
+    /// Count the runs, notes, and scores that `prune_older_than` would
+    /// delete (`db prune --dry-run`); returns the counts in
+    /// (runs, notes, scores) order without removing anything.
+    pub fn count_older_than(&self, before: u32) -> Result<(u64, u64, u64)> {
+        let count = |conn: &rusqlite::Connection, table: &str| -> Result<u64> {
+            conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE iteration < ?1"),
+                [before],
+                |r| r.get::<_, i64>(0),
+            )
+            .with_context(|| format!("counting {table}"))
+            .map(|n| n as u64)
+        };
+        Ok((
+            count(&self.conn, "runs")?,
+            count(&self.conn, "notes")?,
+            count(&self.conn, "scores")?,
+        ))
+    }
+
     /// Delete runs, notes, and scores from iterations strictly before
     /// `before` (`db prune --older-than`); returns the number of rows removed
     /// from each table, in (runs, notes, scores) order.
@@ -1114,6 +1134,10 @@ mod tests {
         db.insert_score(1, "manager", 0.1).unwrap();
         db.insert_score(4, "manager", 0.9).unwrap();
 
+        // Dry-run counts match what would be deleted, without deleting.
+        assert_eq!(db.count_older_than(3).unwrap(), (1, 1, 1));
+        assert_eq!(db.count_older_than(0).unwrap(), (0, 0, 0));
+        assert_eq!(db.all_runs().unwrap().len(), 2);
         let (runs, notes, scores) = db.prune_older_than(3).unwrap();
         assert_eq!((runs, notes, scores), (1, 1, 1));
         assert_eq!(db.all_runs().unwrap().len(), 1);

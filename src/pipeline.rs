@@ -458,7 +458,7 @@ stages = ["manager", "developer", "verifyer"]
             no_retry(),
         );
         p.run().await.unwrap();
-        let notes = db.notes_for("developer", 1, 10).unwrap();
+        let notes = db.notes_for("developer", 1, 10, None).unwrap();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].body, "focus on module X");
         std::fs::remove_dir_all(&f.dir).ok();

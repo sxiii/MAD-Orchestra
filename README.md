@@ -16,7 +16,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   concurrently against one shared context snapshot.
 - **Fresh context per run** — every agent prompt is rebuilt from the database:
   role description, selected variant, team roster, notes for you, and pipeline
-  state — trimmed to a configurable context budget.
+  state — trimmed to a configurable context budget, with optional note TTL
+  (`[context] note_ttl_iterations`) so stale notes drop out of prompts.
 - **SQLite (WAL) as source of truth** — runs, notes, scores, and state in one
   file, with schema versioning.
 - **Git-tracked Markdown** — `PLAN.md` (stages ticked off as they succeed) and

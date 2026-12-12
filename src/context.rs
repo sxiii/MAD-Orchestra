@@ -110,7 +110,7 @@ impl ContextBuilder {
             .map(|(r, s)| (r, truncate(&s, cfg.state_max_chars)))
             .collect();
         let roster = store.roster();
-        let notes = db.notes_for(role, iteration, note_limit)?;
+        let notes = db.notes_for(role, iteration, note_limit, cfg.note_ttl_iterations)?;
         let mut ctx = tera::Context::new();
         ctx.insert("role", &role.to_string());
         ctx.insert("description", &agent.description.trim().to_string());
@@ -277,11 +277,36 @@ variant = "friendly"
             note_max_chars: 50,
             state_max_chars: 40,
             state_max_entries: 5,
+            note_ttl_iterations: None,
         };
         let cb = ContextBuilder::default();
         let (system, _) = cb.build(&store, &db, &cfg, "manager", 1, 10).unwrap();
         assert!(system.contains('…'));
         assert!(!system.contains(&"x".repeat(51)));
+    }
+
+    #[test]
+    fn note_ttl_excludes_stale_notes() {
+        let (_dir, store, db) = fixture();
+        for (iter, body) in [(1, "ancient"), (5, "recent")] {
+            db.insert_notes(
+                iter,
+                "tester",
+                &[Note {
+                    to: "manager".into(),
+                    body: body.into(),
+                }],
+            )
+            .unwrap();
+        }
+        let cfg = ContextConfig {
+            note_ttl_iterations: Some(2),
+            ..ContextConfig::default()
+        };
+        let cb = ContextBuilder::default();
+        let (system, _) = cb.build(&store, &db, &cfg, "manager", 5, 10).unwrap();
+        assert!(system.contains("[tester @ iter 5] recent"));
+        assert!(!system.contains("ancient"));
     }
 
     #[test]

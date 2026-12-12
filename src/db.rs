@@ -180,31 +180,38 @@ impl Db {
     }
 
     /// Notes addressed to `to_role` (plus broadcasts) up to and including
-    /// `iteration`, oldest first, capped at `limit` (newest kept).
+    /// `iteration`, oldest first, capped at `limit` (newest kept). When
+    /// `max_age` is set, notes older than that many iterations are dropped
+    /// before the cap is applied.
     pub fn notes_for(
         &self,
         to_role: &str,
         iteration: u32,
         limit: usize,
+        max_age: Option<u32>,
     ) -> Result<Vec<StoredNote>> {
         let mut stmt = self
             .conn
             .prepare_cached(
                 "SELECT id, iteration, from_role, to_role, body FROM notes
                  WHERE (to_role = ?1 OR to_role = '') AND iteration <= ?2
+                   AND (?4 IS NULL OR iteration >= ?2 - ?4)
                  ORDER BY iteration DESC, id DESC LIMIT ?3",
             )
             .context("preparing notes_for")?;
         let rows = stmt
-            .query_map(rusqlite::params![to_role, iteration, limit as i64], |r| {
-                Ok(StoredNote {
-                    id: r.get(0)?,
-                    iteration: r.get(1)?,
-                    from_role: r.get(2)?,
-                    to_role: r.get(3)?,
-                    body: r.get(4)?,
-                })
-            })?
+            .query_map(
+                rusqlite::params![to_role, iteration, limit as i64, max_age],
+                |r| {
+                    Ok(StoredNote {
+                        id: r.get(0)?,
+                        iteration: r.get(1)?,
+                        from_role: r.get(2)?,
+                        to_role: r.get(3)?,
+                        body: r.get(4)?,
+                    })
+                },
+            )?
             .filter_map(Result::ok)
             .collect::<Vec<_>>();
         let mut rows = rows;
@@ -418,13 +425,45 @@ mod tests {
             },
         ];
         db.insert_notes(1, "manager", &notes).unwrap();
-        let for_dev = db.notes_for("developer", 1, 10).unwrap();
+        let for_dev = db.notes_for("developer", 1, 10, None).unwrap();
         assert_eq!(for_dev.len(), 2);
         assert_eq!(for_dev[0].body, "fix lint");
         assert_eq!(for_dev[1].body, "team heads up");
         // Cap keeps the newest.
-        let capped = db.notes_for("", 1, 1).unwrap();
+        let capped = db.notes_for("", 1, 1, None).unwrap();
         assert_eq!(capped.len(), 1);
+    }
+
+    #[test]
+    fn notes_ttl_drops_stale_notes() {
+        let db = Db::open_memory().unwrap();
+        db.insert_notes(
+            1,
+            "manager",
+            &[Note {
+                to: "developer".into(),
+                body: "stale".into(),
+            }],
+        )
+        .unwrap();
+        db.insert_notes(
+            5,
+            "manager",
+            &[Note {
+                to: "developer".into(),
+                body: "fresh".into(),
+            }],
+        )
+        .unwrap();
+        // max_age 2 at iteration 5: keep iterations 3..=5.
+        let kept = db.notes_for("developer", 5, 10, Some(2)).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].body, "fresh");
+        // TTL 0 keeps only the current iteration.
+        let only_current = db.notes_for("developer", 5, 10, Some(0)).unwrap();
+        assert_eq!(only_current.len(), 1);
+        // None keeps everything.
+        assert_eq!(db.notes_for("developer", 5, 10, None).unwrap().len(), 2);
     }
 
     #[test]

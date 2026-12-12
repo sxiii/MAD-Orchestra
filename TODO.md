@@ -16,6 +16,7 @@ are listed at the bottom.
 - [x] Self-developed roles — `propose_agent` output → `proposals/<name>.md` drafts
 - [x] Parallel stages — `["scorer", "critic"]` groups run concurrently
 - [x] Context budget management — `[context]` note/state truncation + entry cap
+- [x] Note TTL — `[context] note_ttl_iterations` drops stale notes from prompts (2026-12-12)
 - [x] CI — GitHub Actions: fmt, clippy `-D warnings`, test, release build
 - [x] E2E test against fake_engine.py — `tests/e2e.rs` (oneshot + streaming)
 - [x] DB migration versioning — `schema_meta` table stamped at v1
@@ -31,6 +32,9 @@ are listed at the bottom.
 ## New ideas (not committed)
 
 - [ ] Web UI over the read-only API (runs timeline, notes graph, scores).
-- [ ] Note TTL / relevance decay — old notes stay in prompts forever today.
+
 - [ ] Per-iteration artifact snapshots (git commit per iteration of PLAN/STATE).
 - [ ] Benchmark mode — measure tokens/sec and stage latency per iteration.
+- [ ] `mad-orchestra doctor` — preflight project.toml, agent files, engine reachability.
+- [ ] CLI to list DB notes read-only (`mad-orchestra notes`).
+- [ ] Warn (not fail) when a chain stage references an unknown agent role.

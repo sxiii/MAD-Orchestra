@@ -135,6 +135,10 @@ pub struct ContextConfig {
     /// Max state entries injected (oldest dropped first).
     #[serde(default = "default_state_max_entries")]
     pub state_max_entries: usize,
+    /// Note relevance TTL: notes older than this many iterations are
+    /// excluded from prompts (`None` = keep all).
+    #[serde(default)]
+    pub note_ttl_iterations: Option<u32>,
 }
 
 fn default_note_max_chars() -> usize {
@@ -153,6 +157,7 @@ impl Default for ContextConfig {
             note_max_chars: default_note_max_chars(),
             state_max_chars: default_state_max_chars(),
             state_max_entries: default_state_max_entries(),
+            note_ttl_iterations: None,
         }
     }
 }
@@ -370,6 +375,24 @@ stages = ["manager", "developer"]
         assert!(cfg.agents.is_empty());
         assert_eq!(cfg.retry.attempts, 2);
         assert_eq!(cfg.context.note_max_chars, 500);
+        assert_eq!(cfg.context.note_ttl_iterations, None);
+    }
+
+    #[test]
+    fn parses_note_ttl() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager"]
+[context]
+note_ttl_iterations = 4
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.context.note_ttl_iterations, Some(4));
     }
 
     #[test]

@@ -267,6 +267,10 @@ are listed at the bottom.
       the db differs from the version the code expects; expected version is now
       the `db::SCHEMA_VERSION` constant stamped at init; warning carries a
       fix hint, tests cover drift + match (2026-12-12)
+- [x] `notes --search <substr>` — case-insensitive body/recipient substring
+      filter for the `notes` listing (`NoteFilter::search` + `escape_like`
+      wildcard escaping, honored by `count_notes`) and the matching `?search=`
+      API param; db/CLI/API tests (2026-12-12)
 
 ## Deferred (by design)
 
@@ -277,6 +281,13 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
+- [ ] `runs --search <substr>` — summary/error substring filter mirroring
+      `notes --search` (RunFilter + `?search=` API param)
+- [ ] UI: search input in the notes browser backed by `?search=`, with the
+      needle preserved across Prev/Next pagination
+- [ ] `doctor` check for PLAN.md/STATE.md missing or untracked in a git
+      workspace (snapshot mode would commit nothing silently)
+- [ ] `--quiet` global flag — suppress info-level CLI logs for CI usage
 - [ ] `export --notes-only` / `--runs-only` section filters, mirroring
       `--tokens-only`, for targeted cost/audit dumps
 - [ ] `serve --token-file <path>` — read `MAD_UI_TOKEN` from a file so long
@@ -286,8 +297,6 @@ are listed at the bottom.
 
 - [ ] `POST /api/db/maintenance` prune with a `"dry_run": true` field (plus a
       UI preview button) — API/UI parity for the new CLI `--dry-run`
-- [ ] `notes --search <substr>` — case-insensitive body/recipient substring
-      filter for the `notes` listing and a `?search=` API param
 - [ ] `run --dry-run --json` — machine-readable resolved plan (chain, agents,
       variants, nodes) for CI/automation
 - [ ] `db prune --keep-latest <n>` — prune by "keep the newest N iterations"

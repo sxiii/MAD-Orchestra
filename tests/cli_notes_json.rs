@@ -106,3 +106,43 @@ fn notes_json_respects_filters() {
     let arr = notes.as_array().unwrap();
     assert_eq!(arr.len(), 2, "both iteration-1 manager notes match");
 }
+
+#[test]
+fn notes_search_filters() {
+    let dir = scaffold();
+
+    // Case-insensitive body substring.
+    let stdout = notes_cmd(dir.path(), &["--json", "--search", "SYNC"]);
+    let notes: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = notes.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["body"], "team sync at 5");
+
+    // Recipient substring matches too.
+    let stdout = notes_cmd(dir.path(), &["--json", "--search", "manager"]);
+    let notes: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = notes.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["body"], "done");
+
+    // Combines with other filters and --total counts the same way.
+    let stdout = notes_cmd(
+        dir.path(),
+        &["--json", "--search", "e", "--total", "--limit", "2"],
+    );
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["total"], 3);
+    assert_eq!(v["items"].as_array().unwrap().len(), 2);
+
+    // Text mode honors the filter too.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["notes", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--search", "done"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("done"), "{stdout}");
+    assert!(!stdout.contains("start here"), "{stdout}");
+}

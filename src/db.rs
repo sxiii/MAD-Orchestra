@@ -78,6 +78,17 @@ pub struct NoteFilter<'a> {
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
     pub offset: Option<usize>,
+    /// Case-insensitive substring of the note body or recipient role
+    /// (ASCII case-insensitivity; LIKE wildcards in the needle are escaped).
+    pub search: Option<&'a str>,
+}
+
+/// Escape LIKE wildcards (`%`, `_`, `\`) so a user-supplied `--search` needle
+/// matches literally instead of acting as a pattern.
+fn escape_like(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 /// Filters for [`Db::query_scores`] — all optional, combined with AND.
@@ -170,6 +181,12 @@ fn note_conds(filter: &NoteFilter<'_>) -> (Vec<String>, Vec<String>) {
     if let Some(since) = filter.since {
         conds.push("iteration >= ?".to_string());
         params.push(since.to_string());
+    }
+    if let Some(search) = filter.search.filter(|s| !s.is_empty()) {
+        let pattern = format!("%{}%", escape_like(search));
+        conds.push("(body LIKE ? ESCAPE '\\' OR to_role LIKE ? ESCAPE '\\')".to_string());
+        params.push(pattern.clone());
+        params.push(pattern);
     }
     (conds, params)
 }
@@ -1692,6 +1709,100 @@ mod tests {
             skipped.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),
             ["a", "b"]
         );
+    }
+
+    #[test]
+    fn query_notes_search() {
+        let db = Db::open_memory().unwrap();
+        db.insert_notes(
+            1,
+            "manager",
+            &[
+                Note {
+                    to: "developer".into(),
+                    body: "start the Build here".into(),
+                },
+                Note {
+                    to: String::new(),
+                    body: "team sync at 5".into(),
+                },
+            ],
+        )
+        .unwrap();
+        db.insert_notes(
+            2,
+            "developer",
+            &[Note {
+                to: "tester".into(),
+                body: "done".into(),
+            }],
+        )
+        .unwrap();
+
+        // Case-insensitive body substring.
+        let hits = db
+            .query_notes(&NoteFilter {
+                search: Some("BUILD"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].body, "start the Build here");
+
+        // Recipient substring matches too.
+        let to_tester = db
+            .query_notes(&NoteFilter {
+                search: Some("TEST"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(to_tester.len(), 1);
+        assert_eq!(to_tester[0].body, "done");
+
+        // Body and recipient needles both work together with other filters.
+        let combo = db
+            .query_notes(&NoteFilter {
+                search: Some("sync"),
+                iteration: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(combo.len(), 1);
+        assert_eq!(combo[0].body, "team sync at 5");
+
+        // LIKE wildcards in the needle are literal, not patterns.
+        let wild = db
+            .query_notes(&NoteFilter {
+                search: Some("%"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(wild.is_empty());
+        let underscore = db
+            .query_notes(&NoteFilter {
+                search: Some("_"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(underscore.is_empty());
+
+        // count_notes honors search the same way.
+        let total = db
+            .count_notes(&NoteFilter {
+                search: Some("e"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(total, 3);
+
+        // Empty needle is a no-op.
+        let empty = db
+            .query_notes(&NoteFilter {
+                search: Some(""),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(empty.len(), 3);
     }
 
     #[test]

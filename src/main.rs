@@ -116,6 +116,9 @@ enum Command {
         /// Cumulative window: notes from this iteration onward.
         #[arg(long)]
         since: Option<u32>,
+        /// Case-insensitive substring of the note body or recipient role.
+        #[arg(long)]
+        search: Option<String>,
         /// Keep only the newest N matches.
         #[arg(long)]
         limit: Option<usize>,
@@ -369,6 +372,7 @@ async fn run(cli: Cli) -> Result<()> {
             from,
             iteration,
             since,
+            search,
             limit,
             offset,
             json,
@@ -380,6 +384,7 @@ async fn run(cli: Cli) -> Result<()> {
                 from: from.as_deref(),
                 iteration,
                 since,
+                search: search.as_deref(),
                 limit,
                 offset,
                 json,
@@ -1104,6 +1109,7 @@ struct NotesArgs<'a> {
     from: Option<&'a str>,
     iteration: Option<u32>,
     since: Option<u32>,
+    search: Option<&'a str>,
     limit: Option<usize>,
     offset: Option<usize>,
     json: bool,
@@ -1119,6 +1125,7 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
         from: args.from,
         iteration: args.iteration,
         since: args.since,
+        search: args.search,
         limit: args.limit,
         offset: args.offset,
     };

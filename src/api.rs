@@ -172,6 +172,8 @@ pub struct NoteQuery {
     pub offset: Option<usize>,
     /// Cumulative window: notes from this iteration onward.
     pub since: Option<u32>,
+    /// Case-insensitive substring of the note body or recipient role.
+    pub search: Option<String>,
     /// `true` adds a `total` field: the unpaginated match count for paging
     /// consumers (same semantics as the CLI `notes --total`).
     pub total: Option<bool>,
@@ -415,6 +417,7 @@ async fn notes(
         limit: q.limit,
         offset: q.offset,
         since: q.since,
+        search: q.search.as_deref(),
     };
     let notes = state
         .db

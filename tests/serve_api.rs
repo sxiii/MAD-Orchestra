@@ -248,6 +248,24 @@ fn serve_serves_health_runs_notes_scores_over_http() {
     assert_eq!(notes[0]["from"], "manager");
     assert_eq!(notes[0]["body"], "do this");
 
+    // /notes?search= is a case-insensitive body substring filter.
+    let body: serde_json::Value = client
+        .get(format!("{base}/notes?search=THIS"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let notes = body["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["body"], "do this");
+    let body: serde_json::Value = client
+        .get(format!("{base}/notes?search=nope"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["notes"].as_array().unwrap().len(), 0);
+
     // /scores returns the seeded score.
     let body: serde_json::Value = client
         .get(format!("{base}/scores"))

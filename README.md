@@ -48,7 +48,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `/export` over Axum, with every request logged (method, path, status).
   `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?since=`, `?limit=`,
   `?offset=`, `?total=`; `/notes` accepts `?to=`, `?from=`, `?iteration=`,
-  `?since=`, `?limit=`, `?offset=`, `?total=`; `/scores` accepts `?role=`,
+  `?since=`, `?search=`, `?limit=`, `?offset=`, `?total=`; `/scores` accepts `?role=`,
   `?iteration=`, `?limit=`, `?offset=` (same filter semantics as the
   `runs`/`notes` CLI commands; `?total=true` adds the unpaginated match
   count as a `total` field, like the CLI `--total`);
@@ -101,7 +101,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   not fatal: the data sections are still dumped, the `pipeline` section is
   omitted, and a warning goes to stderr.
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
-  filterable by `--to`, `--from`, `--iteration`, `--since`, and `--limit`
+  filterable by `--to`, `--from`, `--iteration`, `--since`, `--search`
+  (case-insensitive body/recipient substring), and `--limit`
   (with `--offset` for pagination); `--json` emits a machine-readable array,
   or `{"total": N, "items": [...]}` with `--total` for paging consumers.
 - **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable

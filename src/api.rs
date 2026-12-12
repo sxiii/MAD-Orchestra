@@ -226,6 +226,10 @@ pub struct ExportQuery {
     /// Skip runs/notes/scores bodies; dump just `token_totals` (fast cost
     /// audit, mirrors the CLI `--tokens-only`).
     pub tokens_only: Option<bool>,
+    /// Keep just the `notes` body section (mirrors the CLI `--notes-only`).
+    pub notes_only: Option<bool>,
+    /// Keep just the `runs` body section (mirrors the CLI `--runs-only`).
+    pub runs_only: Option<bool>,
 }
 
 pub fn router(state: Arc<ApiState>) -> Router {
@@ -340,8 +344,10 @@ async fn health(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
 }
 
 /// `GET /export` — mirrors the CLI `export` JSON for remote tooling;
-/// optional `?role=`, `?iteration=`, `?since=` narrow the dump. Both include
-/// a `schema_version` stamp from `schema_meta`.
+/// optional `?role=`, `?iteration=`, `?since=` narrow the dump, and
+/// `?tokens_only=`/`?notes_only=`/`?runs_only=` filter the body sections
+/// (same precedence as the CLI flags). All include a `schema_version` stamp
+/// from `schema_meta`.
 async fn export(
     State(state): State<std::sync::Arc<ApiState>>,
     Query(q): Query<ExportQuery>,
@@ -357,11 +363,22 @@ async fn export(
         db.export_json()
     };
     let mut value = value.unwrap_or_else(|_| serde_json::json!({}));
-    if q.tokens_only.unwrap_or(false) {
+    // Section filters, same precedence as the CLI flags (tokens > notes >
+    // runs) when several are combined.
+    let drop: &[&str] = if q.tokens_only.unwrap_or(false) {
+        &["runs", "notes", "scores"]
+    } else if q.notes_only.unwrap_or(false) {
+        &["runs", "scores"]
+    } else if q.runs_only.unwrap_or(false) {
+        &["notes", "scores"]
+    } else {
+        &[]
+    };
+    if !drop.is_empty() {
         if let Some(obj) = value.as_object_mut() {
-            obj.remove("runs");
-            obj.remove("notes");
-            obj.remove("scores");
+            for key in drop {
+                obj.remove(*key);
+            }
         }
     }
     // Tie the dump to its db schema, like the CLI export.
@@ -1773,6 +1790,44 @@ mod tests {
         .await;
         assert!(body.get("runs").is_none());
         assert!(body["token_totals"].is_array());
+
+        // notes_only keeps just the notes section; runs_only just runs.
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/export?notes_only=true",
+            &[],
+            "",
+        )
+        .await;
+        assert!(body.get("runs").is_none());
+        assert!(body.get("scores").is_none());
+        assert!(body["notes"].is_array());
+        assert!(body["token_totals"].is_array());
+
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/export?runs_only=true",
+            &[],
+            "",
+        )
+        .await;
+        assert!(body.get("notes").is_none());
+        assert!(body.get("scores").is_none());
+        assert!(body["runs"].is_array());
+
+        // tokens_only wins over the section filters, like the CLI precedence.
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/export?runs_only=true&notes_only=true",
+            &[],
+            "",
+        )
+        .await;
+        assert!(body.get("runs").is_none());
+        assert!(body["notes"].is_array());
 
         // The maintain bundle runs integrity + vacuum + analyze.
         let (status, body, _) = req(

@@ -105,6 +105,9 @@ are listed at the bottom.
       (`show`/`runs`/`notes`, incl. `show --json`) so they work with a broken
       project.toml (`db_path_best_effort`; tests/cli_broken_project.rs)
       (2026-12-12)
+- [x] `/export` API parity for the CLI section filters (`?notes_only=`,
+      `?runs_only=`, same precedence as the CLI flags; `?tokens_only=` was
+      already there) (2026-12-12)
 - [x] Web UI over the read-only API — embedded minimal HTML page at `GET /`
       (runs timeline, notes, scores) fetching the JSON endpoints (2026-12-12)
 - [x] Per-iteration artifact snapshots — `[snapshot] git = true` commits
@@ -296,8 +299,7 @@ are listed at the bottom.
 - [ ] `doctor` check for PLAN.md/STATE.md missing or untracked in a git
       workspace (snapshot mode would commit nothing silently)
 - [ ] `--quiet` global flag — suppress info-level CLI logs for CI usage
-- [ ] `/export` API parity for the CLI section filters (`?notes_only=`,
-      `?runs_only=`, plus `?tokens_only=` already there)
+
 - [ ] `serve --token-file <path>` — read `MAD_UI_TOKEN` from a file so long
       tokens need not sit in the process environment
 - [ ] `run --only-iteration <n>` — re-run a single iteration for debugging
@@ -319,4 +321,12 @@ are listed at the bottom.
       a run for CI artifacts (benchmarks, scores, exit status)
 - [ ] `doctor` check for stale db locks/WAL left behind by a crashed process
       (probe write access, hint at `db maintain` or removing `-wal`/`-shm`)
+- [ ] `serve --open` — launch the default browser at the UI address after
+      binding (local-use convenience)
+- [ ] `runs --since`/`--until`-style time filters — filter by wall-clock age
+      (`--older-than <minutes>`) complementing the iteration-based `--since`
+- [ ] `export` includes a `generated_at` UTC timestamp so repeated dumps can
+      be told apart by external tools
+- [ ] `POST /api/agents/{role}/variants` bulk variant import (upload several
+      variant files at once instead of one PUT each)
 

@@ -53,8 +53,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `runs`/`notes` CLI commands; `?total=true` adds the unpaginated match
   count as a `total` field, like the CLI `--total`);
   `/export` mirrors the CLI export JSON with `?role=`, `?iteration=`,
-  `?since=`. `GET /` serves a minimal embedded UI (runs timeline, notes,
-  scores) over the same endpoints.
+  `?since=`, plus the section filters `?tokens_only=`, `?notes_only=`, and
+  `?runs_only=` (same precedence as the CLI flags). `GET /` serves a minimal
+  embedded UI (runs timeline, notes, scores) over the same endpoints.
 - **Control-center UI** — a Leptos (CSR, wasm) dark-theme app in `ui/`:
   dashboard with live run status over the SSE stream, start/stop buttons,
   and a start dialog with run options (`max_iterations`, `stop_on_error`,

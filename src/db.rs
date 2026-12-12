@@ -202,6 +202,12 @@ fn page_clause(limit: Option<usize>, offset: Option<usize>) -> Option<String> {
     }
 }
 
+/// Schema version this build expects and stamps into `schema_meta`. Databases
+/// carrying a different version were written by another mad-orchestra build;
+/// `doctor` warns on the mismatch (future migrations will read the stamp and
+/// upgrade step by step).
+pub const SCHEMA_VERSION: i64 = 1;
+
 /// Persisted pipeline state (skip flags, iteration markers, digests).
 #[derive(Debug)]
 pub struct Db {
@@ -275,10 +281,11 @@ impl Db {
              );",
         )?;
         // Schema versioning: stamp the current version; future migrations
-        // read this and upgrade step by step.
+        // read this and upgrade step by step. `INSERT OR IGNORE` keeps an
+        // existing stamp (even a drifted one) so doctor can flag the mismatch.
         self.conn.execute(
-            "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('version', '1')",
-            [],
+            "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('version', ?1)",
+            [SCHEMA_VERSION.to_string()],
         )?;
         Ok(())
     }

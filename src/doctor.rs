@@ -136,10 +136,31 @@ pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
     let db_path = workspace.join("orchestra.db");
     if db_path.exists() {
         match crate::Db::open(&db_path) {
-            Ok(_) => checks.push(Check::ok(format!(
-                "database {} openable",
-                db_path.display()
-            ))),
+            Ok(db) => {
+                checks.push(Check::ok(format!(
+                    "database {} openable",
+                    db_path.display()
+                )));
+                match db.schema_version() {
+                    Ok(v) if v == crate::db::SCHEMA_VERSION => {}
+                    Ok(v) => checks.push(
+                        Check::warn(format!(
+                            "database schema version {v}, but this build \
+                             expects {} — the db was written by another \
+                             mad-orchestra version",
+                            crate::db::SCHEMA_VERSION
+                        ))
+                        .with_fix(
+                            "use the mad-orchestra version that owns this db, \
+                             or run `mad-orchestra reset` (after backing up) \
+                             to recreate it with the current schema",
+                        ),
+                    ),
+                    Err(e) => {
+                        checks.push(Check::warn(format!("could not read schema version: {e:#}")))
+                    }
+                }
+            }
             Err(e) => checks.push(Check::error(format!("database: {e:#}"))),
         }
     } else {
@@ -435,6 +456,56 @@ stages = ["manager"]
         let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn schema_drift_warns_with_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        let db_path = dir.path().join("orchestra.db");
+        let db = crate::Db::open(&db_path).unwrap();
+        drop(db);
+        // Simulate a db written by another mad-orchestra version.
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "UPDATE schema_meta SET value = '99' WHERE key = 'version'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let drift = checks
+            .iter()
+            .find(|c| c.severity == Severity::Warn && c.message.contains("schema version 99"));
+        let drift = drift.expect("no schema-drift warning in {checks:?}");
+        assert!(
+            drift
+                .fix
+                .as_deref()
+                .is_some_and(|f| f.contains("mad-orchestra reset")),
+            "drift warning needs an actionable hint: {drift:?}"
+        );
+        // The db still opens fine — drift is a warning, not an error.
+        assert!(
+            !checks.iter().any(|c| c.severity == Severity::Error),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn matching_schema_version_is_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        let db = crate::Db::open(&dir.path().join("orchestra.db")).unwrap();
+        assert_eq!(db.schema_version().unwrap(), crate::db::SCHEMA_VERSION);
+        drop(db);
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("schema version") && c.severity != Severity::Ok),
+            "{checks:?}"
+        );
     }
 
     #[test]

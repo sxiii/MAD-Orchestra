@@ -263,6 +263,10 @@ are listed at the bottom.
       external tools can tie a dump to its db schema — CLI `export` and
       `GET /export` both carry it (kept under `--tokens-only` too)
       (2026-12-12) (2026-12-12)
+- [x] `doctor` schema-drift warning — flag when the `schema_meta` version in
+      the db differs from the version the code expects; expected version is now
+      the `db::SCHEMA_VERSION` constant stamped at init; warning carries a
+      fix hint, tests cover drift + match (2026-12-12)
 
 ## Deferred (by design)
 
@@ -290,8 +294,12 @@ are listed at the bottom.
       instead of an absolute cutoff (pairs with `--dry-run`/`--json`)
 - [ ] `db backup <path>` — consistent offline copy via the SQLite online
       backup API (rusqlite `backup`) for safe archiving before maintenance
-- [ ] `doctor` schema-drift warning — flag when the `schema_meta` version in
-      the db differs from the version the code expects (currently 1)
 - [ ] `POST /api/run` with `"dry_run": true` — return the resolved plan as
       JSON without starting; a UI "preview" button beside Start
+- [ ] `mad-orchestra init` — scaffold a fresh project (project.toml + a
+      minimal agents/manager skeleton) so a new repo can pass `doctor`
+- [ ] `run --json-summary <file>` — write the `PipelineReport` as JSON after
+      a run for CI artifacts (benchmarks, scores, exit status)
+- [ ] `doctor` check for stale db locks/WAL left behind by a crashed process
+      (probe write access, hint at `db maintain` or removing `-wal`/`-shm`)
 

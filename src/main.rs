@@ -238,6 +238,9 @@ async fn cmd_run(project: &Path, base_url: Option<String>) -> Result<()> {
     for role in cfg.unused_agents() {
         tracing::warn!("[agents] entry `{role}` is not used by any chain stage (dead config)");
     }
+    for node in cfg.unused_nodes() {
+        tracing::warn!("[nodes] entry `{node}` is not selected by any agent (dead config)");
+    }
     let workspace = workspace_for(project)?;
     let store = AgentStore::load(&workspace.join("agents"), &cfg)?;
     for role in store.unknown_stage_roles(&cfg) {

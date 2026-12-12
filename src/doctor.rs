@@ -106,6 +106,16 @@ pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
         )));
     }
 
+    let unused_nodes = cfg.unused_nodes();
+    if unused_nodes.is_empty() {
+        checks.push(Check::ok("no unused [nodes] entries"));
+    } else {
+        checks.push(Check::warn(format!(
+            "unused [nodes] entries (not selected by any agent): {}",
+            unused_nodes.join(", ")
+        )));
+    }
+
     let db_path = workspace.join("orchestra.db");
     if db_path.exists() {
         match crate::Db::open(&db_path) {
@@ -158,6 +168,15 @@ pub fn validate(project: &Path) -> Result<Vec<Check>> {
         checks.push(Check::warn(format!(
             "unused [agents] entries (not in any chain stage): {}",
             unused.join(", ")
+        )));
+    }
+    let unused_nodes = cfg.unused_nodes();
+    if unused_nodes.is_empty() {
+        checks.push(Check::ok("no unused [nodes] entries"));
+    } else {
+        checks.push(Check::warn(format!(
+            "unused [nodes] entries (not selected by any agent): {}",
+            unused_nodes.join(", ")
         )));
     }
     checks.push(Check::ok(
@@ -268,6 +287,33 @@ stages = ["manager"]
     }
 
     #[test]
+    fn unused_node_entry_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("agents/manager")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "# Manager\n").unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\n\
+             [nodes.box3]\nbase_url = \"http://10.0.0.3:8080/v1\"\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.severity == Severity::Warn && c.message.contains("box3")),
+            "{checks:?}"
+        );
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("no unused [nodes]")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
     fn missing_agent_dir_is_error() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -370,6 +416,25 @@ stages = ["manager"]
             checks
                 .iter()
                 .any(|c| c.severity == Severity::Warn && c.message.contains("zombie")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn validate_warns_on_unused_node_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\n\
+             [nodes.box3]\nbase_url = \"http://10.0.0.3:8080/v1\"\n",
+        )
+        .unwrap();
+        let checks = validate(&dir.path().join("project.toml")).unwrap();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.severity == Severity::Warn && c.message.contains("box3")),
             "{checks:?}"
         );
     }

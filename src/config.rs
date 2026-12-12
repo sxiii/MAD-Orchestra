@@ -256,6 +256,21 @@ impl ProjectConfig {
             .collect()
     }
 
+    /// Names under `[nodes]` that no agent selects (dead config, worth
+    /// warning about — like [`unused_agents`](Self::unused_agents)).
+    pub fn unused_nodes(&self) -> Vec<String> {
+        let used: std::collections::HashSet<String> = self
+            .agents
+            .values()
+            .filter_map(|sel| sel.node.clone())
+            .collect();
+        self.nodes
+            .keys()
+            .filter(|name| !used.contains(*name))
+            .cloned()
+            .collect()
+    }
+
     /// Variant selected for `role` (None if the agent has no selection).
     pub fn variant_of(&self, role: &str) -> Option<&str> {
         self.agents.get(role)?.variant.as_deref()
@@ -542,6 +557,46 @@ variant = "task-driven"
         )
         .unwrap();
         assert!(cfg.unused_agents().is_empty());
+    }
+
+    #[test]
+    fn flags_unused_nodes() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager"]
+[agents.manager]
+node = "box2"
+[nodes.box2]
+base_url = "http://10.0.0.2:8080/v1"
+[nodes.box3]
+base_url = "http://10.0.0.3:8080/v1"
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.unused_nodes(), vec!["box3".to_string()]);
+    }
+
+    #[test]
+    fn no_unused_nodes_when_all_referenced() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager"]
+[agents.manager]
+node = "box2"
+[nodes.box2]
+base_url = "http://10.0.0.2:8080/v1"
+"#,
+        )
+        .unwrap();
+        assert!(cfg.unused_nodes().is_empty());
     }
 
     #[test]

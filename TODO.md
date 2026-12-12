@@ -43,6 +43,9 @@ are listed at the bottom.
       stores `prompt_tokens`/`completion_tokens`) (2026-12-12)
 - [x] `show --tokens` — reuse the `runs` token suffix (per-run `(tok p/c)` +
       total line) in the `show` output (2026-12-12)
+- [x] Lint `[nodes]` entries no agent references (dead node config, like
+      `unused_agents`) — `ProjectConfig::unused_nodes`, doctor/validate warn,
+      `run` logs (2026-12-12)
 
 ## Deferred (by design)
 
@@ -72,9 +75,9 @@ are listed at the bottom.
 - [ ] `--since <iteration|date>` time-window filter for `runs`/`notes`
       listings and the matching API params.
 - [ ] `doctor`/`validate` `--json` output for CI dashboards.
-- [ ] Lint `[nodes]` entries no agent references (dead node config, like
-      `unused_agents`).
 - [ ] `run --dry-run` — print the resolved chain, agents, variants, and node
       assignments without touching the engine or DB.
 - [ ] Env-var overrides for `[model] base_url` / `api_key` (e.g. `MAD_BASE_URL`,
       `MAD_API_KEY`) so secrets stay out of project.toml.
+- [ ] Reject duplicate roles within a single stage group (e.g.
+      `["manager", "manager"]`) at config validation.

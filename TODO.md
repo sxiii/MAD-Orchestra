@@ -308,6 +308,11 @@ are listed at the bottom.
       precedence over the env, missing/empty file is a hard error so an
       explicit token request never silently disables auth (`resolve_ui_token`;
       e2e test `serve_token_file_gates_api`) (2026-12-13)
+- [x] `serve --json-logs` — structured JSON log output for the control plane
+      (incl. the per-request log), parity with `run --json-logs`; subprocess
+      tests cover both the JSON and plain formats
+      (`serve_json_logs_emits_json_lines`, `serve_plain_logs_are_not_json`)
+      (2026-12-13)
 
 ## Deferred (by design)
 
@@ -370,5 +375,7 @@ are listed at the bottom.
 - [ ] `serve --max-body-bytes <n>` — reject oversized request bodies (the
       write endpoints — config editor, notes, run options — are the only
       JSON-body routes; bounds memory on exposed binds)
-- [ ] `serve --json-logs` — parity with `run --json-logs` for the daemon,
-      so control-plane logs can feed the same CI dashboards
+- [ ] `export --scores-only` — section filter parity for the scores section
+      (alongside `--tokens-only`/`--notes-only`/`--runs-only`)
+- [ ] `serve` prints the actually-bound port when `--addr` uses port 0
+      (`127.0.0.1:0`), so scripts can discover the ephemeral port

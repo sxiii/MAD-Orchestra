@@ -88,7 +88,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `MAD_UI_TOKEN` or `serve --token-file <path>` (the file wins; trimmed
   contents, missing/empty file is an error), sent as a Bearer header or
   `?token=` for EventSource, compared in constant time) when set; a
-  non-loopback bind without a token warns.
+  non-loopback bind without a token warns. `serve --json-logs` switches the
+  control-plane logs (including the per-request log) to structured JSON,
+  parity with `run --json-logs`.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration), a `schema_version` stamp from the db's `schema_meta` table, a

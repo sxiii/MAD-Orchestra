@@ -77,6 +77,9 @@ are listed at the bottom.
       exit on a corrupt db
 - [x] `db stats` — db file size + per-table row counts via `Db::table_counts`
       (2026-12-12) (2026-12-12)
+- [x] `db stats --json` — machine-readable stats output (`db_path`,
+      `db_file_bytes`, `tables` map); `--json` rejected for non-stats actions
+      (2026-12-12)
 
 ## Deferred (by design)
 
@@ -113,8 +116,6 @@ are listed at the bottom.
       always dumps the whole db; use the listing commands for narrow views.
 - [ ] `show`: score trend line — when scores exist for several iterations,
       print the delta vs the previous iteration.
-- [ ] `db` subcommand: `vacuum`/`integrity-check` maintenance on the SQLite
-      file after long runs.
 - [ ] `export --since <iteration>` — cumulative dump from an iteration onward
       (generalizes `--iteration`).
 - [ ] `runs --sort <field>` — order the listing by tokens/role instead of the
@@ -125,6 +126,14 @@ are listed at the bottom.
       `/runs?limit=&offset=`) to catch slow-scan regressions.
 - [ ] `run --stop-on-error` — halt the pipeline on the first failed stage
       instead of continuing (useful for debugging).
-- [ ] `db stats --json` — machine-readable stats output for scripting/CI.
 - [ ] Auto-vacuum option — run `VACUUM` automatically after `reset` or at the
       end of a long `run` when the db file grew past a threshold.
+- [ ] `doctor --strict` / `validate --strict` — treat lint warnings as errors
+      (non-zero exit) so CI can gate on them explicitly.
+- [ ] `export` should include a `pipeline` section (resolved chain stages and
+      iteration count) so dumps are self-describing.
+- [ ] `runs --failed` should also include retries that eventually succeeded
+      (currently only terminal failures) — clarify in `--help` or add
+      `--ever-failed`.
+- [ ] Widen `db stats --json` idea: add `page_count`/`freelist_count` (via
+      `PRAGMA page_count`) to help judge when vacuum is worthwhile.

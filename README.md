@@ -65,7 +65,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 - **DB maintenance** — `mad-orchestra db vacuum` reclaims free pages (reports
   file size before/after); `mad-orchestra db integrity-check` runs SQLite's
   `PRAGMA integrity_check` and exits non-zero if the database is unhealthy;
-  `mad-orchestra db stats` prints the db file size and per-table row counts.
+  `mad-orchestra db stats` prints the db file size and per-table row counts
+  (`--json` emits a machine-readable object).
 
 ## Try it in 30 seconds (no GPU needed)
 

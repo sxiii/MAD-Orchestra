@@ -88,6 +88,42 @@ fn stats_reports_size_and_row_counts() {
 }
 
 #[test]
+fn stats_json_reports_machine_readable_output() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["db", "stats", "--json", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra db stats --json");
+    assert!(
+        out.status.success(),
+        "stats --json failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let value: serde_json::Value =
+        serde_json::from_str(stdout.trim()).expect("stdout is valid JSON");
+    assert!(value["db_file_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(value["tables"]["runs"].as_i64().unwrap(), 1);
+    assert_eq!(value["tables"]["notes"].as_i64().unwrap(), 0);
+    assert_eq!(value["tables"]["schema_meta"].as_i64().unwrap(), 1);
+    assert!(value["db_path"].as_str().unwrap().contains("orchestra.db"));
+}
+
+#[test]
+fn json_flag_rejected_for_non_stats_actions() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["db", "vacuum", "--json", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra db vacuum --json");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("db stats"), "stderr: {stderr}");
+}
+
+#[test]
 fn unknown_action_is_rejected() {
     let dir = scaffold();
     let out = db_cmd(dir.path(), "defragment");

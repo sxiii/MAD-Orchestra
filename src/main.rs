@@ -17,7 +17,7 @@ struct Cli {
 }
 
 /// Maintenance actions for the `db` subcommand.
-#[derive(clap::ValueEnum, Clone, Copy)]
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq)]
 enum DbAction {
     /// Rebuild the database file to reclaim free pages (`VACUUM`).
     Vacuum,
@@ -143,13 +143,17 @@ enum Command {
     },
     /// Maintain the project database: `vacuum` reclaims free pages,
     /// `integrity-check` runs SQLite's PRAGMA integrity_check, `stats` shows
-    /// the db file size and per-table row counts.
+    /// the db file size and per-table row counts (`--json` for stats emits a
+    /// machine-readable object instead).
     Db {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
         /// Maintenance action to perform.
         action: DbAction,
+        /// Emit JSON instead of the human-readable output (`db stats` only).
+        #[arg(long)]
+        json: bool,
     },
     /// Validate project.toml only (parse + lint; no agents/, db, or engine).
     Validate {
@@ -260,7 +264,11 @@ async fn run() -> Result<()> {
             out.as_deref(),
         ),
         Command::Reset { project } => cmd_reset(&project),
-        Command::Db { project, action } => cmd_db(&project, action),
+        Command::Db {
+            project,
+            action,
+            json,
+        } => cmd_db(&project, action, json),
         Command::Validate { project } => cmd_validate(&project),
         Command::Doctor { project, no_engine } => cmd_doctor(&project, !no_engine),
         Command::Serve { project, addr } => {
@@ -807,7 +815,10 @@ fn report_checks(checks: &[mad_orchestra::doctor::Check]) -> Result<()> {
 
 /// Run database maintenance: VACUUM (report file size before/after) or
 /// PRAGMA integrity_check (exit non-zero when the db reports a problem).
-fn cmd_db(project: &Path, action: DbAction) -> Result<()> {
+fn cmd_db(project: &Path, action: DbAction, json: bool) -> Result<()> {
+    if json && action != DbAction::Stats {
+        anyhow::bail!("--json is only supported for `db stats`");
+    }
     let db_path = db_path_for(project)?;
     let db = mad_orchestra::Db::open(&db_path)?;
     match action {
@@ -831,9 +842,24 @@ fn cmd_db(project: &Path, action: DbAction) -> Result<()> {
         }
         DbAction::Stats => {
             let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
-            println!("db file: {}", human_bytes(size));
-            for (table, count) in db.table_counts()? {
-                println!("{table}: {count}");
+            if json {
+                let mut tables = serde_json::Map::new();
+                for (table, count) in db.table_counts()? {
+                    tables.insert(table.to_string(), serde_json::json!(count));
+                }
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "db_path": db_path.display().to_string(),
+                        "db_file_bytes": size,
+                        "tables": tables,
+                    }))?
+                );
+            } else {
+                println!("db file: {}", human_bytes(size));
+                for (table, count) in db.table_counts()? {
+                    println!("{table}: {count}");
+                }
             }
         }
     }

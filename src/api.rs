@@ -194,6 +194,8 @@ pub struct RunQuery {
     pub offset: Option<usize>,
     /// Cumulative window: runs from this iteration onward.
     pub since: Option<u32>,
+    /// Case-insensitive substring of the run summary or error message.
+    pub search: Option<String>,
     /// `true` adds a `total` field: the unpaginated match count for paging
     /// consumers (same semantics as the CLI `runs --total`).
     pub total: Option<bool>,
@@ -383,6 +385,7 @@ async fn runs(
         limit: q.limit,
         offset: q.offset,
         since: q.since,
+        search: q.search.as_deref(),
         ..Default::default()
     };
     let runs = state

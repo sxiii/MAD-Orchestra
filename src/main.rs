@@ -159,6 +159,9 @@ enum Command {
         /// Sort order for the listing (applied after `--limit`/`--offset`).
         #[arg(long, value_enum, default_value = "id")]
         sort: RunSort,
+        /// Case-insensitive substring of the run summary or error message.
+        #[arg(long)]
+        search: Option<String>,
         /// Keep only the newest N matches.
         #[arg(long)]
         limit: Option<usize>,
@@ -399,6 +402,7 @@ async fn run(cli: Cli) -> Result<()> {
             ever_failed,
             since,
             sort,
+            search,
             limit,
             offset,
             json,
@@ -413,6 +417,7 @@ async fn run(cli: Cli) -> Result<()> {
                 ever_failed,
                 since,
                 sort,
+                search: search.as_deref(),
                 limit,
                 offset,
                 json,
@@ -1033,6 +1038,7 @@ struct RunsArgs<'a> {
     ever_failed: bool,
     since: Option<u32>,
     sort: RunSort,
+    search: Option<&'a str>,
     limit: Option<usize>,
     offset: Option<usize>,
     json: bool,
@@ -1050,6 +1056,7 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
         failed: if args.failed { Some(true) } else { None },
         ever_failed: args.ever_failed,
         since: args.since,
+        search: args.search,
         limit: args.limit,
         offset: args.offset,
     };

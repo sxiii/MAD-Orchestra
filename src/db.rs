@@ -125,6 +125,9 @@ pub struct RunFilter<'a> {
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
     pub offset: Option<usize>,
+    /// Case-insensitive substring of the run summary or error message
+    /// (ASCII case-insensitivity; LIKE wildcards in the needle are escaped).
+    pub search: Option<&'a str>,
 }
 
 /// WHERE-clause builder shared by [`Db::query_runs`] and
@@ -158,6 +161,12 @@ fn run_conds(filter: &RunFilter<'_>) -> (Vec<String>, Vec<String>) {
     if let Some(since) = filter.since {
         conds.push("iteration >= ?".to_string());
         params.push(since.to_string());
+    }
+    if let Some(search) = filter.search.filter(|s| !s.is_empty()) {
+        let pattern = format!("%{}%", escape_like(search));
+        conds.push("(summary LIKE ? ESCAPE '\\' OR error LIKE ? ESCAPE '\\')".to_string());
+        params.push(pattern.clone());
+        params.push(pattern);
     }
     (conds, params)
 }
@@ -1798,6 +1807,101 @@ mod tests {
         // Empty needle is a no-op.
         let empty = db
             .query_notes(&NoteFilter {
+                search: Some(""),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(empty.len(), 3);
+    }
+
+    fn run_result(summary: &str) -> AgentResult {
+        AgentResult {
+            summary: summary.into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        }
+    }
+
+    #[test]
+    fn query_runs_search() {
+        let db = Db::open_memory().unwrap();
+        db.insert_run(
+            1,
+            0,
+            "manager",
+            None,
+            Ok(&run_result("planned the build")),
+            None,
+        )
+        .unwrap();
+        db.insert_run(1, 1, "developer", None, Err("compile boom"), None)
+            .unwrap();
+        db.insert_run(
+            2,
+            0,
+            "tester",
+            None,
+            Ok(&run_result("all tests green")),
+            None,
+        )
+        .unwrap();
+
+        // Case-insensitive substring of the summary.
+        let hits = db
+            .query_runs(&RunFilter {
+                search: Some("BUILD"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].summary, "planned the build");
+
+        // Error messages match too.
+        let errs = db
+            .query_runs(&RunFilter {
+                search: Some("BOOM"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].error.as_deref(), Some("compile boom"));
+
+        // Search combines with other filters.
+        let combo = db
+            .query_runs(&RunFilter {
+                search: Some("test"),
+                failed: Some(false),
+                iteration: Some(2),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(combo.len(), 1);
+        assert_eq!(combo[0].role, "tester");
+
+        // LIKE wildcards in the needle are literal, not patterns.
+        let wild = db
+            .query_runs(&RunFilter {
+                search: Some("%"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(wild.is_empty());
+
+        // count_runs honors search the same way.
+        let total = db
+            .count_runs(&RunFilter {
+                search: Some("e"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(total, 3);
+
+        // Empty needle is a no-op.
+        let empty = db
+            .query_runs(&RunFilter {
                 search: Some(""),
                 ..Default::default()
             })

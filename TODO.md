@@ -271,6 +271,10 @@ are listed at the bottom.
       filter for the `notes` listing (`NoteFilter::search` + `escape_like`
       wildcard escaping, honored by `count_notes`) and the matching `?search=`
       API param; db/CLI/API tests (2026-12-12)
+- [x] `runs --search <substr>` — case-insensitive summary/error substring
+      filter for the `runs` listing (`RunFilter::search` + `escape_like`,
+      honored by `count_runs`) and the matching `?search=` API param;
+      db/CLI/API tests (2026-12-12)
 
 ## Deferred (by design)
 
@@ -281,10 +285,10 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] `runs --search <substr>` — summary/error substring filter mirroring
-      `notes --search` (RunFilter + `?search=` API param)
 - [ ] UI: search input in the notes browser backed by `?search=`, with the
       needle preserved across Prev/Next pagination
+- [ ] UI: search input in the runs browser backed by the new `/runs?search=`,
+      same pagination-needle pattern
 - [ ] `doctor` check for PLAN.md/STATE.md missing or untracked in a git
       workspace (snapshot mode would commit nothing silently)
 - [ ] `--quiet` global flag — suppress info-level CLI logs for CI usage

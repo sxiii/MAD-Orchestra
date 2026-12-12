@@ -236,6 +236,24 @@ fn serve_serves_health_runs_notes_scores_over_http() {
     assert_eq!(runs[0]["role"], "developer");
     assert_eq!(runs[0]["error"], "boom");
 
+    // /runs?search= is a case-insensitive summary/error substring filter.
+    let body: serde_json::Value = client
+        .get(format!("{base}/runs?search=BOOM"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let runs = body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["role"], "developer");
+    let body: serde_json::Value = client
+        .get(format!("{base}/runs?search=nope"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["runs"].as_array().unwrap().len(), 0);
+
     // /notes?to=developer matches the addressed note.
     let body: serde_json::Value = client
         .get(format!("{base}/notes?to=developer"))

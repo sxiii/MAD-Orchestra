@@ -46,7 +46,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   as drafts for human review (never auto-added to the chain).
 - **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores`, and
   `/export` over Axum, with every request logged (method, path, status).
-  `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?since=`, `?limit=`,
+  `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?since=`, `?search=`, `?limit=`,
   `?offset=`, `?total=`; `/notes` accepts `?to=`, `?from=`, `?iteration=`,
   `?since=`, `?search=`, `?limit=`, `?offset=`, `?total=`; `/scores` accepts `?role=`,
   `?iteration=`, `?limit=`, `?offset=` (same filter semantics as the
@@ -106,7 +106,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   (with `--offset` for pagination); `--json` emits a machine-readable array,
   or `{"total": N, "items": [...]}` with `--total` for paging consumers.
 - **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
-  by `--role`, `--iteration`, `--failed`, `--since`, and `--limit` (with
+  by `--role`, `--iteration`, `--failed`, `--since`, `--search` (summary/error
+  substring), and `--limit` (with
   `--offset` for pagination); `--ever-failed` also includes retries that
   eventually succeeded; `--sort tokens|role` reorders the listing; `--json`
   emits a machine-readable array (or `--total`-wrapped object); `--tokens`

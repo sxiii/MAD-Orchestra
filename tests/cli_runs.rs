@@ -201,3 +201,47 @@ fn runs_tokens_flag_appends_usage_and_total() {
     assert!(stdout.contains("no runs match the filters"));
     assert!(!stdout.contains("total tokens"));
 }
+
+#[test]
+fn runs_search_filters_summaries_and_errors() {
+    let dir = scaffold();
+
+    // Case-insensitive substring of the error message.
+    let stdout = runs_cmd(dir.path(), &["--json", "--search", "BOOM"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = runs.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["role"], "developer");
+
+    // Search combines with other filters (no match here: ok runs only).
+    let stdout = runs_cmd(dir.path(), &["--json", "--search", "boom", "--failed"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+    let stdout = runs_cmd(dir.path(), &["--json", "--search", "boom"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+
+    // A needle that matches nothing returns an empty listing.
+    let stdout = runs_cmd(dir.path(), &["--json", "--search", "nope"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(runs.as_array().unwrap().len(), 0);
+
+    // LIKE wildcards in the needle are literal, not patterns.
+    let stdout = runs_cmd(dir.path(), &["--json", "--search", "%"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(runs.as_array().unwrap().len(), 0);
+
+    // --total honors search: the unpaginated match count.
+    let stdout = runs_cmd(
+        dir.path(),
+        &["--json", "--search", "oom", "--total", "--limit", "1"],
+    );
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    // Summaries are "s"/"s"/error "boom": only "boom" contains "oom".
+    assert_eq!(v["total"], 1);
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+
+    // Human listing: empty result set message.
+    let stdout = runs_cmd(dir.path(), &["--search", "nope"]);
+    assert!(stdout.contains("no runs match the filters"));
+}

@@ -299,6 +299,10 @@ are listed at the bottom.
       (client-side after pagination; chronological default, reverse-
       chronological `iteration`, alphabetical-by-recipient `to`); CLI test
       `notes_sort_orders_listings` (2026-12-13)
+- [x] `scores --sort <id|iteration|score>` ordering, mirroring `runs --sort`
+      and `notes --sort` (client-side after pagination; newest-first
+      default, oldest-iteration-first `iteration`, highest-first `score`);
+      CLI test `scores_sort_orders_listings` (2026-12-13)
 
 ## Deferred (by design)
 
@@ -352,10 +356,10 @@ are listed at the bottom.
       reproducible dumps (golden-file tests / diffable exports)
 - [ ] `serve --cors <origin>` — opt-in `Access-Control-Allow-Origin` header so
   a separately-hosted UI can call the API without a proxy
-- [ ] `scores --sort <id|iteration|score>` ordering, mirroring `runs --sort`
-      and `notes --sort`
 - [ ] `serve --read-only` — disable the `/api/*` write endpoints (run/config/
       agents/notes/maintenance/reset) for monitor-only deployments
 - [ ] `run --stage-timeout <secs>` — per-stage timeout so one hung agent
       doesn't stall the whole chain
+- [ ] API `?sort=` param parity for `/runs`, `/notes`, `/scores` — same
+      sort enums as the CLI `--sort` flags, for UI/API consumers
 

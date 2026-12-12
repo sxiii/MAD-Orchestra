@@ -119,7 +119,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   appends per-run prompt/completion usage plus a total line.
 - **Score browsing** — `mad-orchestra scores` lists DB scores read-only,
   filterable by `--role`, `--iteration`, and `--limit` (with `--offset` for
-  pagination); `--json` emits a machine-readable array, or
+  pagination); `--sort id|iteration|score` reorders the listing (newest
+  first by default); `--json` emits a machine-readable array, or
   `{"total": N, "items": [...]}` with `--total` for paging consumers.
 - **Run/score overview** — `mad-orchestra show` prints runs, notes, and
   scores, narrowed by `--role`/`--iteration` when given; scores show a trend

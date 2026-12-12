@@ -91,6 +91,54 @@ fn scores_json_total_wraps_page() {
 }
 
 #[test]
+fn scores_sort_orders_listings() {
+    let dir = scaffold();
+
+    // Default is newest-first; --sort id matches it.
+    let stdout = scores_cmd(dir.path(), &["--json", "--sort", "id"]);
+    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let ids: Vec<i64> = scores
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![3, 2, 1]);
+
+    // --sort iteration is oldest-iteration-first, newest score first
+    // within an iteration (ids: 1=iter1 manager, 2=iter1 developer, 3=iter2).
+    let stdout = scores_cmd(dir.path(), &["--json", "--sort", "iteration"]);
+    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let ids: Vec<i64> = scores
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![2, 1, 3]);
+
+    // --sort score is highest-score-first, newest first on ties.
+    let stdout = scores_cmd(dir.path(), &["--json", "--sort", "score"]);
+    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let ordered: Vec<(f64, i64)> = scores
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["score"].as_f64().unwrap(), s["id"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(ordered, vec![(0.9, 3), (0.7, 2), (0.5, 1)]);
+
+    // Text mode honors the sort too.
+    let out = scores_cmd(dir.path(), &["--sort", "score"]);
+    let first_score_pos = out.find("0.90").expect("top score present");
+    let last_score_pos = out.rfind("0.50").expect("bottom score present");
+    assert!(
+        first_score_pos < last_score_pos,
+        "highest score printed first: {out}"
+    );
+}
+
+#[test]
 fn scores_text_output_and_empty() {
     let dir = scaffold();
     let stdout = scores_cmd(dir.path(), &[]);

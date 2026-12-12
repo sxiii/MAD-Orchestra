@@ -47,6 +47,18 @@ enum RunSort {
     Role,
 }
 
+/// Sort order for the `scores` listing.
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq, Default)]
+enum ScoreSort {
+    /// Default: newest first (matches the db listing order).
+    #[default]
+    Id,
+    /// Oldest iteration first; newest score first within an iteration.
+    Iteration,
+    /// Highest score first; newest first on ties.
+    Score,
+}
+
 /// Sort order for the `notes` listing.
 #[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq, Default)]
 enum NoteSort {
@@ -205,6 +217,9 @@ enum Command {
         /// Only scores from this iteration.
         #[arg(long)]
         iteration: Option<u32>,
+        /// Sort order for the listing (applied after `--limit`/`--offset`).
+        #[arg(long, value_enum, default_value = "id")]
+        sort: ScoreSort,
         /// Keep only the newest N matches.
         #[arg(long)]
         limit: Option<usize>,
@@ -460,6 +475,7 @@ async fn run(cli: Cli) -> Result<()> {
             project,
             role,
             iteration,
+            sort,
             limit,
             offset,
             json,
@@ -469,6 +485,7 @@ async fn run(cli: Cli) -> Result<()> {
             &ScoresArgs {
                 role: role.as_deref(),
                 iteration,
+                sort,
                 limit,
                 offset,
                 json,
@@ -1221,6 +1238,7 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
 struct ScoresArgs<'a> {
     role: Option<&'a str>,
     iteration: Option<u32>,
+    sort: ScoreSort,
     limit: Option<usize>,
     offset: Option<usize>,
     json: bool,
@@ -1237,7 +1255,16 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
         limit: args.limit,
         offset: args.offset,
     };
-    let scores = db.query_scores(&filter)?;
+    let mut scores = db.query_scores(&filter)?;
+    match args.sort {
+        ScoreSort::Id => {}
+        ScoreSort::Iteration => {
+            scores.sort_by(|a, b| a.iteration.cmp(&b.iteration).then(b.id.cmp(&a.id)))
+        }
+        ScoreSort::Score => {
+            scores.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.id.cmp(&a.id)))
+        }
+    }
     if args.json {
         if args.total {
             let total = db.count_scores(&filter)?;

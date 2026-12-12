@@ -28,6 +28,7 @@ are listed at the bottom.
 - [x] `mad-orchestra notes` — read-only note listing with `--to/--from/--iteration/--limit`
       filters (2026-12-12)
 - [x] `mad-orchestra notes --json` — machine-readable note output from the CLI (2026-12-12)
+- [x] `export --pretty/--compact` flag and `--out <file>` for the JSON dump (2026-12-12)
 
 ## Deferred (by design)
 
@@ -47,7 +48,7 @@ are listed at the bottom.
       `?role=`, `?failed=`), reusing `Db::query_notes`-style filters.
 - [ ] `mad-orchestra runs` — filtered run listing (`--role`, `--iteration`,
       `--failed`), mirroring the `notes` filters.
-- [ ] `export --pretty/--compact` flag and `--out <file>` for the JSON dump.
+
 - [ ] Graceful SIGINT during `run`: stop after the current stage, keep committed state.
 - [ ] Warn (not fail) when a chain stage references an unknown agent role.
 - [ ] Shell completions via `clap_complete` (`mad-orchestra completions <shell>`).

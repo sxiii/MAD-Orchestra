@@ -65,6 +65,15 @@ enum Command {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
+        /// Pretty-printed JSON (the default).
+        #[arg(long, conflicts_with = "compact")]
+        pretty: bool,
+        /// Single-line JSON.
+        #[arg(long, conflicts_with = "pretty")]
+        compact: bool,
+        /// Write the JSON to this file instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Wipe the database and STATE.md for a fresh run (PLAN.md is kept).
     Reset {
@@ -119,7 +128,12 @@ async fn run() -> Result<()> {
             limit,
             json,
         } => cmd_notes(&project, to, from, iteration, limit, json),
-        Command::Export { project } => cmd_export(&project),
+        Command::Export {
+            project,
+            compact,
+            out,
+            ..
+        } => cmd_export(&project, compact, out.as_deref()),
         Command::Reset { project } => cmd_reset(&project),
         Command::Doctor { project, no_engine } => cmd_doctor(&project, !no_engine),
         Command::Serve { project, addr } => {
@@ -330,9 +344,21 @@ fn cmd_notes(
     Ok(())
 }
 
-fn cmd_export(project: &Path) -> Result<()> {
+fn cmd_export(project: &Path, compact: bool, out: Option<&Path>) -> Result<()> {
     let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
-    println!("{}", serde_json::to_string_pretty(&db.export_json()?)?);
+    let value = db.export_json()?;
+    let text = if compact {
+        serde_json::to_string(&value)?
+    } else {
+        serde_json::to_string_pretty(&value)?
+    };
+    match out {
+        Some(path) => {
+            std::fs::write(path, format!("{text}\n"))
+                .with_context(|| format!("writing export to {}", path.display()))?;
+        }
+        None => println!("{text}"),
+    }
     Ok(())
 }
 

@@ -33,7 +33,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   as drafts for human review (never auto-added to the chain).
 - **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores` over Axum.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, and scores for
-  external tooling.
+  external tooling; pretty by default (`--compact` for one line), `--out <file>`
+  writes to a file instead of stdout.
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
   filterable by `--to`, `--from`, `--iteration`, and `--limit`; `--json`
   emits a machine-readable array.

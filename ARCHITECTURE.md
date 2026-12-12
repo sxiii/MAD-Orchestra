@@ -82,8 +82,8 @@ project.toml                  # per-project chain + chosen variants
   confirm-gated `POST /api/reset` (API-safe: wipes rows, keeps the file and
   connection valid).
 - **Auth** — `/api/*` is gated by `MAD_UI_TOKEN` (Bearer header or `?token=`
-  for EventSource, which cannot set headers); a non-loopback bind without a
-  token warns.
+  for EventSource, which cannot set headers), compared in constant time
+  (`subtle`); a non-loopback bind without a token warns.
 - **UI** — the control center is a separate Leptos CSR crate (`ui/`, wasm32,
   no SSR): dark theme, dashboard with live SSE log and run options, config
   and agents editors, paginated runs/notes browsing, score-trend sparkline,

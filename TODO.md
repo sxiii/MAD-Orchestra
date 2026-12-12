@@ -235,6 +235,15 @@ are listed at the bottom.
 - [x] ARCHITECTURE.md: documented the control plane (in-process runner,
       event flow, write endpoints, auth, UI) (2026-12-12)
 
+- [x] Constant-time API token comparison (`subtle::ConstantTimeEq` via
+      `token_matches`; query tokens now parsed as key/value pairs instead of
+      exact string match) (2026-12-12)
+- [x] UI: expandable per-run rows — click toggles full details (variant,
+      prompt/completion tokens, summary, error) without leaving the table
+      (2026-12-12)
+- [x] `POST /api/notes` — manually inject a note (to/body/from, lands on the
+      current iteration); UI note composer in the data view (2026-12-12)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -244,9 +253,6 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] Constant-time token comparison in the API auth middleware (timing-safe
-      compare instead of string equality).
-- [ ] UI: expandable per-run rows (full summary/error without leaving the
-      table).
-- [ ] `POST /api/notes` — manually inject a note to steer agents mid-run.
+- [ ] SSE: replay missed events on reconnect (`Last-Event-ID`) so a
+      reconnecting UI doesn't lose events during a run.
 

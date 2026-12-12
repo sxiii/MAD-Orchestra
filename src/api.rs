@@ -55,9 +55,17 @@ impl ApiState {
     }
 }
 
+/// Constant-time comparison of a provided credential against the expected
+/// one (timing-safe: no early exit on the first differing byte).
+fn token_matches(expected: &str, provided: &str) -> bool {
+    use subtle::ConstantTimeEq;
+    expected.as_bytes().ct_eq(provided.as_bytes()).into()
+}
+
 /// Auth for the control API: when a token is configured, `/api/*` requests
 /// must carry it as `Authorization: Bearer <token>` (or `?token=` for
-/// EventSource clients, which cannot set headers).
+/// EventSource clients, which cannot set headers). Comparison is
+/// constant-time.
 async fn require_token(
     State(state): State<Arc<ApiState>>,
     req: axum::extract::Request,
@@ -70,11 +78,12 @@ async fn require_token(
         .headers()
         .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == format!("Bearer {expected}"));
-    let query_ok = req
-        .uri()
-        .query()
-        .is_some_and(|q| q.split('&').any(|pair| pair == format!("token={expected}")));
+        .is_some_and(|v| token_matches(&format!("Bearer {expected}"), v));
+    let query_ok = req.uri().query().is_some_and(|q| {
+        q.split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .any(|(k, v)| k == "token" && token_matches(expected, v))
+    });
     if header_ok || query_ok {
         next.run(req).await
     } else {
@@ -232,6 +241,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/doctor", get(doctor_api))
         .route("/reset", post(api_reset))
         .route("/files/{name}", get(files_get))
+        .route("/notes", post(api_create_note))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_token,
@@ -1008,6 +1018,66 @@ async fn files_get(
     }
 }
 
+/// Body of `POST /api/notes`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteBody {
+    /// Target role; empty string broadcasts to the whole team.
+    to: String,
+    /// Note content (required, non-empty).
+    body: String,
+    /// Author role (default: `operator`).
+    from: Option<String>,
+}
+
+/// `POST /api/notes` — manually inject a note (steer agents mid-project).
+/// The note lands on the current iteration (the `iteration` state key, else
+/// the latest run's iteration).
+async fn api_create_note(
+    State(state): State<Arc<ApiState>>,
+    Json(body): Json<NoteBody>,
+) -> axum::response::Response {
+    if body.body.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "body must not be empty" })),
+        )
+            .into_response();
+    }
+    let db = state.db.lock().unwrap();
+    // Current iteration: the pipeline's state key, else the newest run.
+    let iteration = db
+        .get_state("iteration")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<u32>().ok())
+        .or_else(|| {
+            db.all_runs()
+                .ok()
+                .and_then(|runs| runs.first().map(|r| r.iteration))
+        })
+        .unwrap_or(0);
+    let from = body.from.as_deref().unwrap_or("operator");
+    let note = crate::types::Note {
+        to: body.to.clone(),
+        body: body.body.clone(),
+    };
+    match db.insert_notes(iteration, from, &[note]) {
+        Ok(()) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "created": true, "iteration": iteration, "from": from, "to": body.to,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+    }
+}
+
 /// `GET /api/doctor` — preflight checks (config, agents, db) as JSON; the
 /// engine probe is skipped, matching `doctor --no-engine`.
 async fn doctor_api(State(state): State<Arc<ApiState>>) -> axum::response::Response {
@@ -1426,6 +1496,62 @@ mod tests {
         )
         .await;
         assert_eq!(body["scores"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn token_matches_is_exact_and_constant_time() {
+        assert!(token_matches("secret", "secret"));
+        assert!(!token_matches("secret", "secrez"));
+        assert!(!token_matches("secret", "secrett")); // length differs
+        assert!(!token_matches("secret", ""));
+        assert!(token_matches("", ""));
+    }
+
+    #[tokio::test]
+    async fn create_note_lands_on_current_iteration() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.set_state("iteration", "3").unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: None,
+        });
+
+        // Empty body is rejected.
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/notes",
+            &[],
+            r#"{"to":"developer","body":"  "}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+
+        // A note lands on the current iteration with the default author.
+        let (status, body, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/notes",
+            &[],
+            r#"{"to":"developer","body":"focus on module X"}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CREATED);
+        assert_eq!(body["iteration"], 3);
+        assert_eq!(body["from"], "operator");
+
+        // It shows up in the read-only listing.
+        let (_, body, _) = req(state.clone(), axum::http::Method::GET, "/notes", &[], "").await;
+        let notes = body["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["body"], "focus on module X");
+        assert_eq!(notes[0]["from"], "operator");
     }
 
     #[tokio::test]

@@ -746,6 +746,12 @@ fn Data() -> impl IntoView {
     let (notes, set_notes) = signal(Vec::<Value>::new());
     let (notes_offset, set_notes_offset) = signal(0usize);
     let (notes_total, set_notes_total) = signal(0u64);
+    // Expanded run row (click a row to toggle its full details).
+    let (expanded_run, set_expanded_run) = signal(Option::<i64>::None);
+    // Manual note composer.
+    let (note_to, set_note_to) = signal(String::new());
+    let (note_body, set_note_body) = signal(String::new());
+    let (note_msg, set_note_msg) = signal(String::new());
 
     let load_dump = move || {
         let set_dump = set_dump;
@@ -792,6 +798,34 @@ fn Data() -> impl IntoView {
                 }
             }
         });
+    };
+    // Post a manual note to the current iteration, then refresh the listing.
+    let post_note = {
+        let (note_to, note_body, notes_offset) = (note_to, note_body, notes_offset);
+        let (set_note_msg, set_note_to, set_note_body, load_notes) =
+            (set_note_msg, set_note_to, set_note_body, load_notes);
+        move || {
+            let body = note_body.get();
+            if body.trim().is_empty() {
+                set_note_msg.set("note body must not be empty".into());
+                return;
+            }
+            let payload = json!({ "to": note_to.get(), "body": body });
+            let off = notes_offset.get();
+            let (set_note_msg, set_note_to, set_note_body, load_notes) =
+                (set_note_msg, set_note_to, set_note_body, load_notes);
+            spawn_local(async move {
+                match api("POST", "/api/notes", Some(&payload.to_string())).await {
+                    Ok(_) => {
+                        set_note_msg.set("note posted".into());
+                        set_note_to.set(String::new());
+                        set_note_body.set(String::new());
+                        load_notes(off);
+                    }
+                    Err(e) => set_note_msg.set(format!("failed: {e}")),
+                }
+            });
+        }
     };
     let refresh_all = move || {
         load_dump();
@@ -896,6 +930,7 @@ fn Data() -> impl IntoView {
                         each=move || runs.get()
                         key=|r| r.get("id").and_then(Value::as_i64).unwrap_or_default()
                         children=move |r| {
+                            let id = r.get("id").and_then(Value::as_i64).unwrap_or_default();
                             let ok = r.get("ok").and_then(Value::as_bool).unwrap_or(false);
                             let text = r
                                 .get("error")
@@ -903,16 +938,55 @@ fn Data() -> impl IntoView {
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string)
                                 .unwrap_or_else(|| cell(r.get("summary").unwrap_or(&Value::Null)));
+                            let (expanded_run, set_expanded_run) =
+                                (expanded_run, set_expanded_run);
+                            let variant = cell(r.get("variant").unwrap_or(&Value::Null));
+                            let summary = cell(r.get("summary").unwrap_or(&Value::Null));
+                            let error = cell(r.get("error").unwrap_or(&Value::Null));
+                            let tokens = format!(
+                                "{}/{}",
+                                cell(r.get("prompt_tokens").unwrap_or(&Value::Null)),
+                                cell(r.get("completion_tokens").unwrap_or(&Value::Null))
+                            );
+                            let dash = "—".to_string();
+                            let variant_text =
+                                if variant.is_empty() { dash.clone() } else { variant.clone() };
+                            let summary_text =
+                                if summary.is_empty() { dash } else { summary.clone() };
+                            let error_text = if error.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · error: {error}")
+                            };
                             view! {
-                                <tr>
-                                    <td class="mono">{cell(r.get("id").unwrap_or(&Value::Null))}</td>
-                                    <td class="mono">{cell(r.get("iteration").unwrap_or(&Value::Null))}</td>
-                                    <td>{cell(r.get("role").unwrap_or(&Value::Null))}</td>
-                                    <td class=if ok { "ok" } else { "fail" }>
-                                        {if ok { "ok" } else { "FAIL" }}
-                                    </td>
-                                    <td class="mono">{text}</td>
-                                </tr>
+                                <>
+                                    <tr
+                                        style="cursor:pointer"
+                                        title="click to expand"
+                                        on:click=move |_| set_expanded_run.update(|cur| {
+                                            if *cur == Some(id) {
+                                                *cur = None
+                                            } else {
+                                                *cur = Some(id)
+                                            }
+                                        })
+                                    >
+                                        <td class="mono">{cell(r.get("id").unwrap_or(&Value::Null))}</td>
+                                        <td class="mono">{cell(r.get("iteration").unwrap_or(&Value::Null))}</td>
+                                        <td>{cell(r.get("role").unwrap_or(&Value::Null))}</td>
+                                        <td class=if ok { "ok" } else { "fail" }>
+                                            {if ok { "ok" } else { "FAIL" }}
+                                        </td>
+                                        <td class="mono">{text}</td>
+                                    </tr>
+                                    <Show when=move || expanded_run.get() == Some(id)>
+                                        <tr>
+                                            <td colspan="5" class="mono dim">
+                                                {format!("variant: {variant_text} · tokens (p/c): {tokens} · summary: {summary_text}{error_text}")}
+                                            </td>
+                                        </tr>
+                                    </Show>
+                                </>
                             }
                         }
                     />
@@ -970,6 +1044,24 @@ fn Data() -> impl IntoView {
                 </table>
             </div>
 
+            <div class="panel">
+                <h2>"Inject note"</h2>
+                <div class="row">
+                    <input
+                        prop:value=note_to
+                        on:input=move |ev| set_note_to.set(event_target_value(&ev))
+                        placeholder="to (empty = team)"
+                        style="max-width:12rem"
+                    />
+                    <input
+                        prop:value=note_body
+                        on:input=move |ev| set_note_body.set(event_target_value(&ev))
+                        placeholder="note body"
+                    />
+                    <button class="act" on:click=move |_| post_note()>"Post note"</button>
+                </div>
+                {move || view! { <div class="msg">{note_msg.get()}</div> }}
+            </div>
             {scores_table("scores")}
             <button class="ghost" on:click=move |_| refresh_all()>"Refresh"</button>
         </>

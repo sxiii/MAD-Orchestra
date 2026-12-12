@@ -63,9 +63,10 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   notes / scores browser, and db maintenance actions — all over the Control
   API, a maintenance panel with preflight checks (`/api/doctor`), db stats,
   PLAN/STATE viewer, and a confirm-gated project reset, paginated runs and
-  notes browsing with exact page counts (`?total=true`), and an inline
-  score-trend sparkline; the SSE stream reconnects automatically so every
-  run streams live. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served
+  notes browsing with exact page counts (`?total=true`), an inline
+  score-trend sparkline, expandable per-run rows (full summary/error/
+  variant/tokens on click), and a note composer (`POST /api/notes`); the
+  SSE stream reconnects automatically so every run streams live. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served
   via `serve --site ui/target/site`; the API keeps working alongside it.
 - **Control API** — `serve` also runs the pipeline in-process: `POST
   /api/run` (start; `base_url`/`max_iterations`/`stop_on_error` options),
@@ -77,12 +78,13 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   counts), `GET /api/doctor` (preflight checks as JSON, no engine probe),
   `GET /api/files/{PLAN.md|STATE.md}` (allowlisted workspace files), and
   `POST /api/reset` (confirm-gated, API-safe: wipes rows, keeps the db file
-  valid). Run status and the SSE `done` event carry per-stage benchmarks
-  (latency + tokens/sec when reported); `/health` reports version and run
-  state. SIGINT during `serve` gracefully stops an active run and drains it
-  before exiting. `/api/*` is gated by `MAD_UI_TOKEN` (Bearer header or
-  `?token=` for EventSource) when set; a non-loopback bind without a token
-  warns.
+  valid), and `POST /api/notes` (manually inject a note to steer agents —
+  lands on the current iteration). Run status and the SSE `done` event
+  carry per-stage benchmarks (latency + tokens/sec when reported); `/health`
+  reports version and run state. SIGINT during `serve` gracefully stops an
+  active run and drains it before exiting. `/api/*` is gated by
+  `MAD_UI_TOKEN` (Bearer header or `?token=` for EventSource, compared in
+  constant time) when set; a non-loopback bind without a token warns.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration) plus a self-describing `pipeline` section (resolved chain stages

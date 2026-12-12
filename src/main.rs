@@ -38,6 +38,9 @@ enum Command {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
+        /// Append per-run token usage (prompt/completion) and a total line.
+        #[arg(long)]
+        tokens: bool,
     },
     /// List notes from the project database (read-only).
     Notes {
@@ -155,7 +158,7 @@ async fn run() -> Result<()> {
     match Cli::parse().command {
         Command::Run { project, base_url } => cmd_run(&project, base_url).await,
         Command::Init { dir } => cmd_init(&dir),
-        Command::Show { project } => cmd_show(&project),
+        Command::Show { project, tokens } => cmd_show(&project, tokens),
         Command::Notes {
             project,
             to,
@@ -324,11 +327,25 @@ variant = "default"
     Ok(())
 }
 
-fn cmd_show(project: &Path) -> Result<()> {
+fn cmd_show(project: &Path, tokens: bool) -> Result<()> {
     let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
     println!("== runs ==");
-    for r in db.all_runs()? {
-        println!("{}", format_run_line(&r, false));
+    let runs = db.all_runs()?;
+    for r in &runs {
+        println!("{}", format_run_line(r, tokens));
+    }
+    if tokens && !runs.is_empty() {
+        let total_p: u64 = runs
+            .iter()
+            .filter_map(|r| r.prompt_tokens)
+            .map(u64::from)
+            .sum();
+        let total_c: u64 = runs
+            .iter()
+            .filter_map(|r| r.completion_tokens)
+            .map(u64::from)
+            .sum();
+        println!("  total tokens: {total_p} prompt / {total_c} completion");
     }
     println!("== notes ==");
     for n in db.all_notes()? {
@@ -354,7 +371,7 @@ fn cmd_show(project: &Path) -> Result<()> {
 
 /// One human-readable line for a run record (shared by `show` and `runs`).
 /// `tokens` controls whether per-run token usage is appended (opt-in via
-/// `runs --tokens`; `show` keeps the default short line).
+/// `runs --tokens` / `show --tokens`; off by default for a short line).
 fn format_run_line(r: &mad_orchestra::db::Run, tokens: bool) -> String {
     let token_suffix = if tokens {
         format!(

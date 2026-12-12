@@ -41,6 +41,8 @@ are listed at the bottom.
       engine/DB), handy for CI on project.toml-only changes (2026-12-12)
 - [x] Token usage in `runs` output (`--tokens` column + total line; DB already
       stores `prompt_tokens`/`completion_tokens`) (2026-12-12)
+- [x] `show --tokens` — reuse the `runs` token suffix (per-run `(tok p/c)` +
+      total line) in the `show` output (2026-12-12)
 
 ## Deferred (by design)
 
@@ -67,6 +69,8 @@ are listed at the bottom.
       tokens by role and iteration).
 - [ ] Config parse errors: surface toml span/line info instead of raw message.
 - [ ] `serve`: log each API request (method, path, status) via tracing.
+- [ ] `--since <iteration|date>` time-window filter for `runs`/`notes`
+      listings and the matching API params.
 - [ ] `doctor`/`validate` `--json` output for CI dashboards.
 - [ ] Lint `[nodes]` entries no agent references (dead node config, like
       `unused_agents`).
@@ -74,4 +78,3 @@ are listed at the bottom.
       assignments without touching the engine or DB.
 - [ ] Env-var overrides for `[model] base_url` / `api_key` (e.g. `MAD_BASE_URL`,
       `MAD_API_KEY`) so secrets stay out of project.toml.
-- [ ] `show --tokens` — reuse the `runs` token suffix in the `show` output.

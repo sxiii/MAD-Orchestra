@@ -45,6 +45,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   by `--role`, `--iteration`, `--failed`, and `--limit` (with `--offset` for
   pagination); `--json` emits a machine-readable array; `--tokens` appends
   per-run prompt/completion usage plus a total line.
+- **Run/score overview** — `mad-orchestra show` prints all runs, notes, and
+  scores; `show --tokens` appends per-run token usage and a total line (same
+  as `runs --tokens`).
 
 ## Try it in 30 seconds (no GPU needed)
 

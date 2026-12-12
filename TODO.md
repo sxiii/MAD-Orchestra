@@ -312,6 +312,12 @@ are listed at the bottom.
       (incl. the per-request log), parity with `run --json-logs`; subprocess
       tests cover both the JSON and plain formats
       (`serve_json_logs_emits_json_lines`, `serve_plain_logs_are_not_json`)
+- [x] `export --scores-only` — section filter parity for the scores section
+      (alongside `--tokens-only`/`--notes-only`/`--runs-only`, mutually
+      exclusive with all of them), plus `GET /export?scores_only=true` API
+      parity with the same precedence; CLI test
+      `export_scores_only_keeps_scores_section` + conflict pairs, api.rs test
+      extended (2026-12-13)
       (2026-12-13)
 
 ## Deferred (by design)
@@ -375,7 +381,11 @@ are listed at the bottom.
 - [ ] `serve --max-body-bytes <n>` — reject oversized request bodies (the
       write endpoints — config editor, notes, run options — are the only
       JSON-body routes; bounds memory on exposed binds)
-- [ ] `export --scores-only` — section filter parity for the scores section
-      (alongside `--tokens-only`/`--notes-only`/`--runs-only`)
 - [ ] `serve` prints the actually-bound port when `--addr` uses port 0
       (`127.0.0.1:0`), so scripts can discover the ephemeral port
+- [ ] `run --min-score <f>` — exit non-zero when the newest score for a
+      role is below a threshold, as a CI quality gate on run artifacts
+- [ ] `run --stop-after-failures <n>` — halt the chain when one role fails
+      `n` consecutive stages (crash-loop guard beyond `--stop-on-error`)
+- [ ] `doctor` disk-space check — warn when the db directory has less free
+      space than a rough run-size estimate (WAL growth headroom)

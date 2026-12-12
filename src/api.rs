@@ -231,6 +231,8 @@ pub struct ExportQuery {
     pub notes_only: Option<bool>,
     /// Keep just the `runs` body section (mirrors the CLI `--runs-only`).
     pub runs_only: Option<bool>,
+    /// Keep just the `scores` body section (mirrors the CLI `--scores-only`).
+    pub scores_only: Option<bool>,
 }
 
 pub fn router(state: Arc<ApiState>) -> Router {
@@ -346,9 +348,10 @@ async fn health(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
 
 /// `GET /export` — mirrors the CLI `export` JSON for remote tooling;
 /// optional `?role=`, `?iteration=`, `?since=` narrow the dump, and
-/// `?tokens_only=`/`?notes_only=`/`?runs_only=` filter the body sections
-/// (same precedence as the CLI flags). All include a `schema_version` stamp
-/// from `schema_meta` and a `generated_at` UTC timestamp.
+/// `?tokens_only=`/`?notes_only=`/`?runs_only=`/`?scores_only=` filter the
+/// body sections (same precedence as the CLI flags). All include a
+/// `schema_version` stamp from `schema_meta` and a `generated_at` UTC
+/// timestamp.
 async fn export(
     State(state): State<std::sync::Arc<ApiState>>,
     Query(q): Query<ExportQuery>,
@@ -365,13 +368,15 @@ async fn export(
     };
     let mut value = value.unwrap_or_else(|_| serde_json::json!({}));
     // Section filters, same precedence as the CLI flags (tokens > notes >
-    // runs) when several are combined.
+    // runs > scores) when several are combined.
     let drop: &[&str] = if q.tokens_only.unwrap_or(false) {
         &["runs", "notes", "scores"]
     } else if q.notes_only.unwrap_or(false) {
         &["runs", "scores"]
     } else if q.runs_only.unwrap_or(false) {
         &["notes", "scores"]
+    } else if q.scores_only.unwrap_or(false) {
+        &["runs", "notes"]
     } else {
         &[]
     };
@@ -1838,6 +1843,7 @@ mod tests {
             Some((5, 10)),
         )
         .unwrap();
+        db.insert_score(1, "manager", 0.5).unwrap();
         let state = Arc::new(ApiState {
             db: Mutex::new(db),
             project: Some(dir.path().join("project.toml")),
@@ -1884,6 +1890,20 @@ mod tests {
         assert!(body.get("notes").is_none());
         assert!(body.get("scores").is_none());
         assert!(body["runs"].is_array());
+
+        // scores_only keeps just the scores section.
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/export?scores_only=true",
+            &[],
+            "",
+        )
+        .await;
+        assert!(body.get("runs").is_none());
+        assert!(body.get("notes").is_none());
+        assert!(body["scores"].is_array());
+        assert!(body["token_totals"].is_array());
 
         // tokens_only wins over the section filters, like the CLI precedence.
         let (_, body, _) = req(

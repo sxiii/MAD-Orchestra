@@ -262,16 +262,20 @@ enum Command {
         since: Option<u32>,
         /// Skip runs/notes/scores bodies; dump just `token_totals` (fast cost
         /// audit on large dbs).
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["notes_only", "runs_only", "scores_only"])]
         tokens_only: bool,
         /// Dump just the `notes` section (drops runs and scores); conflicts
-        /// with `--tokens-only` and `--runs-only`.
-        #[arg(long, conflicts_with_all = ["tokens_only", "runs_only"])]
+        /// with `--tokens-only`, `--runs-only`, and `--scores-only`.
+        #[arg(long, conflicts_with_all = ["tokens_only", "runs_only", "scores_only"])]
         notes_only: bool,
         /// Dump just the `runs` section (drops notes and scores); conflicts
-        /// with `--tokens-only` and `--notes-only`.
-        #[arg(long, conflicts_with_all = ["tokens_only", "notes_only"])]
+        /// with `--tokens-only`, `--notes-only`, and `--scores-only`.
+        #[arg(long, conflicts_with_all = ["tokens_only", "notes_only", "scores_only"])]
         runs_only: bool,
+        /// Dump just the `scores` section (drops runs and notes); conflicts
+        /// with `--tokens-only`, `--notes-only`, and `--runs-only`.
+        #[arg(long, conflicts_with_all = ["tokens_only", "notes_only", "runs_only"])]
+        scores_only: bool,
     },
     /// Wipe the database and STATE.md for a fresh run (PLAN.md is kept).
     Reset {
@@ -521,6 +525,7 @@ async fn run(cli: Cli) -> Result<()> {
             tokens_only,
             notes_only,
             runs_only,
+            scores_only,
             ..
         } => cmd_export(&ExportArgs {
             project: &project,
@@ -532,6 +537,7 @@ async fn run(cli: Cli) -> Result<()> {
             tokens_only,
             notes_only,
             runs_only,
+            scores_only,
         }),
         Command::Reset { project } => cmd_reset(&project),
         Command::Db {
@@ -1327,6 +1333,7 @@ struct ExportArgs<'a> {
     tokens_only: bool,
     notes_only: bool,
     runs_only: bool,
+    scores_only: bool,
 }
 
 fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
@@ -1349,13 +1356,16 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
         db.export_json()?
     };
     // Section filters (mutually exclusive per the CLI): `--tokens-only` keeps
-    // just token_totals; `--notes-only`/`--runs-only` keep one body section.
+    // just token_totals; `--notes-only`/`--runs-only`/`--scores-only` keep one
+    // body section.
     let drop: &[&str] = if args.tokens_only {
         &["runs", "notes", "scores"]
     } else if args.notes_only {
         &["runs", "scores"]
     } else if args.runs_only {
         &["notes", "scores"]
+    } else if args.scores_only {
+        &["runs", "notes"]
     } else {
         &[]
     };

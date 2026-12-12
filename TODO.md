@@ -64,6 +64,10 @@ are listed at the bottom.
 - [x] `export --iteration <n>` — narrow the dump to one iteration (runs, notes,
       scores, token totals) via `Db::export_json_iteration`; conflicts with
       `--role` (2026-12-12)
+- [x] Test `serve` endpoints end-to-end — `tests/serve_api.rs` spawns
+      `api::serve` on a real TCP port over a seeded file db and queries
+      `/health`, `/runs?role=`, `/runs?failed=`, `/notes?to=`, `/scores` with
+      reqwest (2026-12-12)
 
 ## Deferred (by design)
 
@@ -108,5 +112,7 @@ are listed at the bottom.
       (generalizes `--iteration`).
 - [ ] `runs --sort <field>` — order the listing by tokens/role instead of the
       default newest-first id order.
-- [ ] Test `serve` endpoints end-to-end (spin up `api::serve`, hit `/health`,
-      `/runs?role=`, `/notes?to=` with a real client).
+- [ ] `serve --addr` override flag check: document/verify binding address and
+      port options beyond the current default.
+- [ ] API pagination smoke test over a large seeded db (e.g. 1k runs via
+      `/runs?limit=&offset=`) to catch slow-scan regressions.

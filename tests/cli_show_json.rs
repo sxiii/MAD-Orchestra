@@ -93,9 +93,7 @@ fn show_json_matches_export_shape() {
     // clock-dependent `generated_at` stamp that `show --json` omits;
     // compare the shared data sections only.
     let mut export_data = export_value;
-    let export_obj = export_data
-        .as_object_mut()
-        .expect("export JSON object");
+    let export_obj = export_data.as_object_mut().expect("export JSON object");
     export_obj.remove("pipeline");
     export_obj.remove("generated_at");
     assert_eq!(value, export_data);

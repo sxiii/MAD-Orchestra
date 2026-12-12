@@ -56,6 +56,9 @@ enum Command {
         /// Keep only the newest N matches.
         #[arg(long)]
         limit: Option<usize>,
+        /// Emit JSON instead of the human-readable listing.
+        #[arg(long)]
+        json: bool,
     },
     /// Dump runs, notes, and scores as JSON (for external tooling).
     Export {
@@ -114,7 +117,8 @@ async fn run() -> Result<()> {
             from,
             iteration,
             limit,
-        } => cmd_notes(&project, to, from, iteration, limit),
+            json,
+        } => cmd_notes(&project, to, from, iteration, limit, json),
         Command::Export { project } => cmd_export(&project),
         Command::Reset { project } => cmd_reset(&project),
         Command::Doctor { project, no_engine } => cmd_doctor(&project, !no_engine),
@@ -290,6 +294,7 @@ fn cmd_notes(
     from: Option<String>,
     iteration: Option<u32>,
     limit: Option<usize>,
+    json: bool,
 ) -> Result<()> {
     use mad_orchestra::db::NoteFilter;
 
@@ -301,6 +306,10 @@ fn cmd_notes(
         limit,
     };
     let notes = db.query_notes(&filter)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&notes)?);
+        return Ok(());
+    }
     for n in &notes {
         println!(
             "  #{} iter{} {} -> {}: {}",

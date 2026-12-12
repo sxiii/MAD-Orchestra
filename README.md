@@ -35,7 +35,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 - **JSON export** — `mad-orchestra export` dumps runs, notes, and scores for
   external tooling.
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
-  filterable by `--to`, `--from`, `--iteration`, and `--limit`.
+  filterable by `--to`, `--from`, `--iteration`, and `--limit`; `--json`
+  emits a machine-readable array.
 
 ## Try it in 30 seconds (no GPU needed)
 

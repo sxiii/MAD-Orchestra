@@ -34,6 +34,9 @@ pub struct ApiState {
     pub workspace: Option<PathBuf>,
     /// In-process pipeline runner (`POST /api/run`).
     pub runner: Runner,
+    /// Built UI site root (cargo-leptos output); when set, `/` serves the
+    /// site's index.html and static files instead of the embedded page.
+    pub site: Option<PathBuf>,
     /// Bearer token required by `/api/*` when set (`MAD_UI_TOKEN`).
     pub token: Option<String>,
 }
@@ -46,6 +49,7 @@ impl ApiState {
             project: None,
             workspace: None,
             runner: Runner::default(),
+            site: None,
             token: None,
         })
     }
@@ -207,16 +211,79 @@ pub fn router(state: Arc<ApiState>) -> Router {
             require_token,
         ))
         .with_state(state.clone());
-    Router::new()
-        .route("/", get(index))
+    let mut app = Router::new()
         .route("/health", get(health))
         .route("/runs", get(runs))
         .route("/notes", get(notes))
         .route("/scores", get(scores))
         .route("/export", get(export))
-        .nest("/api", api)
-        .layer(axum::middleware::from_fn(log_requests))
+        .nest("/api", api);
+    if state.site.is_some() {
+        // Built UI: index at /, static files under any other path.
+        app = app
+            .route("/", get(site_root))
+            .route("/{*path}", get(site_file));
+    } else {
+        app = app.route("/", get(index));
+    }
+    app.layer(axum::middleware::from_fn(log_requests))
         .with_state(state)
+}
+
+/// Content type for a static asset, by extension.
+fn content_type(path: &str) -> &'static str {
+    match path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") | Some("map") => "application/json",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("ico") => "image/x-icon",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Serve a file from the site root; every path segment must be
+/// filesystem-safe (no traversal).
+fn serve_site_file(state: &Arc<ApiState>, rel: &str) -> axum::response::Response {
+    let Some(site) = &state.site else {
+        return not_served();
+    };
+    let safe = !rel.is_empty()
+        && rel.split('/').all(|seg| {
+            !seg.is_empty()
+                && seg != ".."
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        });
+    if !safe {
+        return (StatusCode::BAD_REQUEST, "bad path").into_response();
+    }
+    match std::fs::read(site.join(rel)) {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(axum::http::header::CONTENT_TYPE, content_type(rel))],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+/// `GET /` — the site's index.html (when a built site is configured).
+async fn site_root(State(state): State<Arc<ApiState>>) -> axum::response::Response {
+    serve_site_file(&state, "index.html")
+}
+
+/// `GET /{*path}` — static assets from the site root.
+async fn site_file(
+    State(state): State<Arc<ApiState>>,
+    Path(rel): Path<String>,
+) -> axum::response::Response {
+    serve_site_file(&state, &rel)
 }
 
 /// The embedded read-only UI (runs timeline, notes, scores).
@@ -738,7 +805,11 @@ async fn db_maintenance(
 /// project.toml path; the db is resolved from it (best-effort: a broken
 /// config still serves, falling back to the db next to the project file).
 /// `MAD_UI_TOKEN` (non-empty) gates the `/api/*` control endpoints.
-pub async fn serve(project: &std::path::Path, addr: &str) -> Result<()> {
+pub async fn serve(
+    project: &std::path::Path,
+    addr: &str,
+    site: Option<&std::path::Path>,
+) -> Result<()> {
     let dir = project
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -769,6 +840,7 @@ pub async fn serve(project: &std::path::Path, addr: &str) -> Result<()> {
         project: Some(project.to_path_buf()),
         workspace: Some(workspace),
         runner: Runner::default(),
+        site: site.map(|p| p.to_path_buf()),
         token,
     });
     let listener = tokio::net::TcpListener::bind(addr)
@@ -1059,6 +1131,7 @@ iterations = 1
             project: Some(dir.path().join("project.toml")),
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
+            site: None,
             token: None,
         });
         let (status, _, _) = req(
@@ -1095,6 +1168,7 @@ iterations = 1
             project: Some(dir.path().join("project.toml")),
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
+            site: None,
             token: None,
         });
 
@@ -1154,6 +1228,7 @@ iterations = 1
             project: Some(dir.path().join("project.toml")),
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
+            site: None,
             token: None,
         });
 
@@ -1210,6 +1285,7 @@ iterations = 1
             project: Some(dir.path().join("project.toml")),
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
+            site: None,
             token: None,
         });
         // PUT creates the role with description + variant.
@@ -1309,6 +1385,7 @@ iterations = 1
             project: Some(dir.path().join("project.toml")),
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
+            site: None,
             token: None,
         });
 
@@ -1368,6 +1445,7 @@ iterations = 1
             project: Some(dir.path().join("project.toml")),
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
+            site: None,
             token: Some("secret".into()),
         });
 
@@ -1419,6 +1497,7 @@ iterations = 1
             project: Some(dir.path().join("project.toml")),
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
+            site: None,
             token: None,
         });
         let (status, _, text) = req(
@@ -1431,6 +1510,54 @@ iterations = 1
         .await;
         assert_eq!(status, axum::http::StatusCode::OK);
         assert!(text.contains("event: done"), "got: {text}");
+    }
+
+    #[tokio::test]
+    async fn site_root_serves_built_ui_and_blocks_traversal() {
+        let site = tempfile::tempdir().unwrap();
+        std::fs::write(site.path().join("index.html"), "<title>UI</title>").unwrap();
+        std::fs::create_dir_all(site.path().join("pkg")).unwrap();
+        std::fs::write(site.path().join("pkg/app.js"), "console.log(1)").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: Some(site.path().to_path_buf()),
+            token: None,
+        });
+
+        // / serves the site index.
+        let (status, _, text) = req(state.clone(), axum::http::Method::GET, "/", &[], "").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(text.contains("UI"));
+
+        // Static assets with the right content type.
+        let (_, _, text) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/pkg/app.js",
+            &[],
+            "",
+        )
+        .await;
+        assert!(text.contains("console.log"));
+
+        // Traversal and unknown paths are rejected.
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/pkg/..%2F..%2Fetc",
+            &[],
+            "",
+        )
+        .await;
+        assert!(status.is_client_error(), "got {status}");
+        let (status, _, _) = req(state.clone(), axum::http::Method::GET, "/nope.js", &[], "").await;
+        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

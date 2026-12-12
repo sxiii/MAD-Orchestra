@@ -52,6 +52,12 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   commands); `/export` mirrors the CLI export JSON with `?role=`,
   `?iteration=`, `?since=`. `GET /` serves a minimal embedded UI (runs
   timeline, notes, scores) over the same endpoints.
+- **Control-center UI** — a Leptos (CSR, wasm) dark-theme app in `ui/`:
+  dashboard with live run status over the SSE stream and start/stop buttons,
+  pipeline/config editor, agents file editor (AGENT.md + variants), runs /
+  notes / scores browser, and db maintenance actions — all over the Control
+  API. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served via
+  `serve --site ui/target/site`; the API keeps working alongside it.
 - **Control API** — `serve` also runs the pipeline in-process: `POST
   /api/run` (start; `base_url`/`max_iterations`/`stop_on_error` options),
   `POST /api/run/stop` (graceful), `GET /api/run` (status), `GET
@@ -172,6 +178,12 @@ cargo build --release
 # when exposing beyond loopback.
 ./target/release/mad-orchestra serve
 
+# serve the full control-center UI instead (build it once; needs the
+# wasm32-unknown-unknown target and a matching wasm-bindgen-cli):
+rustup target add wasm32-unknown-unknown
+./ui/build.sh
+./target/release/mad-orchestra serve --site ui/target/site
+
 # shell completions (bash/zsh/fish/…): install per your shell's docs
 ./target/release/mad-orchestra completions bash
 ```
@@ -185,6 +197,7 @@ project.toml                    # engine endpoint, chain, iterations, variants
 orchestra.db                    # SQLite state (created on first run)
 PLAN.md / STATE.md              # human-readable plan and state digest
 proposals/<role>.md             # draft role proposals for review
+ui/                             # Leptos control-center UI (wasm, standalone)
 ```
 
 Example `project.toml`:
@@ -259,6 +272,9 @@ daemon; install the binary to `/usr/local/bin` and adjust paths.
 cargo test        # unit + integration tests (mock + fake-engine e2e)
 cargo clippy      # lint
 cargo fmt         # format
+
+# control-center UI (separate wasm crate)
+cd ui && cargo fmt && ./build.sh
 ```
 
 CI (GitHub Actions) runs fmt, clippy `-D warnings`, tests, and a release

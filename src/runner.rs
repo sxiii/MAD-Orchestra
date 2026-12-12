@@ -35,12 +35,15 @@ pub struct RunStatus {
     /// A graceful stop was requested (the current stage is finishing).
     pub stop_requested: bool,
     /// Unix seconds when the run started.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub started_unix: Option<u64>,
     /// Iteration count the run was started with.
     pub iterations: u32,
     /// Final report counts, set when the run finished successfully.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<serde_json::Value>,
     /// Fatal error text when the run task failed (bad config, no engines).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 

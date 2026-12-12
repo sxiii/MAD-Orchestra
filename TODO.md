@@ -179,12 +179,18 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] Web UI (phase 2): Leptos control center — dark theme; dashboard with
-      live run status over the `/api/run/events` SSE stream, pipeline/config
-      editor over `/api/config`, agents file editor over `/api/agents`,
-      runs/notes/scores browsing, maintenance actions; served from the same
-      binary via `leptos_axum` + cargo-leptos (wasm32 target in CI).
+- [x] Web UI (phase 2): Leptos control center in `ui/` (CSR, wasm32) —
+      dark theme; dashboard with live run status over the `/api/run/events`
+      SSE stream + start/stop, config editor over `/api/config`, agents
+      editor over `/api/agents`, runs/notes/scores browser over `/export`,
+      maintenance actions over `/api/db/maintenance`; `serve --site <dir>`
+      serves the built site alongside the API (embedded page stays as
+      fallback); `ui/build.sh` (cargo + wasm-bindgen-cli, no cargo-leptos
+      needed for CSR); CI builds the UI in a separate job (2026-12-12)
 - [ ] Web UI: pagination controls and a score trend chart.
 - [ ] `/scores` API filtering (`?role=`, `?iteration=`) like the other endpoints.
 - [ ] Runner: surface per-stage events (start/finish) over SSE instead of
       polling the runs table.
+- [ ] UI: variant create/rename/delete in the agents editor, run options
+      (max_iterations/stop_on_error) in the dashboard start dialog.
+- [ ] UI: wasm-bindgen-test smoke tests for the api() helpers.

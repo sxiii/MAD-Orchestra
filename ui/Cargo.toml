@@ -1,0 +1,36 @@
+[package]
+name = "mad-ui"
+version = "0.1.0"
+edition = "2021"
+description = "MAD-Orchestra web control center (Leptos, CSR)"
+publish = false
+
+# Standalone crate: built with cargo-leptos for wasm32, not part of the
+# orchestrator's host build.
+[workspace]
+
+[[bin]]
+name = "mad_ui"
+path = "src/main.rs"
+
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+serde_json = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlInputElement",
+    "HtmlTextAreaElement",
+    "Response",
+    "Request",
+    "RequestInit",
+    "Headers",
+    "EventSource",
+    "MessageEvent",
+    "Location",
+    "Url",
+    "UrlSearchParams",
+] }

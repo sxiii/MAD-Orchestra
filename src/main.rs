@@ -269,6 +269,10 @@ enum Command {
         /// Bind address as `host:port` (default loopback-only).
         #[arg(long, default_value = "127.0.0.1:7878")]
         addr: String,
+        /// Built UI site root (cargo-leptos output dir, e.g. ui/target/site);
+        /// when given, `/` serves that site instead of the embedded page.
+        #[arg(long)]
+        site: Option<PathBuf>,
     },
     /// Print a shell completion script (install it per your shell's docs).
     Completions {
@@ -417,7 +421,11 @@ async fn run(cli: Cli) -> Result<()> {
             json,
             strict,
         } => cmd_doctor(&project, !no_engine, json, strict),
-        Command::Serve { project, addr } => mad_orchestra::api::serve(&project, &addr).await,
+        Command::Serve {
+            project,
+            addr,
+            site,
+        } => mad_orchestra::api::serve(&project, &addr, site.as_deref()).await,
         Command::Completions { shell } => cmd_completions(shell),
     }
 }

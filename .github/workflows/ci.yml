@@ -25,3 +25,21 @@ jobs:
         run: cargo test
       - name: Release build
         run: cargo build --release
+
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ui
+      - name: Install wasm-bindgen-cli (version pinned by ui/Cargo.lock)
+        run: |
+          V=$(awk '/^name = "wasm-bindgen"$/{f=1} f&&/^version/{gsub(/"/,"",$3); print $3; exit}' ui/Cargo.lock)
+          cargo install wasm-bindgen-cli --version "$V" --locked
+      - name: Build control-center UI
+        working-directory: ui
+        run: ./build.sh

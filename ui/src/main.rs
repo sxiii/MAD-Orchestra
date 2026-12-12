@@ -1,0 +1,698 @@
+//! MAD-Orchestra control center — a client-side Leptos app served by the
+//! same daemon as the API. Dark theme, zero external assets: the stylesheet
+//! lives in this file, and every screen talks to the `/api` + read-only
+//! endpoints of `mad-orchestra serve`.
+
+use leptos::prelude::*;
+use serde_json::{json, Value};
+use wasm_bindgen::{closure::Closure, JsCast};
+use wasm_bindgen_futures::{spawn_local, JsFuture};
+
+// ---------------------------------------------------------------------------
+// API helpers
+// ---------------------------------------------------------------------------
+
+fn window() -> web_sys::Window {
+    web_sys::window().expect("no global window")
+}
+
+/// The `?token=` from the page URL (when the API is token-gated), reused
+/// for fetches and the SSE stream.
+fn token() -> Option<String> {
+    static TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    TOKEN
+        .get_or_init(|| {
+            window()
+                .location()
+                .search()
+                .ok()
+                .and_then(|q| web_sys::UrlSearchParams::new_with_str(&q).ok())
+                .and_then(|p| p.get("token"))
+                .filter(|t| !t.is_empty())
+        })
+        .clone()
+}
+
+/// Append the token as a query param (EventSource cannot set headers).
+fn with_token(path: &str) -> String {
+    match token() {
+        Some(t) => {
+            let sep = if path.contains('?') { "&" } else { "?" };
+            format!("{path}{sep}token={t}")
+        }
+        None => path.to_string(),
+    }
+}
+
+/// JSON API call; `Err` carries the server's error text (or the status).
+async fn api(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
+    let text = api_raw(method, path, body).await?;
+    serde_json::from_str(&text).map_err(|e| format!("bad JSON from {path}: {e}"))
+}
+
+/// Raw-text API call (used by the config editor, which speaks plain text).
+async fn api_raw(method: &str, path: &str, body: Option<&str>) -> Result<String, String> {
+    let init = web_sys::RequestInit::new();
+    init.set_method(method);
+    let headers = web_sys::Headers::new().map_err(|e| format!("{e:?}"))?;
+    headers
+        .set("content-type", "application/json")
+        .map_err(|e| format!("{e:?}"))?;
+    init.set_headers(&headers);
+    if let Some(body) = body {
+        init.set_body(&wasm_bindgen::JsValue::from_str(body));
+    }
+    let req = web_sys::Request::new_with_str_and_init(&with_token(path), &init)
+        .map_err(|e| format!("{e:?}"))?;
+    let resp = JsFuture::from(window().fetch_with_request(&req))
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let resp: web_sys::Response = resp.dyn_into().map_err(|_| "bad response".to_string())?;
+    let status = resp.status();
+    let text = JsFuture::from(resp.text().map_err(|e| format!("{e:?}"))?)
+        .await
+        .map_err(|e| format!("{e:?}"))?
+        .as_string()
+        .unwrap_or_default();
+    if !(200..300).contains(&status) {
+        let msg = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+            .unwrap_or(text);
+        return Err(msg);
+    }
+    Ok(text)
+}
+
+fn cell(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// App shell
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Dashboard,
+    Config,
+    Agents,
+    Data,
+    Maintenance,
+}
+
+const STYLE: &str = "\
+:root{--bg:#0b0e14;--panel:#11151d;--line:#1f2733;--text:#d7dde8;--dim:#8b949e;
+--accent:#1f6feb;--ok:#3fb950;--fail:#f85149;--warn:#d29922}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);
+font:14px/1.55 system-ui,-apple-system,'Segoe UI',sans-serif}
+h1{font-size:1.1rem;margin:0}
+h2{font-size:.95rem;margin:0 0 .8rem;color:var(--dim);text-transform:uppercase;
+letter-spacing:.08em}
+.app{display:grid;grid-template-columns:210px 1fr;min-height:100vh}
+.side{background:var(--panel);border-right:1px solid var(--line);padding:1.2rem 1rem;
+display:flex;flex-direction:column;gap:.4rem}
+.side .brand{font-weight:700;margin-bottom:1rem}
+.side .brand small{display:block;color:var(--dim);font-weight:400}
+.main{padding:1.5rem 2rem;max-width:70rem}
+nav button{display:block;width:100%;text-align:left;background:none;border:none;
+color:var(--text);padding:.5rem .7rem;border-radius:8px;cursor:pointer;
+font:inherit;margin-bottom:.2rem}
+nav button:hover{background:#1c2430}
+nav button.active{background:var(--accent);color:#fff}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+padding:1.1rem 1.3rem;margin-bottom:1.2rem}
+button.act{background:var(--accent);border:none;color:#fff;padding:.45rem 1rem;
+border-radius:8px;cursor:pointer;font:inherit;margin-right:.5rem}
+button.act:hover{filter:brightness(1.15)}
+button.danger{background:#6e1214}
+button.ghost{background:none;border:1px solid var(--line);color:var(--text)}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:.3rem .6rem;border-bottom:1px solid var(--line);
+font-size:.85rem;vertical-align:top}
+th{color:var(--dim);font-weight:600}
+td.mono{font-family:ui-monospace,monospace}
+.ok{color:var(--ok)}.fail{color:var(--fail);font-weight:600}
+.dim{color:var(--dim)}
+.msg{margin-top:.7rem;color:var(--warn);white-space:pre-wrap}
+textarea,input{width:100%;background:#0d1117;color:var(--text);
+border:1px solid var(--line);border-radius:8px;padding:.55rem;font:inherit}
+textarea{font-family:ui-monospace,monospace;min-height:16rem;resize:vertical}
+.row{display:flex;gap:.6rem;align-items:center;margin-bottom:.6rem}
+.row input{max-width:14rem}
+.grid{display:grid;grid-template-columns:220px 1fr;gap:1.2rem}
+.pill{display:inline-block;padding:.1rem .55rem;border-radius:99px;
+border:1px solid var(--line);font-size:.75rem;margin-right:.4rem;cursor:pointer}
+.pill.sel{border-color:var(--accent);color:var(--accent)}
+";
+
+#[component]
+fn App() -> impl IntoView {
+    let (view, set_view) = signal(View::Dashboard);
+    let nav = |v: View, label: &'static str| {
+        let (view, set_view) = (view, set_view);
+        view! {
+            <button
+                class=move || if view.get() == v { "active" } else { "" }
+                on:click=move |_| set_view.set(v)
+            >
+                {label}
+            </button>
+        }
+    };
+    view! {
+        <>
+            <style>{STYLE}</style>
+            <div class="app">
+                <div class="side">
+                    <div class="brand">
+                        "MAD-Orchestra" <small>"control center"</small>
+                    </div>
+                    <nav>
+                        {nav(View::Dashboard, "Dashboard")}
+                        {nav(View::Config, "Pipeline / config")}
+                        {nav(View::Agents, "Agents")}
+                        {nav(View::Data, "Runs / notes / scores")}
+                        {nav(View::Maintenance, "Maintenance")}
+                    </nav>
+                </div>
+                <div class="main">
+                    {move || match view.get() {
+                        View::Dashboard => view! { <Dashboard /> }.into_any(),
+                        View::Config => view! { <ConfigEditor /> }.into_any(),
+                        View::Agents => view! { <Agents /> }.into_any(),
+                        View::Data => view! { <Data /> }.into_any(),
+                        View::Maintenance => view! { <Maintenance /> }.into_any(),
+                    }}
+                </div>
+            </div>
+        </>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard: run control + live SSE + recent runs
+// ---------------------------------------------------------------------------
+
+#[component]
+fn Dashboard() -> impl IntoView {
+    let (status, set_status) = signal(Value::Null);
+    let (runs, set_runs) = signal(Vec::<Value>::new());
+    let (msg, set_msg) = signal(String::new());
+
+    let refresh = move || {
+        let (set_status, set_runs) = (set_status, set_runs);
+        spawn_local(async move {
+            if let Ok(v) = api("GET", "/api/run", None).await {
+                set_status.set(v);
+            }
+            if let Ok(v) = api("GET", "/runs?limit=15", None).await {
+                if let Some(arr) = v.get("runs").and_then(|r| r.as_array()) {
+                    set_runs.set(arr.clone());
+                }
+            }
+        });
+    };
+    refresh();
+
+    // Live updates: every SSE event (run/status/done) triggers a refresh.
+    {
+        let refresh = refresh;
+        if let Ok(es) = web_sys::EventSource::new(&with_token("/api/run/events")) {
+            let cb = Closure::wrap(Box::new(move |_: web_sys::MessageEvent| refresh())
+                as Box<dyn FnMut(web_sys::MessageEvent)>);
+            for ev in ["run", "status", "done"] {
+                let _ = es.add_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
+            }
+            cb.forget(); // lives as long as the EventSource
+        }
+    }
+
+    let start = move || {
+        let set_msg = set_msg;
+        let refresh = refresh;
+        set_msg.set(String::new());
+        spawn_local(async move {
+            match api("POST", "/api/run", Some("{}")).await {
+                Ok(_) => set_msg.set("run started".into()),
+                Err(e) => set_msg.set(format!("start failed: {e}")),
+            }
+            refresh();
+        });
+    };
+    let stop = move || {
+        let set_msg = set_msg;
+        let refresh = refresh;
+        spawn_local(async move {
+            match api("POST", "/api/run/stop", None).await {
+                Ok(_) => set_msg.set("stop requested — finishing current stage".into()),
+                Err(e) => set_msg.set(format!("stop failed: {e}")),
+            }
+            refresh();
+        });
+    };
+
+    view! {
+        <>
+            <h2>"Dashboard"</h2>
+            <div class="panel">
+                {move || {
+                    let s = status.get();
+                    let running = s.get("running").and_then(Value::as_bool).unwrap_or(false);
+                    view! {
+                        <div class="row">
+                            <span class=if running { "ok" } else { "dim" }>
+                                {if running { "● running" } else { "○ idle" }}
+                            </span>
+                            <span class="dim">
+                                {format!("iterations: {}", s.get("iterations").and_then(Value::as_u64).unwrap_or(0))}
+                            </span>
+                            <button class="act" on:click=move |_| start() disabled=running>
+                                "Start run"
+                            </button>
+                            <button class="act danger" on:click=move |_| stop() disabled=!running>
+                                "Stop (graceful)"
+                            </button>
+                        </div>
+                    }
+                    .into_any()
+                }}
+                {move || {
+                    let s = status.get();
+                    match (s.get("summary"), s.get("error").and_then(Value::as_str)) {
+                        (Some(sum), _) => view! {
+                            <div class="dim mono">
+                                {format!("last run: {} iterations, {} ok, {} failed, {} skipped",
+                                    sum.get("iterations_run").and_then(Value::as_u64).unwrap_or(0),
+                                    sum.get("stages_ok").and_then(Value::as_u64).unwrap_or(0),
+                                    sum.get("stages_failed").and_then(Value::as_u64).unwrap_or(0),
+                                    sum.get("stages_skipped").and_then(Value::as_u64).unwrap_or(0))}
+                            </div>
+                        }
+                        .into_any(),
+                        (None, Some(err)) => view! { <div class="fail">{err}</div> }.into_any(),
+                        _ => view! { <span /> }.into_any(),
+                    }
+                }}
+                {move || view! { <div class="msg">{msg.get()}</div> }}
+            </div>
+            <div class="panel">
+                <h2>"Recent runs"</h2>
+                <table>
+                    <tr><th>id</th><th>iter</th><th>role</th><th>status</th><th>summary / error</th></tr>
+                    <For
+                        each=move || runs.get()
+                        key=|r| r.get("id").and_then(Value::as_i64).unwrap_or_default()
+                        children=move |r| {
+                            let ok = r.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                            let text = r
+                                .get("error")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .unwrap_or_else(|| cell(r.get("summary").unwrap_or(&Value::Null)));
+                            view! {
+                                <tr>
+                                    <td class="mono">{cell(r.get("id").unwrap_or(&Value::Null))}</td>
+                                    <td class="mono">{cell(r.get("iteration").unwrap_or(&Value::Null))}</td>
+                                    <td>{cell(r.get("role").unwrap_or(&Value::Null))}</td>
+                                    <td class=if ok { "ok" } else { "fail" }>
+                                        {if ok { "ok" } else { "FAIL" }}
+                                    </td>
+                                    <td class="mono">{text}</td>
+                                </tr>
+                            }
+                        }
+                    />
+                </table>
+            </div>
+        </>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Config editor
+// ---------------------------------------------------------------------------
+
+#[component]
+fn ConfigEditor() -> impl IntoView {
+    let (text, set_text) = signal(String::new());
+    let (msg, set_msg) = signal(String::new());
+
+    let load = move || {
+        let set_text = set_text;
+        spawn_local(async move {
+            match api_raw("GET", "/api/config", None).await {
+                Ok(t) => set_text.set(t),
+                Err(e) => set_msg.set(e),
+            }
+        });
+    };
+    load();
+
+    let save = move || {
+        let (set_msg, text) = (set_msg, text);
+        spawn_local(async move {
+            match api("PUT", "/api/config", Some(&text.get())).await {
+                Ok(_) => set_msg.set("saved".into()),
+                Err(e) => set_msg.set(format!("rejected:\n{e}")),
+            }
+        });
+    };
+
+    view! {
+        <>
+            <h2>"Pipeline / config"</h2>
+            <div class="panel">
+                <textarea
+                    prop:value=text
+                    on:input=move |ev| set_text.set(event_target_value(&ev))
+                />
+                <div class="row" style="margin-top:.7rem">
+                    <button class="act" on:click=move |_| save()>"Save (validated)"</button>
+                    <button class="ghost" on:click=move |_| load()>"Reload"</button>
+                </div>
+                {move || view! { <div class="msg">{msg.get()}</div> }}
+            </div>
+        </>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Agents editor
+// ---------------------------------------------------------------------------
+
+#[component]
+fn Agents() -> impl IntoView {
+    let (roles, set_roles) = signal(Vec::<Value>::new());
+    let (selected, set_selected) = signal(Option::<String>::None);
+    let (desc, set_desc) = signal(String::new());
+    let (variant, set_variant) = signal(String::new());
+    let (variants, set_variants) = signal(Vec::<(String, String)>::new());
+    let (msg, set_msg) = signal(String::new());
+
+    let load_roles = move || {
+        let (selected, set_roles, set_selected) = (selected, set_roles, set_selected);
+        spawn_local(async move {
+            if let Ok(v) = api("GET", "/api/agents", None).await {
+                if let Some(arr) = v.get("roles").and_then(Value::as_array) {
+                    set_roles.set(arr.clone());
+                    // Keep the selection if the role still exists.
+                    let keep = selected.get().filter(|sel| {
+                        arr.iter()
+                            .any(|r| r.get("name").and_then(Value::as_str) == Some(sel.as_str()))
+                    });
+                    if keep.is_none() {
+                        set_selected.set(
+                            arr.first()
+                                .and_then(|r| r.get("name").and_then(Value::as_str))
+                                .map(str::to_string),
+                        );
+                    }
+                }
+            }
+        });
+    };
+    load_roles();
+
+    let load_role = move |name: String| {
+        let (set_desc, set_variant, set_variants, set_msg) =
+            (set_desc, set_variant, set_variants, set_msg);
+        set_msg.set(String::new());
+        spawn_local(async move {
+            match api("GET", &format!("/api/agents/{name}"), None).await {
+                Ok(v) => {
+                    set_desc.set(cell(v.get("description").unwrap_or(&Value::Null)));
+                    let mut vs: Vec<(String, String)> = v
+                        .get("variants")
+                        .and_then(Value::as_object)
+                        .map(|obj| obj.iter().map(|(k, val)| (k.clone(), cell(val))).collect())
+                        .unwrap_or_default();
+                    vs.sort();
+                    set_variant.set(vs.first().map(|(k, _)| k.clone()).unwrap_or_default());
+                    set_variants.set(vs);
+                }
+                Err(e) => set_msg.set(e),
+            }
+        });
+    };
+    let save = move || {
+        let (selected, desc, variant, variants, set_msg) =
+            (selected, desc, variant, variants, set_msg);
+        let Some(role) = selected.get() else { return };
+        let body = json!({
+            "description": desc.get(),
+            "set_variants": { variant.get(): variants.get()
+                .iter().find(|(n, _)| *n == variant.get()).map(|(_, t)| t.clone())
+                .unwrap_or_default() },
+        });
+        spawn_local(async move {
+            match api(
+                "PUT",
+                &format!("/api/agents/{role}"),
+                Some(&body.to_string()),
+            )
+            .await
+            {
+                Ok(_) => set_msg.set("saved".into()),
+                Err(e) => set_msg.set(format!("failed: {e}")),
+            }
+        });
+    };
+    let delete_role = move || {
+        let (selected, set_msg) = (selected, set_msg);
+        let Some(role) = selected.get() else { return };
+        spawn_local(async move {
+            match api("DELETE", &format!("/api/agents/{role}"), None).await {
+                Ok(_) => set_msg.set(format!("deleted {role}")),
+                Err(e) => set_msg.set(format!("failed: {e}")),
+            }
+        });
+    };
+    let create = move || {
+        let (set_msg, set_selected) = (set_msg, set_selected);
+        spawn_local(async move {
+            match api(
+                "PUT",
+                "/api/agents/new-role",
+                Some(r#"{"description":"New role.\n"}"#),
+            )
+            .await
+            {
+                Ok(_) => {
+                    set_selected.set(Some("new-role".into()));
+                    set_msg.set("created `new-role` — rename by editing files if needed".into());
+                }
+                Err(e) => set_msg.set(format!("failed: {e}")),
+            }
+        });
+    };
+
+    view! {
+        <>
+            <h2>"Agents"</h2>
+            <div class="grid">
+                <div class="panel">
+                    <h2>"Roles"</h2>
+                    <For
+                        each=move || roles.get()
+                        key=|r| cell(r.get("name").unwrap_or(&Value::Null))
+                        children=move |r| {
+                            let name = cell(r.get("name").unwrap_or(&Value::Null));
+                            let (selected, set_selected, load_role) =
+                                (selected, set_selected, load_role);
+                            let click_name = name.clone();
+                            let class_name = name.clone();
+                            view! {
+                                <div
+                                    class=move || {
+                                        if selected.get().as_deref() == Some(class_name.as_str()) {
+                                            "pill sel"
+                                        } else {
+                                            "pill"
+                                        }
+                                    }
+                                    on:click=move |_| {
+                                        set_selected.set(Some(click_name.clone()));
+                                        load_role(click_name.clone());
+                                    }
+                                >
+                                    {name}
+                                </div>
+                            }
+                        }
+                    />
+                    <button class="ghost" style="margin-top:.8rem" on:click=move |_| create()>
+                        "+ new role"
+                    </button>
+                </div>
+                <div class="panel">
+                    <h2>"Editor"</h2>
+                    <div class="row">
+                        <input prop:value=variant on:input=move |ev| set_variant.set(event_target_value(&ev)) placeholder="variant name" />
+                    </div>
+                    <div class="row">
+                        <For
+                            each=move || variants.get()
+                            key=|(n, _)| n.clone()
+                            children=move |(n, _)| {
+                                let (set_variant, variant) = (set_variant, variant);
+                                let click_name = n.clone();
+                                let class_name = n.clone();
+                                let label = n;
+                                view! {
+                                    <span
+                                        class=move || {
+                                            if variant.get() == class_name { "pill sel" } else { "pill" }
+                                        }
+                                        on:click=move |_| set_variant.set(click_name.clone())
+                                    >
+                                        {label}
+                                    </span>
+                                }
+                            }
+                        />
+                    </div>
+                    <textarea
+                        prop:value=desc
+                        on:input=move |ev| set_desc.set(event_target_value(&ev))
+                        placeholder="AGENT.md content"
+                    />
+                    <div class="row" style="margin-top:.7rem">
+                        <button class="act" on:click=move |_| save()>"Save AGENT.md + variant"</button>
+                        <button class="act danger" on:click=move |_| delete_role()>"Delete role"</button>
+                    </div>
+                    {move || view! { <div class="msg">{msg.get()}</div> }}
+                </div>
+            </div>
+        </>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Data browser (single /export call)
+// ---------------------------------------------------------------------------
+
+#[component]
+fn Data() -> impl IntoView {
+    let (dump, set_dump) = signal(Value::Null);
+
+    let load = move || {
+        let set_dump = set_dump;
+        spawn_local(async move {
+            if let Ok(v) = api("GET", "/export", None).await {
+                set_dump.set(v);
+            }
+        });
+    };
+    load();
+
+    let table = |section: &'static str, cols: [&'static str; 4]| {
+        let dump = dump;
+        view! {
+            <div class="panel">
+                <h2>{section}</h2>
+                <table>
+                    <tr>{cols.iter().map(|c| view! { <th>{*c}</th> }).collect::<Vec<_>>()}</tr>
+                    <For
+                        each=move || {
+                            dump.get()
+                                .get(section)
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default()
+                        }
+                        key=|r| cell(r.get("id").unwrap_or(&Value::Null))
+                        children=move |r| {
+                            view! {
+                                <tr>
+                                    <td class="mono">{cell(r.get("id").unwrap_or(&Value::Null))}</td>
+                                    <td class="mono">{cell(r.get("iteration").unwrap_or(&Value::Null))}</td>
+                                    <td>{cell(r.get("role").unwrap_or(&Value::Null))}</td>
+                                    <td class="mono">
+                                        {r.as_object().map(|obj| {
+                                            obj.iter()
+                                                .filter(|(k, _)| !matches!(k.as_str(), "id" | "iteration" | "role"))
+                                                .map(|(_, v)| cell(v))
+                                                .collect::<Vec<_>>()
+                                                .join(" · ")
+                                        }).unwrap_or_default()}
+                                    </td>
+                                </tr>
+                            }
+                        }
+                    />
+                </table>
+            </div>
+        }
+    };
+
+    view! {
+        <>
+            <h2>"Runs / notes / scores"</h2>
+            <button class="ghost" on:click=move |_| load() style="margin-bottom:1rem">"Refresh"</button>
+            {table("runs", ["id", "iter", "role", "details"])}
+            {table("notes", ["id", "iter", "from", "body"])}
+            {table("scores", ["id", "iter", "role", "score"])}
+        </>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Maintenance
+// ---------------------------------------------------------------------------
+
+#[component]
+fn Maintenance() -> impl IntoView {
+    let (msg, set_msg) = signal(String::new());
+    let (older_than, set_older_than) = signal(String::new());
+
+    let act = move |body: String| {
+        let set_msg = set_msg;
+        spawn_local(async move {
+            match api("POST", "/api/db/maintenance", Some(&body)).await {
+                Ok(v) => set_msg.set(v.to_string()),
+                Err(e) => set_msg.set(format!("failed: {e}")),
+            }
+        });
+    };
+
+    view! {
+        <>
+            <h2>"Maintenance"</h2>
+            <div class="panel">
+                <div class="row">
+                    <button class="act" on:click=move |_| act(r#"{"action":"vacuum"}"#.into())>"Vacuum"</button>
+                    <button class="act" on:click=move |_| act(r#"{"action":"analyze"}"#.into())>"Analyze"</button>
+                    <button class="act" on:click=move |_| act(r#"{"action":"integrity"}"#.into())>"Integrity check"</button>
+                </div>
+                <div class="row">
+                    <input
+                        prop:value=older_than
+                        on:input=move |ev| set_older_than.set(event_target_value(&ev))
+                        placeholder="older-than iteration"
+                    />
+                    <button
+                        class="act danger"
+                        on:click=move |_| {
+                            let n = older_than.get();
+                            act(json!({ "action": "prune", "older_than": n.parse::<u32>().ok() }).to_string())
+                        }
+                    >
+                        "Prune older than"
+                    </button>
+                </div>
+                {move || view! { <div class="msg">{msg.get()}</div> }}
+            </div>
+        </>
+    }
+}
+
+fn main() {
+    leptos::mount::mount_to_body(App);
+}

@@ -89,13 +89,15 @@ fn show_json_matches_export_shape() {
     assert!(export.status.success());
     let export_value: serde_json::Value =
         serde_json::from_slice(&export.stdout).expect("valid export JSON");
-    // `export` carries a self-describing `pipeline` section that
-    // `show --json` omits; compare the shared data sections only.
+    // `export` carries a self-describing `pipeline` section and a
+    // clock-dependent `generated_at` stamp that `show --json` omits;
+    // compare the shared data sections only.
     let mut export_data = export_value;
-    export_data
+    let export_obj = export_data
         .as_object_mut()
-        .expect("export JSON object")
-        .remove("pipeline");
+        .expect("export JSON object");
+    export_obj.remove("pipeline");
+    export_obj.remove("generated_at");
     assert_eq!(value, export_data);
 }
 

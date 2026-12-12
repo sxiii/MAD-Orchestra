@@ -287,6 +287,12 @@ are listed at the bottom.
       exclusive with `--older-than`, works with `--dry-run`/`--json` which
       now also report `keep_latest` + resolved `cutoff`) (2026-12-12)
 
+- [x] `export` includes a `generated_at` UTC timestamp so repeated dumps can
+      be told apart by external tools — RFC 3339 stamp via new `timestamp`
+      module (pure `unix_secs_to_rfc3339_utc` + unit tests); CLI `export` and
+      `GET /export` both carry it, surviving the section filters
+      (2026-12-12)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -329,12 +335,15 @@ are listed at the bottom.
       binding (local-use convenience)
 - [ ] `runs --since`/`--until`-style time filters — filter by wall-clock age
       (`--older-than <minutes>`) complementing the iteration-based `--since`
-- [ ] `export` includes a `generated_at` UTC timestamp so repeated dumps can
-      be told apart by external tools
+
 - [ ] `POST /api/agents/{role}/variants` bulk variant import (upload several
       variant files at once instead of one PUT each)
 - [ ] `notes --sort <id|iteration|to>` ordering, mirroring `runs --sort`
 - [ ] `run --resume` — continue the chain from the last committed iteration
       (read `state.iteration`) instead of restarting at 1, for crashed-run
       recovery without a full replay
+- [ ] `export --generated-at <fixed>` — pin the `generated_at` stamp for
+      reproducible dumps (golden-file tests / diffable exports)
+- [ ] `serve --cors <origin>` — opt-in `Access-Control-Allow-Origin` header so
+      a separately-hosted UI can call the API without a proxy
 

@@ -339,6 +339,34 @@ fn export_includes_schema_version() {
 }
 
 #[test]
+fn export_includes_generated_at_utc_stamp() {
+    let dir = scaffold();
+    let stdout = export_cmd(dir.path(), &[]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    let stamp = value["generated_at"]
+        .as_str()
+        .expect("dump carries a generated_at UTC timestamp");
+    // RFC 3339 UTC: YYYY-MM-DDTHH:MM:SSZ
+    assert_eq!(stamp.len(), 20, "unexpected timestamp shape: {stamp}");
+    assert!(stamp.contains('T') && stamp.ends_with('Z'), "{stamp}");
+    let (date, time) = stamp.split_once('T').unwrap();
+    assert_eq!(date.len(), 10);
+    assert_eq!(time.len(), 9, "HH:MM:SSZ: {time}");
+}
+
+#[test]
+fn export_tokens_only_keeps_generated_at() {
+    let dir = scaffold();
+    let stdout = export_cmd(dir.path(), &["--tokens-only"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    assert!(
+        value["generated_at"].is_string(),
+        "generated_at survives the section filter"
+    );
+    assert!(value.get("runs").is_none());
+}
+
+#[test]
 fn export_tokens_only_keeps_schema_version() {
     let dir = scaffold();
     let stdout = export_cmd(dir.path(), &["--tokens-only"]);

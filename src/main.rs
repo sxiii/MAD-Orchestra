@@ -1292,11 +1292,16 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
         }
     }
     // Tie the dump to its db schema so external tools can detect a dump
-    // written against a different schema version than they expect.
+    // written against a different schema version than they expect, and stamp
+    // when it was generated so repeated dumps can be told apart.
     if let Some(obj) = value.as_object_mut() {
         obj.insert(
             "schema_version".to_string(),
             serde_json::json!(db.schema_version()?),
+        );
+        obj.insert(
+            "generated_at".to_string(),
+            serde_json::json!(mad_orchestra::timestamp::now_rfc3339_utc()),
         );
     }
     // Make the dump self-describing: when project.toml loads, record the

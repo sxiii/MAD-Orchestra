@@ -89,8 +89,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   constant time) when set; a non-loopback bind without a token warns.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
-  iteration), a `schema_version` stamp from the db's `schema_meta` table, and a
-  self-describing `pipeline` section (resolved chain stages
+  iteration), a `schema_version` stamp from the db's `schema_meta` table, a
+  `generated_at` UTC timestamp (RFC 3339, so repeated dumps can be told
+  apart), and a self-describing `pipeline` section (resolved chain stages
   and iteration count) for external tooling; pretty by default (`--compact` for one
   line), `--out <file>` writes to a file instead of stdout, `--role <role>`
   narrows the dump to one agent role (its runs, authored notes, scores, and

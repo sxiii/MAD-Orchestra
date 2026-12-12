@@ -13,6 +13,7 @@ pub mod doctor;
 pub mod engine;
 pub mod pipeline;
 pub mod runner;
+pub mod timestamp;
 pub mod types;
 
 pub use config::ProjectConfig;

@@ -53,7 +53,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `?iteration=`, `?since=`. `GET /` serves a minimal embedded UI (runs
   timeline, notes, scores) over the same endpoints.
 - **Control-center UI** — a Leptos (CSR, wasm) dark-theme app in `ui/`:
-  dashboard with live run status over the SSE stream and start/stop buttons,
+  dashboard with live run status over the SSE stream, start/stop buttons,
+  and a start dialog with run options (`max_iterations`, `stop_on_error`,
+  `base_url` override),
   pipeline/config editor, agents file editor (AGENT.md + variants), runs /
   notes / scores browser, and db maintenance actions — all over the Control
   API. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served via

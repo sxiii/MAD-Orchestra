@@ -22,6 +22,16 @@ fn token_is_appended_as_query_param() {
 }
 
 #[wasm_bindgen_test]
+fn run_options_build_and_validate() {
+    assert_eq!(
+        mad_ui::run_options_json("2", true, "").unwrap(),
+        serde_json::json!({ "max_iterations": 2, "stop_on_error": true })
+    );
+    assert!(mad_ui::run_options_json("0", false, "").is_err());
+    assert!(mad_ui::run_options_json("x", false, "").is_err());
+}
+
+#[wasm_bindgen_test]
 fn event_labels_describe_pipeline_events() {
     assert_eq!(
         mad_ui::event_label(r#"{"type":"stage_started","role":"manager"}"#),

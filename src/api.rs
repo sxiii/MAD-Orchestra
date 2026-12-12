@@ -1143,6 +1143,41 @@ iterations = 1
     }
 
     #[tokio::test]
+    async fn run_start_honors_max_iterations_and_stop_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        // 2-iteration project; the request caps it to 1.
+        std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\niterations = 2\n",
+        )
+        .unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: None,
+        });
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/run",
+            &[],
+            r#"{"max_iterations": 1, "stop_on_error": true}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+        let final_status = wait_idle(&state, 100).await;
+        // The cap was applied: one iteration ran (stage skipped, no agents).
+        assert_eq!(final_status["iterations"], 1);
+        assert_eq!(final_status["summary"]["iterations_run"], 1);
+    }
+
+    #[tokio::test]
     async fn run_stop_idle_conflicts_and_graceful_stop_works() {
         let dir = tempfile::tempdir().unwrap();
         // Engine unreachable with a long retry backoff keeps the run alive

@@ -193,6 +193,11 @@ are listed at the bottom.
       fallback); `ui/build.sh` (cargo + wasm-bindgen-cli, no cargo-leptos
       needed for CSR); CI builds the UI in a separate job (2026-12-12)
 
+- [x] UI: run options in the dashboard start dialog — `max_iterations`,
+      `stop_on_error`, and `base_url` override feed `POST /api/run` via the
+      pure `run_options_json` helper (host + wasm tests; API test verifies
+      the cap is applied) (2026-12-12)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -204,5 +209,4 @@ are listed at the bottom.
 
 - [ ] Web UI: pagination controls and a score trend chart.
 - [ ] `/scores` API filtering (`?role=`, `?iteration=`) like the other endpoints.
-- [ ] UI: run options (max_iterations/stop_on_error) in the dashboard start
-      dialog.
+

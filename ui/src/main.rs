@@ -4,7 +4,7 @@
 //! endpoints of `mad-orchestra serve`.
 
 use leptos::prelude::*;
-use mad_ui::{cell, event_label, with_token_in};
+use mad_ui::{cell, event_label, run_options_json, with_token_in};
 use serde_json::{json, Value};
 use wasm_bindgen::{closure::Closure, JsCast};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
@@ -191,6 +191,10 @@ fn Dashboard() -> impl IntoView {
     let (status, set_status) = signal(Value::Null);
     let (runs, set_runs) = signal(Vec::<Value>::new());
     let (msg, set_msg) = signal(String::new());
+    // Run options for the start dialog (all optional).
+    let (max_iter, set_max_iter) = signal(String::new());
+    let (stop_err, set_stop_err) = signal(false);
+    let (base_url, set_base_url) = signal(String::new());
 
     let refresh = move || {
         let (set_status, set_runs) = (set_status, set_runs);
@@ -245,11 +249,18 @@ fn Dashboard() -> impl IntoView {
     }
 
     let start = move || {
-        let set_msg = set_msg;
-        let refresh = refresh;
+        let (set_msg, max_iter, stop_err, base_url, refresh) =
+            (set_msg, max_iter, stop_err, base_url, refresh);
+        let opts = match run_options_json(&max_iter.get(), stop_err.get(), &base_url.get()) {
+            Ok(o) => o,
+            Err(e) => {
+                set_msg.set(e);
+                return;
+            }
+        };
         set_msg.set(String::new());
         spawn_local(async move {
-            match api("POST", "/api/run", Some("{}")).await {
+            match api("POST", "/api/run", Some(&opts.to_string())).await {
                 Ok(_) => set_msg.set("run started".into()),
                 Err(e) => set_msg.set(format!("start failed: {e}")),
             }
@@ -275,6 +286,8 @@ fn Dashboard() -> impl IntoView {
                 {move || {
                     let s = status.get();
                     let running = s.get("running").and_then(Value::as_bool).unwrap_or(false);
+                    let (max_iter, set_max_iter, stop_err, set_stop_err, base_url, set_base_url, start) =
+                        (max_iter, set_max_iter, stop_err, set_stop_err, base_url, set_base_url, start);
                     view! {
                         <div class="row">
                             <span class=if running { "ok" } else { "dim" }>
@@ -283,6 +296,27 @@ fn Dashboard() -> impl IntoView {
                             <span class="dim">
                                 {format!("iterations: {}", s.get("iterations").and_then(Value::as_u64).unwrap_or(0))}
                             </span>
+                        </div>
+                        <div class="row">
+                            <input
+                                prop:value=max_iter
+                                on:input=move |ev| set_max_iter.set(event_target_value(&ev))
+                                placeholder="max iterations"
+                                style="max-width:9rem"
+                            />
+                            <label class="dim" style="display:flex;gap:.4rem;align-items:center">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=stop_err
+                                    on:change=move |ev| set_stop_err.set(event_target_checked(&ev))
+                                />
+                                "stop on error"
+                            </label>
+                            <input
+                                prop:value=base_url
+                                on:input=move |ev| set_base_url.set(event_target_value(&ev))
+                                placeholder="base_url override"
+                            />
                             <button class="act" on:click=move |_| start() disabled=running>
                                 "Start run"
                             </button>

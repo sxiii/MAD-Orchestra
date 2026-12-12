@@ -59,10 +59,68 @@ pub fn event_label(payload: &str) -> String {
     }
 }
 
+/// Build the `POST /api/run` options object from the dashboard inputs.
+/// Empty fields are omitted; an invalid iteration count is an error.
+pub fn run_options_json(
+    max_iterations: &str,
+    stop_on_error: bool,
+    base_url: &str,
+) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let mut opts = serde_json::Map::new();
+    if !max_iterations.trim().is_empty() {
+        let n: u32 = max_iterations.trim().parse().map_err(|_| {
+            format!("max_iterations must be a whole number, got `{max_iterations}`")
+        })?;
+        if n == 0 {
+            return Err("max_iterations must be >= 1".to_string());
+        }
+        opts.insert("max_iterations".into(), json!(n));
+    }
+    if stop_on_error {
+        opts.insert("stop_on_error".into(), json!(true));
+    }
+    if !base_url.trim().is_empty() {
+        opts.insert("base_url".into(), json!(base_url.trim()));
+    }
+    Ok(serde_json::Value::Object(opts))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn run_options_omit_empty_fields() {
+        assert_eq!(run_options_json("", false, "").unwrap(), json!({}));
+        assert_eq!(
+            run_options_json("", true, "").unwrap(),
+            json!({ "stop_on_error": true })
+        );
+        assert_eq!(
+            run_options_json("", false, "http://x/v1").unwrap(),
+            json!({ "base_url": "http://x/v1" })
+        );
+    }
+
+    #[test]
+    fn run_options_validate_max_iterations() {
+        assert_eq!(
+            run_options_json("3", false, "").unwrap(),
+            json!({ "max_iterations": 3 })
+        );
+        assert!(run_options_json("abc", false, "").is_err());
+        assert!(run_options_json("0", false, "").is_err());
+    }
+
+    #[test]
+    fn run_options_combine_all_fields() {
+        assert_eq!(
+            run_options_json("2", true, "http://y/v1").unwrap(),
+            json!({ "max_iterations": 2, "stop_on_error": true, "base_url": "http://y/v1" })
+        );
+    }
 
     #[test]
     fn cell_renders_json_values() {

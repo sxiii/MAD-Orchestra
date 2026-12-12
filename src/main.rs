@@ -27,6 +27,9 @@ enum DbAction {
     Stats,
     /// Refresh SQLite's query-planner statistics (`ANALYZE`).
     Analyze,
+    /// Full cleanup bundle: integrity check, VACUUM, ANALYZE, then a stats
+    /// summary.
+    Maintain,
 }
 
 #[derive(Subcommand)]
@@ -150,8 +153,9 @@ enum Command {
     /// Maintain the project database: `vacuum` reclaims free pages,
     /// `integrity-check` runs SQLite's PRAGMA integrity_check, `stats` shows
     /// the db file size and per-table row counts (`--json` for stats emits a
-    /// machine-readable object instead), and `analyze` refreshes the query
-    /// planner statistics.
+    /// machine-readable object instead), `analyze` refreshes the query
+    /// planner statistics, and `maintain` runs the full cleanup bundle
+    /// (integrity check + vacuum + analyze, then a stats summary).
     Db {
         /// Path to project.toml.
         #[arg(long, default_value = "project.toml")]
@@ -857,6 +861,35 @@ fn cmd_db(project: &Path, action: DbAction, json: bool) -> Result<()> {
         DbAction::Analyze => {
             db.analyze()?;
             println!("analyze complete (planner statistics refreshed)");
+        }
+        DbAction::Maintain => {
+            let result = db.integrity_check()?;
+            if result != "ok" {
+                anyhow::bail!("integrity check reported problems, aborting maintain: {result}");
+            }
+            println!("integrity check: ok");
+            let before = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+            db.vacuum()?;
+            let after = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+            println!(
+                "vacuum complete ({} -> {} bytes)",
+                human_bytes(before),
+                human_bytes(after)
+            );
+            db.analyze()?;
+            println!("analyze complete (planner statistics refreshed)");
+            let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+            let pages = db.page_info()?;
+            println!("db file: {}", human_bytes(size));
+            for (table, count) in db.table_counts()? {
+                println!("{table}: {count}");
+            }
+            println!(
+                "pages: {} ({} free, {} reclaimable)",
+                pages.page_count,
+                pages.freelist_count,
+                human_bytes(pages.freelist_bytes.max(0) as u64)
+            );
         }
         DbAction::Stats => {
             let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);

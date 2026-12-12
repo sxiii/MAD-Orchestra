@@ -69,7 +69,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `mad-orchestra db stats` prints the db file size, per-table row counts, and
   page metrics (`page_count`, free/reclaimable pages — tells you whether a
   `vacuum` would help; `--json` emits a machine-readable object);
-  `mad-orchestra db analyze` refreshes SQLite's query-planner statistics.
+  `mad-orchestra db analyze` refreshes SQLite's query-planner statistics;
+  `mad-orchestra db maintain` bundles the full cleanup (integrity check,
+  vacuum, analyze) and finishes with a stats summary.
 
 ## Try it in 30 seconds (no GPU needed)
 

@@ -147,6 +147,41 @@ fn analyze_succeeds_and_leaves_db_healthy() {
 }
 
 #[test]
+fn maintain_runs_full_bundle_and_leaves_db_healthy() {
+    let dir = scaffold();
+    let out = db_cmd(dir.path(), "maintain");
+    assert!(
+        out.status.success(),
+        "maintain failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("integrity check: ok"), "stdout: {stdout}");
+    assert!(stdout.contains("vacuum complete"), "stdout: {stdout}");
+    assert!(stdout.contains("analyze complete"), "stdout: {stdout}");
+    assert!(stdout.contains("db file:"), "stdout: {stdout}");
+    assert!(stdout.contains("runs: 1"), "stdout: {stdout}");
+    assert!(stdout.contains("pages: "), "stdout: {stdout}");
+    // The database must still be healthy and usable afterwards.
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    assert_eq!(db.integrity_check().unwrap(), "ok");
+    assert_eq!(db.all_runs().unwrap().len(), 1);
+}
+
+#[test]
+fn json_flag_rejected_for_maintain() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["db", "maintain", "--json", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra db maintain --json");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("db stats"), "stderr: {stderr}");
+}
+
+#[test]
 fn unknown_action_is_rejected() {
     let dir = scaffold();
     let out = db_cmd(dir.path(), "defragment");

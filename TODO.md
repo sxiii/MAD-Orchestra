@@ -88,6 +88,8 @@ are listed at the bottom.
       (generalizes `--iteration`) via `Db::export_json_since`
 - [x] `db analyze` — refresh SQLite planner statistics (ANALYZE) alongside
       vacuum/stats maintenance via `Db::analyze` (2026-12-12) (2026-12-12)
+- [x] `db maintain` — one-shot integrity check + vacuum + analyze bundle
+      finishing with a stats summary (2026-12-12)
 
 ## Deferred (by design)
 
@@ -141,11 +143,13 @@ are listed at the bottom.
 - [ ] `runs --failed` should also include retries that eventually succeeded
       (currently only terminal failures) — clarify in `--help` or add
       `--ever-failed`.
-- [ ] `db maintain` — one-shot vacuum + analyze + stats summary bundle for
-      routine cleanup.
+
 - [ ] `export --tokens-only` — skip runs/notes/scores bodies, dump just the
       `token_totals` section (fast cost audit on large dbs).
 - [ ] `runs`/`notes` `--json` should optionally include a `total` count so
       paginated consumers know how many pages exist.
 - [ ] `doctor` check for `[model]` pointing at a non-loopback host with no
       `MAD_API_KEY` set (plain-HTTP remote engine warning).
+- [ ] `db prune --older-than <n>` — drop runs/notes/scores older than N
+      iterations to cap db growth on long projects.
+- [ ] `db maintain --json` — machine-readable bundle summary for cron jobs.

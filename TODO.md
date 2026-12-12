@@ -84,6 +84,8 @@ are listed at the bottom.
       reclaimable bytes via `Db::page_info` (`PRAGMA page_size/page_count/
       freelist_count`), in both text and `--json` output, to judge when a
       `vacuum` pays off (2026-12-12)
+- [x] `export --since <n>` — cumulative dump from an iteration onward
+      (generalizes `--iteration`) via `Db::export_json_since` (2026-12-12)
 
 ## Deferred (by design)
 
@@ -120,8 +122,6 @@ are listed at the bottom.
       always dumps the whole db; use the listing commands for narrow views.
 - [ ] `show`: score trend line — when scores exist for several iterations,
       print the delta vs the previous iteration.
-- [ ] `export --since <iteration>` — cumulative dump from an iteration onward
-      (generalizes `--iteration`).
 - [ ] `runs --sort <field>` — order the listing by tokens/role instead of the
       default newest-first id order.
 - [ ] `serve --addr` override flag check: document/verify binding address and
@@ -139,3 +139,9 @@ are listed at the bottom.
 - [ ] `runs --failed` should also include retries that eventually succeeded
       (currently only terminal failures) — clarify in `--help` or add
       `--ever-failed`.
+- [ ] `db analyze` — refresh SQLite planner statistics (ANALYZE) alongside
+      vacuum/stats maintenance.
+- [ ] `runs`/`notes` `--json` should optionally include a `total` count so
+      paginated consumers know how many pages exist.
+- [ ] `doctor` check for `[model]` pointing at a non-loopback host with no
+      `MAD_API_KEY` set (plain-HTTP remote engine warning).

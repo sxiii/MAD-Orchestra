@@ -561,6 +561,22 @@ impl Db {
         }))
     }
 
+    /// Export narrowed to an iteration onward — same shape and newest-first
+    /// ordering as [`Db::export_json`], but limited to runs, notes, scores,
+    /// and token totals with `iteration >= since` (cumulative dump).
+    pub fn export_json_since(&self, since: u32) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({
+            "runs": self.all_runs()?.into_iter()
+                .filter(|r| r.iteration >= since).collect::<Vec<_>>(),
+            "notes": self.all_notes()?.into_iter()
+                .filter(|n| n.iteration >= since).collect::<Vec<_>>(),
+            "scores": self.all_scores()?.into_iter()
+                .filter(|s| s.iteration >= since).collect::<Vec<_>>(),
+            "token_totals": self.token_totals()?.into_iter()
+                .filter(|t| t.iteration >= since).collect::<Vec<_>>(),
+        }))
+    }
+
     /// Token usage aggregated per (iteration, role) — one row per stage that
     /// ran. NULL token counts count as 0; ordered by iteration then role.
     pub fn token_totals(&self) -> Result<Vec<TokenTotal>> {
@@ -926,6 +942,69 @@ mod tests {
 
         // Unknown iteration yields empty sections, same shape.
         let empty = db.export_json_iteration(42).unwrap();
+        assert_eq!(empty["runs"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["notes"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["scores"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["token_totals"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn export_json_since_is_cumulative() {
+        let db = Db::open_memory().unwrap();
+        let r = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(0, 0, "manager", None, Ok(&r), Some((5, 10)))
+            .unwrap();
+        db.insert_run(1, 0, "manager", None, Ok(&r), Some((7, 3)))
+            .unwrap();
+        db.insert_run(2, 0, "manager", None, Ok(&r), Some((1, 2)))
+            .unwrap();
+        for (body, iter) in [("a", 0), ("b", 1), ("c", 2)] {
+            db.insert_notes(
+                iter,
+                "manager",
+                &[Note {
+                    to: "developer".into(),
+                    body: body.into(),
+                }],
+            )
+            .unwrap();
+        }
+        db.insert_score(0, "manager", 0.5).unwrap();
+        db.insert_score(2, "manager", 0.9).unwrap();
+
+        let v = db.export_json_since(1).unwrap();
+        assert_eq!(v["runs"].as_array().unwrap().len(), 2);
+        assert!(v["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["iteration"].as_u64().unwrap() >= 1));
+        let notes = v["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 2);
+        assert!(notes.iter().all(|n| n["iteration"].as_u64().unwrap() >= 1));
+        let scores = v["scores"].as_array().unwrap();
+        assert_eq!(scores.len(), 1);
+        assert_eq!(scores[0]["iteration"], 2);
+        let totals = v["token_totals"].as_array().unwrap();
+        assert_eq!(totals.len(), 2);
+        assert!(totals.iter().all(|t| t["iteration"].as_u64().unwrap() >= 1));
+
+        // since = 0 matches the full export; beyond the last iteration is empty.
+        assert_eq!(
+            db.export_json_since(0).unwrap()["runs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        let empty = db.export_json_since(42).unwrap();
         assert_eq!(empty["runs"].as_array().unwrap().len(), 0);
         assert_eq!(empty["notes"].as_array().unwrap().len(), 0);
         assert_eq!(empty["scores"].as_array().unwrap().len(), 0);

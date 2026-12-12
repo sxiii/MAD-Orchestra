@@ -225,6 +225,56 @@ fn export_iteration_narrows_dump() {
 }
 
 #[test]
+fn export_since_is_cumulative_from_iteration() {
+    let dir = scaffold();
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let r = mad_orchestra::AgentResult {
+        summary: "s".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(0, 0, "manager", None, Ok(&r), Some((5, 10)))
+        .unwrap();
+    db.insert_run(1, 0, "manager", None, Ok(&r), Some((7, 3)))
+        .unwrap();
+    db.insert_run(2, 0, "manager", None, Ok(&r), Some((1, 2)))
+        .unwrap();
+    db.insert_score(0, "manager", 0.5).unwrap();
+    db.insert_score(2, "manager", 0.9).unwrap();
+    drop(db);
+
+    let stdout = export_cmd(dir.path(), &["--since", "1"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    let runs = value["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2, "iteration 1 and 2 runs only");
+    assert!(runs.iter().all(|r| r["iteration"].as_u64().unwrap() >= 1));
+    // The scaffold note is iteration 1, so it survives too.
+    let notes = value["notes"].as_array().unwrap();
+    assert!(notes.iter().all(|n| n["iteration"].as_u64().unwrap() >= 1));
+    let scores = value["scores"].as_array().unwrap();
+    assert_eq!(scores.len(), 1);
+    assert_eq!(scores[0]["iteration"], 2);
+    let totals = value["token_totals"].as_array().unwrap();
+    assert_eq!(totals.len(), 2);
+    assert!(totals.iter().all(|t| t["iteration"].as_u64().unwrap() >= 1));
+
+    // Unfiltered export still has everything.
+    let full: serde_json::Value =
+        serde_json::from_str(&export_cmd(dir.path(), &[])).expect("valid JSON output");
+    assert_eq!(full["runs"].as_array().unwrap().len(), 3);
+
+    // A since beyond the last iteration is an empty dump, not an error.
+    let empty: serde_json::Value =
+        serde_json::from_str(&export_cmd(dir.path(), &["--since", "99"]))
+            .expect("valid JSON output");
+    assert_eq!(empty["runs"].as_array().unwrap().len(), 0);
+    assert_eq!(empty["token_totals"].as_array().unwrap().len(), 0);
+}
+
+#[test]
 fn export_role_and_iteration_conflict() {
     let dir = scaffold();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
@@ -240,6 +290,17 @@ fn export_role_and_iteration_conflict() {
         .output()
         .expect("running mad-orchestra export");
     assert!(!out.status.success(), "--role and --iteration conflict");
+}
+
+#[test]
+fn export_since_and_iteration_conflict() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["export", "--project", "--since", "0", "--iteration", "0"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra export");
+    assert!(!out.status.success(), "--since and --iteration conflict");
 }
 
 #[test]

@@ -44,8 +44,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   iteration) for external tooling; pretty by default (`--compact` for one
   line), `--out <file>` writes to a file instead of stdout, `--role <role>`
   narrows the dump to one agent role (its runs, authored notes, scores, and
-  token totals), and `--iteration <n>` narrows it to one iteration (conflicts
-  with `--role`).
+  token totals), `--iteration <n>` narrows it to one iteration (conflicts
+  with `--role`), and `--since <n>` dumps cumulatively from iteration `n`
+  onward (`iteration >= n`; conflicts with `--role`/`--iteration`).
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
   filterable by `--to`, `--from`, `--iteration`, and `--limit` (with `--offset`
   for pagination); `--json` emits a machine-readable array.

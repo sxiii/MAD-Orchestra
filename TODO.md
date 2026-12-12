@@ -18,6 +18,7 @@ are listed at the bottom.
 - [x] Context budget management — `[context]` note/state truncation + entry cap
 - [x] Note TTL — `[context] note_ttl_iterations` drops stale notes from prompts (2026-12-12)
 - [x] CI — GitHub Actions: fmt, clippy `-D warnings`, test, release build
+- [x] `mad-orchestra doctor` — preflight project.toml, agent files, engine reachability (2026-12-12)
 - [x] E2E test against fake_engine.py — `tests/e2e.rs` (oneshot + streaming)
 - [x] DB migration versioning — `schema_meta` table stamped at v1
 - [x] Packaging — `packaging/mad-orchestra.service` systemd unit
@@ -36,5 +37,11 @@ are listed at the bottom.
 - [ ] Per-iteration artifact snapshots (git commit per iteration of PLAN/STATE).
 - [ ] Benchmark mode — measure tokens/sec and stage latency per iteration.
 - [ ] `mad-orchestra doctor` — preflight project.toml, agent files, engine reachability.
-- [ ] CLI to list DB notes read-only (`mad-orchestra notes`).
+- [ ] `mad-orchestra notes` — CLI to list DB notes read-only.
+
+- [ ] Config lint: flag `[agents]` entries that no chain stage uses (dead config).
+
+- [ ] `mad-orchestra export` — dump runs/notes/scores as JSON for external tooling.
+
+- [ ] Graceful SIGINT during `run`: stop after the current stage, keep committed state.
 - [ ] Warn (not fail) when a chain stage references an unknown agent role.

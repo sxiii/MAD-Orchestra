@@ -9,6 +9,7 @@ pub mod api;
 pub mod config;
 pub mod context;
 pub mod db;
+pub mod doctor;
 pub mod engine;
 pub mod pipeline;
 pub mod types;

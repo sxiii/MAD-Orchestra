@@ -45,6 +45,15 @@ enum Command {
         #[arg(long, default_value = "project.toml")]
         project: PathBuf,
     },
+    /// Preflight a project: config validity, agent files, engine reachability.
+    Doctor {
+        /// Path to project.toml.
+        #[arg(long, default_value = "project.toml")]
+        project: PathBuf,
+        /// Skip the engine reachability probe.
+        #[arg(long)]
+        no_engine: bool,
+    },
     /// Serve the read-only API over the project database.
     Serve {
         /// Path to project.toml.
@@ -76,6 +85,7 @@ async fn run() -> Result<()> {
         Command::Init { dir } => cmd_init(&dir),
         Command::Show { project } => cmd_show(&project),
         Command::Reset { project } => cmd_reset(&project),
+        Command::Doctor { project, no_engine } => cmd_doctor(&project, !no_engine),
         Command::Serve { project, addr } => {
             let db_path = db_path_for(&project)?;
             mad_orchestra::api::serve(&db_path, &addr).await
@@ -236,6 +246,29 @@ fn cmd_show(project: &Path) -> Result<()> {
     for s in db.all_scores()? {
         println!("  #{} iter{} {}: {:.2}", s.id, s.iteration, s.role, s.score);
     }
+    Ok(())
+}
+
+fn cmd_doctor(project: &Path, check_engine: bool) -> Result<()> {
+    use mad_orchestra::doctor::{doctor, Severity};
+
+    let checks = doctor(project, check_engine)?;
+    let mut problems = 0;
+    for c in &checks {
+        let tag = match c.severity {
+            Severity::Ok => "ok  ",
+            Severity::Warn => "warn",
+            Severity::Error => "FAIL",
+        };
+        println!("[{tag}] {}", c.message);
+        if c.severity == Severity::Error {
+            problems += 1;
+        }
+    }
+    if problems > 0 {
+        anyhow::bail!("{problems} problem(s) found");
+    }
+    println!("doctor: all checks passed");
     Ok(())
 }
 

@@ -71,6 +71,9 @@ cargo build --release
 # inspect results
 ./target/release/mad-orchestra show
 
+# preflight checks (config, agent files, engine reachability)
+./target/release/mad-orchestra doctor
+
 # serve the read-only API (default 127.0.0.1:7878)
 ./target/release/mad-orchestra serve
 ```

@@ -33,6 +33,8 @@ are listed at the bottom.
       `--failed`, `--limit`, `--json`), via new `Db::query_runs` (2026-12-12)
 - [x] Pagination (`--offset`) for `runs`/`notes` listings on large databases —
       `offset` field on `RunFilter`/`NoteFilter` + `page_clause` helper (2026-12-12)
+- [x] Warn (not fail) when a chain stage references an unknown agent role —
+      `AgentStore::unknown_stage_roles`, runtime warn+skip, doctor warning (2026-12-12)
 
 ## Deferred (by design)
 
@@ -54,5 +56,10 @@ are listed at the bottom.
 
 - [ ] Graceful SIGINT during `run`: stop after the current stage, keep committed state.
 
-- [ ] Warn (not fail) when a chain stage references an unknown agent role.
 - [ ] Shell completions via `clap_complete` (`mad-orchestra completions <shell>`).
+- [ ] `mad-orchestra validate` — standalone config check (parse + lint, no
+      engine/DB), handy for CI on project.toml-only changes.
+- [ ] Note dedup: collapse identical `to`/`body` notes across iterations
+      before injecting into prompts (saves context budget).
+- [ ] Per-stage token usage aggregation in `export` (sum prompt/completion
+      tokens by role and iteration).

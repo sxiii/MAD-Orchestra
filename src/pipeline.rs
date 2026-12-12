@@ -80,6 +80,11 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             for stage in self.stages {
                 let roles = stage.roles();
                 if let [one] = roles.as_slice() {
+                    if self.store.get(one).is_none() {
+                        warn!(iteration, role = %one, "unknown agent role, skipping stage");
+                        report.stages_skipped += 1;
+                        continue;
+                    }
                     if skip.contains(one) {
                         warn!(iteration, role = %one, "stage skipped by flag");
                         report.stages_skipped += 1;
@@ -105,7 +110,11 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                     // snapshot. join_all (not JoinSet) keeps the futures on
                     // one task: they borrow &Db, which is single-threaded.
                     let futs = roles.iter().enumerate().filter_map(|(idx, role)| {
-                        if skip.contains(role) {
+                        if self.store.get(role).is_none() {
+                            warn!(iteration, role = %role, "unknown agent role, skipping stage");
+                            report.stages_skipped += 1;
+                            None
+                        } else if skip.contains(role) {
                             warn!(iteration, role = %role, "stage skipped by flag");
                             report.stages_skipped += 1;
                             None
@@ -686,6 +695,41 @@ stages = ["manager", "developer", "verifyer"]
         assert!(plan.contains("- [x] manager"));
         let state = std::fs::read_to_string(f.dir.join("STATE.md")).unwrap();
         assert!(state.contains("0.90"));
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn unknown_role_stages_warn_and_are_skipped() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        let engine = registry(MockEngine::with_responses(vec![
+            result_json("plan"),
+            result_json("code"),
+            result_json("g1"),
+            result_json("g2"),
+        ]));
+        let stages = vec![
+            Stage::One("manager".into()),
+            Stage::One("ghost".into()),
+            Stage::Group(vec!["phantom".into(), "developer".into()]),
+        ];
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            1,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        );
+        let report = p.run().await.unwrap();
+        assert_eq!(report.stages_ok, 2);
+        assert_eq!(report.stages_skipped, 2);
+        assert_eq!(report.stages_failed, 0);
+        // Only the two known roles actually hit the engine.
+        assert_eq!(engine.local().call_count(), 2);
         std::fs::remove_dir_all(&f.dir).ok();
     }
 }

@@ -286,7 +286,8 @@ pub struct AgentStore {
 
 impl AgentStore {
     /// Load all roles present in `agents_dir`, selecting variants per config.
-    /// Every stage role must exist on disk.
+    /// Chain roles without a directory are *not* an error here — use
+    /// [`unknown_stage_roles`](Self::unknown_stage_roles) to warn about them.
     pub fn load(agents_dir: &std::path::Path, cfg: &ProjectConfig) -> Result<Self> {
         let mut store = Self::default();
         let mut roles: Vec<String> = std::fs::read_dir(agents_dir)
@@ -299,17 +300,21 @@ impl AgentStore {
         for role in &roles {
             store.load_role(agents_dir, role, cfg.variant_of(role))?;
         }
+        Ok(store)
+    }
+
+    /// Chain stage roles with no agent dir on disk (warned about, not fatal:
+    /// the stages are skipped at runtime).
+    pub fn unknown_stage_roles(&self, cfg: &ProjectConfig) -> Vec<String> {
+        let mut missing = Vec::new();
         for stage in cfg.chain.stages() {
             for role in stage.roles() {
-                if !store.agents.contains_key(&role) {
-                    bail!(
-                        "chain stage `{role}` has no agent dir at {}",
-                        agents_dir.join(role.as_str()).display()
-                    );
+                if !self.agents.contains_key(&role) && !missing.contains(&role) {
+                    missing.push(role);
                 }
             }
         }
-        Ok(store)
+        missing
     }
 
     fn load_role(
@@ -559,9 +564,40 @@ variant = "task-driven"
         .unwrap();
         let store = AgentStore::load(&dir, &cfg).unwrap();
         let a = store.get("manager").unwrap();
+        assert!(store.unknown_stage_roles(&cfg).is_empty());
         assert_eq!(a.description, "Manager role");
         assert_eq!(a.variant_text.as_deref(), Some("Be terse."));
         assert_eq!(store.roster()[0].0, "manager");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unknown_chain_role_loads_and_is_reported() {
+        let dir = std::env::temp_dir().join(format!(
+            "mad-agents-unknown-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("manager")).unwrap();
+        std::fs::write(dir.join("manager/AGENT.md"), "Manager role").unwrap();
+        std::fs::create_dir_all(dir.join("scorer")).unwrap();
+        std::fs::write(dir.join("scorer/AGENT.md"), "Scores work").unwrap();
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager", "ghost", ["scorer", "ghost"]]
+"#,
+        )
+        .unwrap();
+        // Missing role dirs are no longer fatal at load time.
+        let store = AgentStore::load(&dir, &cfg).unwrap();
+        assert_eq!(store.unknown_stage_roles(&cfg), vec!["ghost".to_string()]);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

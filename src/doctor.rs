@@ -79,11 +79,20 @@ pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
 
     let agents_dir = workspace.join("agents");
     match AgentStore::load(&agents_dir, &cfg) {
-        Ok(store) => checks.push(Check::ok(format!(
-            "agents/ loaded ({} roles) from {}",
-            store.roster().len(),
-            agents_dir.display()
-        ))),
+        Ok(store) => {
+            checks.push(Check::ok(format!(
+                "agents/ loaded ({} roles) from {}",
+                store.roster().len(),
+                agents_dir.display()
+            )));
+            let unknown = store.unknown_stage_roles(&cfg);
+            if !unknown.is_empty() {
+                checks.push(Check::warn(format!(
+                    "chain stages with no agent dir (will be skipped): {}",
+                    unknown.join(", ")
+                )));
+            }
+        }
         Err(e) => checks.push(Check::error(format!("agents/: {e:#}"))),
     }
 
@@ -233,6 +242,30 @@ stages = ["manager"]
         .unwrap();
         let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
         assert!(checks.iter().any(|c| c.severity == Severity::Error));
+    }
+
+    #[test]
+    fn unknown_chain_role_warns_not_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("agents/manager")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "# Manager\n").unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\", \"ghost\"]\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.severity == Severity::Error),
+            "{checks:?}"
+        );
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.severity == Severity::Warn && c.message.contains("ghost")),
+            "{checks:?}"
+        );
     }
 
     #[test]

@@ -223,6 +223,9 @@ async fn cmd_run(project: &Path, base_url: Option<String>) -> Result<()> {
     }
     let workspace = workspace_for(project)?;
     let store = AgentStore::load(&workspace.join("agents"), &cfg)?;
+    for role in store.unknown_stage_roles(&cfg) {
+        tracing::warn!("chain stage `{role}` has no agent dir; stage will be skipped");
+    }
     let db = Db::open(&db_path_for(project)?)?;
     let stages = cfg.chain.stages();
     ensure_plan_md(&workspace, &stages)?;

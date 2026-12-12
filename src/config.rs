@@ -229,6 +229,15 @@ impl ProjectConfig {
         if self.chain.iterations == 0 {
             bail!("chain.iterations must be >= 1");
         }
+        for stage in self.chain.stages() {
+            let roles = stage.roles();
+            for (i, role) in roles.iter().enumerate() {
+                if roles[..i].contains(role) {
+                    let stage_desc = roles.join(", ");
+                    bail!("stage [{stage_desc}] lists duplicate role `{role}`");
+                }
+            }
+        }
         for (role, sel) in &self.agents {
             if let Some(v) = &sel.variant {
                 if v.is_empty() {
@@ -499,6 +508,37 @@ stages = []
         )
         .unwrap();
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_roles_in_stage_group() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager", ["scorer", "critic", "scorer"]]
+"#,
+        )
+        .unwrap();
+        let err = cfg.validate().unwrap_err().to_string();
+        assert!(err.contains("duplicate role"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn allows_same_role_in_different_stages() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager", "developer", "manager"]
+"#,
+        )
+        .unwrap();
+        cfg.validate().unwrap();
     }
 
     #[test]

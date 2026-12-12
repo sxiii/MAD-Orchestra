@@ -27,3 +27,6 @@ rustc-ice-*.txt
 *.db
 *.db-wal
 *.db-shm
+
+examples/demo/PLAN.md
+examples/demo/STATE.md

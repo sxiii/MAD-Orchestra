@@ -106,6 +106,9 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
+- [ ] Export test: warn-and-omit path — `export` with a missing/invalid
+      project.toml should emit the warning and still dump data sections.
+
 - [ ] Web UI over the read-only API (runs timeline, notes graph, scores).
 
 - [ ] Per-iteration artifact snapshots (git commit per iteration of PLAN/STATE).

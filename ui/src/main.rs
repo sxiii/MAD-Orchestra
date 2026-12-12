@@ -4,7 +4,9 @@
 //! endpoints of `mad-orchestra serve`.
 
 use leptos::prelude::*;
-use mad_ui::{bench_line, cell, event_label, run_options_json, sparkline, with_token_in};
+use mad_ui::{
+    bench_line, cell, event_label, page_label, run_options_json, sparkline, with_token_in,
+};
 use serde_json::{json, Value};
 use wasm_bindgen::{closure::Closure, JsCast};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
@@ -707,18 +709,21 @@ fn Agents() -> impl IntoView {
 }
 
 // ---------------------------------------------------------------------------
-// Data browser (paginated runs + /export dump with a score-trend chart)
+// Data browser (paginated runs + notes, /export dump with score trend)
 // ---------------------------------------------------------------------------
 
-/// Runs per page in the data browser.
-const RUNS_PAGE_SIZE: usize = 25;
+/// Rows per page in the data browser.
+const PAGE_SIZE: usize = 25;
 
 #[component]
 fn Data() -> impl IntoView {
     let (dump, set_dump) = signal(Value::Null);
     let (runs, set_runs) = signal(Vec::<Value>::new());
-    let (offset, set_offset) = signal(0usize);
-    let (has_more, set_has_more) = signal(false);
+    let (runs_offset, set_runs_offset) = signal(0usize);
+    let (runs_total, set_runs_total) = signal(0u64);
+    let (notes, set_notes) = signal(Vec::<Value>::new());
+    let (notes_offset, set_notes_offset) = signal(0usize);
+    let (notes_total, set_notes_total) = signal(0u64);
 
     let load_dump = move || {
         let set_dump = set_dump;
@@ -729,33 +734,59 @@ fn Data() -> impl IntoView {
         });
     };
     let load_runs = move |off: usize| {
-        let (set_runs, set_has_more, set_offset) = (set_runs, set_has_more, set_offset);
+        let (set_runs, set_runs_total, set_runs_offset) =
+            (set_runs, set_runs_total, set_runs_offset);
         spawn_local(async move {
             if let Ok(v) = api(
                 "GET",
-                &format!("/runs?limit={RUNS_PAGE_SIZE}&offset={off}"),
+                &format!("/runs?limit={PAGE_SIZE}&offset={off}&total=true"),
                 None,
             )
             .await
             {
                 if let Some(arr) = v.get("runs").and_then(Value::as_array) {
-                    set_has_more.set(arr.len() == RUNS_PAGE_SIZE);
                     set_runs.set(arr.clone());
-                    set_offset.set(off);
+                    set_runs_total.set(v.get("total").and_then(Value::as_u64).unwrap_or(0));
+                    set_runs_offset.set(off);
                 }
             }
         });
     };
+    let load_notes = move |off: usize| {
+        let (set_notes, set_notes_total, set_notes_offset) =
+            (set_notes, set_notes_total, set_notes_offset);
+        spawn_local(async move {
+            if let Ok(v) = api(
+                "GET",
+                &format!("/notes?limit={PAGE_SIZE}&offset={off}&total=true"),
+                None,
+            )
+            .await
+            {
+                if let Some(arr) = v.get("notes").and_then(Value::as_array) {
+                    set_notes.set(arr.clone());
+                    set_notes_total.set(v.get("total").and_then(Value::as_u64).unwrap_or(0));
+                    set_notes_offset.set(off);
+                }
+            }
+        });
+    };
+    let refresh_all = move || {
+        load_dump();
+        load_runs(0);
+        load_notes(0);
+    };
     load_dump();
     load_runs(0);
+    load_notes(0);
 
-    let table = |section: &'static str, cols: [&'static str; 4]| {
+    let scores_table = |section: &'static str| {
         let dump = dump;
         view! {
             <div class="panel">
                 <h2>{section}</h2>
                 <table>
-                    <tr>{cols.iter().map(|c| view! { <th>{*c}</th> }).collect::<Vec<_>>()}</tr>
+                    <tr><th>id</th><th>iter</th><th>role</th><th>value</th></tr>
                     <For
                         each=move || {
                             dump.get()
@@ -772,13 +803,7 @@ fn Data() -> impl IntoView {
                                     <td class="mono">{cell(r.get("iteration").unwrap_or(&Value::Null))}</td>
                                     <td>{cell(r.get("role").unwrap_or(&Value::Null))}</td>
                                     <td class="mono">
-                                        {r.as_object().map(|obj| {
-                                            obj.iter()
-                                                .filter(|(k, _)| !matches!(k.as_str(), "id" | "iteration" | "role"))
-                                                .map(|(_, v)| cell(v))
-                                                .collect::<Vec<_>>()
-                                                .join(" · ")
-                                        }).unwrap_or_default()}
+                                        {cell(r.get("score").or(r.get("body")).unwrap_or(&Value::Null))}
                                     </td>
                                 </tr>
                             }
@@ -804,12 +829,7 @@ fn Data() -> impl IntoView {
                     match sparkline(&scores, 300, 40) {
                         Some(points) => view! {
                             <svg width="300" height="40" style="display:block">
-                                <polyline
-                                    points=points
-                                    fill="none"
-                                    stroke="#58a6ff"
-                                    stroke-width="2"
-                                />
+                                <polyline points=points fill="none" stroke="#58a6ff" stroke-width="2" />
                             </svg>
                         }
                         .into_any(),
@@ -817,16 +837,19 @@ fn Data() -> impl IntoView {
                     }
                 }}
             </div>
+
             <div class="panel">
                 <div class="row" style="justify-content:space-between">
                     <h2 style="margin:0">"Runs"</h2>
-                    <span>
+                    <span class="dim">
+                        {move || page_label(runs_offset.get(), runs_total.get(), PAGE_SIZE)}
+                        "  "
                         <button
                             class="ghost"
                             on:click=move |_| {
-                                let off = offset.get();
-                                if off >= RUNS_PAGE_SIZE {
-                                    load_runs(off - RUNS_PAGE_SIZE);
+                                let off = runs_offset.get();
+                                if off >= PAGE_SIZE {
+                                    load_runs(off - PAGE_SIZE);
                                 }
                             }
                         >
@@ -835,9 +858,9 @@ fn Data() -> impl IntoView {
                         <button
                             class="ghost"
                             on:click=move |_| {
-                                let off = offset.get();
-                                if has_more.get() {
-                                    load_runs(off + RUNS_PAGE_SIZE);
+                                let off = runs_offset.get();
+                                if off + PAGE_SIZE < runs_total.get() as usize {
+                                    load_runs(off + PAGE_SIZE);
                                 }
                             }
                         >
@@ -873,9 +896,60 @@ fn Data() -> impl IntoView {
                     />
                 </table>
             </div>
-            {table("notes", ["id", "iter", "from", "body"])}
-            {table("scores", ["id", "iter", "role", "score"])}
-            <button class="ghost" on:click=move |_| load_dump()>"Refresh notes / scores"</button>
+
+            <div class="panel">
+                <div class="row" style="justify-content:space-between">
+                    <h2 style="margin:0">"Notes"</h2>
+                    <span class="dim">
+                        {move || page_label(notes_offset.get(), notes_total.get(), PAGE_SIZE)}
+                        "  "
+                        <button
+                            class="ghost"
+                            on:click=move |_| {
+                                let off = notes_offset.get();
+                                if off >= PAGE_SIZE {
+                                    load_notes(off - PAGE_SIZE);
+                                }
+                            }
+                        >
+                            "← Prev"
+                        </button>
+                        <button
+                            class="ghost"
+                            on:click=move |_| {
+                                let off = notes_offset.get();
+                                if off + PAGE_SIZE < notes_total.get() as usize {
+                                    load_notes(off + PAGE_SIZE);
+                                }
+                            }
+                        >
+                            "Next →"
+                        </button>
+                    </span>
+                </div>
+                <table>
+                    <tr><th>id</th><th>iter</th><th>from</th><th>to</th><th>body</th></tr>
+                    <For
+                        each=move || notes.get()
+                        key=|n| n.get("id").and_then(Value::as_i64).unwrap_or_default()
+                        children=move |n| {
+                            let to = cell(n.get("to").unwrap_or(&Value::Null));
+                            view! {
+                                <tr>
+                                    <td class="mono">{cell(n.get("id").unwrap_or(&Value::Null))}</td>
+                                    <td class="mono">{cell(n.get("iteration").unwrap_or(&Value::Null))}</td>
+                                    <td>{cell(n.get("from").unwrap_or(&Value::Null))}</td>
+                                    <td>{if to.is_empty() { "team".to_string() } else { to }}</td>
+                                    <td class="mono">{cell(n.get("body").unwrap_or(&Value::Null))}</td>
+                                </tr>
+                            }
+                        }
+                    />
+                </table>
+            </div>
+
+            {scores_table("scores")}
+            <button class="ghost" on:click=move |_| refresh_all()>"Refresh"</button>
         </>
     }
 }

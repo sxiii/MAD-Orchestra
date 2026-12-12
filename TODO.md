@@ -213,6 +213,12 @@ are listed at the bottom.
       token usage); dashboard renders `role: Nms (X tok/s)` lines via the pure
       `bench_line` helper (host+wasm tests) (2026-12-12)
 
+- [x] `/runs` and `/notes` `?total=true` — unpaginated match count as a
+      `total` field via `Db::count_runs`/`count_notes` (same semantics as the
+      CLI `--total`); UI paginators show exact `page X of Y` (2026-12-12)
+- [x] UI: notes browser pagination — 25 rows per page with Prev/Next over
+      `/notes?limit=&offset=&total=true` (2026-12-12)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -222,6 +228,5 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] UI: notes browser pagination (runs are paginated; notes still dump whole).
-- [ ] `/api/runs` total count param so the UI can show exact page counts.
+(nothing open — add new ideas here)
 

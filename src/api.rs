@@ -163,6 +163,9 @@ pub struct NoteQuery {
     pub offset: Option<usize>,
     /// Cumulative window: notes from this iteration onward.
     pub since: Option<u32>,
+    /// `true` adds a `total` field: the unpaginated match count for paging
+    /// consumers (same semantics as the CLI `notes --total`).
+    pub total: Option<bool>,
 }
 
 /// Query parameters for `GET /runs`, mirroring [`RunFilter`].
@@ -180,6 +183,9 @@ pub struct RunQuery {
     pub offset: Option<usize>,
     /// Cumulative window: runs from this iteration onward.
     pub since: Option<u32>,
+    /// `true` adds a `total` field: the unpaginated match count for paging
+    /// consumers (same semantics as the CLI `runs --total`).
+    pub total: Option<bool>,
 }
 
 /// Query parameters for `GET /scores`, mirroring [`crate::db::ScoreFilter`].
@@ -348,12 +354,19 @@ async fn runs(
         .unwrap()
         .query_runs(&filter)
         .unwrap_or_default();
-    Json(serde_json::json!({
+    let mut body = serde_json::json!({
         "runs": runs.iter().map(|r| serde_json::json!({
             "id": r.id, "iteration": r.iteration, "stage": r.stage, "role": r.role,
             "variant": r.variant, "ok": r.ok, "summary": r.summary, "error": r.error,
         })).collect::<Vec<_>>(),
-    }))
+    });
+    if q.total.unwrap_or(false) {
+        // count_* ignores limit/offset: the unpaginated match count.
+        if let Ok(total) = state.db.lock().unwrap().count_runs(&filter) {
+            body["total"] = serde_json::json!(total);
+        }
+    }
+    Json(body)
 }
 
 async fn notes(
@@ -374,12 +387,18 @@ async fn notes(
         .unwrap()
         .query_notes(&filter)
         .unwrap_or_default();
-    Json(serde_json::json!({
+    let mut body = serde_json::json!({
         "notes": notes.iter().map(|n| serde_json::json!({
             "id": n.id, "iteration": n.iteration, "from": n.from_role,
             "to": n.to_role, "body": n.body,
         })).collect::<Vec<_>>(),
-    }))
+    });
+    if q.total.unwrap_or(false) {
+        if let Ok(total) = state.db.lock().unwrap().count_notes(&filter) {
+            body["total"] = serde_json::json!(total);
+        }
+    }
+    Json(body)
 }
 
 async fn scores(
@@ -1099,6 +1118,70 @@ mod tests {
         let html = String::from_utf8_lossy(&bytes);
         assert!(html.contains("MAD-Orchestra"));
         assert!(html.contains("/runs"));
+    }
+
+    #[tokio::test]
+    async fn runs_and_notes_total_param() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let ok = crate::types::AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        for i in 1..=5 {
+            db.insert_run(i, 0, "manager", None, Ok(&ok), None).unwrap();
+        }
+        for i in 1..=3 {
+            db.insert_notes(
+                i,
+                "manager",
+                &[crate::types::Note {
+                    to: "developer".into(),
+                    body: format!("note {i}"),
+                }],
+            )
+            .unwrap();
+        }
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: None,
+        });
+
+        // total ignores limit/offset: the unpaginated match count.
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/runs?limit=2&total=true",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(body["runs"].as_array().unwrap().len(), 2);
+        assert_eq!(body["total"], 5);
+
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/notes?limit=1&offset=1&total=true",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(body["notes"].as_array().unwrap().len(), 1);
+        assert_eq!(body["total"], 3);
+
+        // Without the param, no total field.
+        let (_, body, _) = req(state.clone(), axum::http::Method::GET, "/runs", &[], "").await;
+        assert!(body.get("total").is_none());
     }
 
     #[tokio::test]

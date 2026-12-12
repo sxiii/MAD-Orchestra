@@ -47,9 +47,11 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 - **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores`, and
   `/export` over Axum, with every request logged (method, path, status).
   `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?since=`, `?limit=`,
-  `?offset=`; `/notes` accepts `?to=`, `?from=`, `?iteration=`, `?since=`,
-  `?limit=`, `?offset=`; `/scores` accepts `?role=`, `?iteration=`, `?limit=`,
-  `?offset=` (same filter semantics as the `runs`/`notes` CLI commands);
+  `?offset=`, `?total=`; `/notes` accepts `?to=`, `?from=`, `?iteration=`,
+  `?since=`, `?limit=`, `?offset=`, `?total=`; `/scores` accepts `?role=`,
+  `?iteration=`, `?limit=`, `?offset=` (same filter semantics as the
+  `runs`/`notes` CLI commands; `?total=true` adds the unpaginated match
+  count as a `total` field, like the CLI `--total`);
   `/export` mirrors the CLI export JSON with `?role=`, `?iteration=`,
   `?since=`. `GET /` serves a minimal embedded UI (runs timeline, notes,
   scores) over the same endpoints.
@@ -60,8 +62,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   pipeline/config editor, agents file editor (AGENT.md + variants), runs /
   notes / scores browser, and db maintenance actions — all over the Control
   API, a maintenance panel with preflight checks (`/api/doctor`) and db
-  stats (`/api/db/stats`), paginated runs browsing, and an inline score-trend
-  sparkline. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served
+  stats (`/api/db/stats`), paginated runs and notes browsing with exact page
+  counts (`?total=true`), and an inline score-trend sparkline. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served
   via `serve --site ui/target/site`; the API keeps working alongside it.
 - **Control API** — `serve` also runs the pipeline in-process: `POST
   /api/run` (start; `base_url`/`max_iterations`/`stop_on_error` options),

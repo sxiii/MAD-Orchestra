@@ -157,10 +157,27 @@ pub fn sparkline(scores: &[serde_json::Value], width: u32, height: u32) -> Optio
     Some(pts.join(" "))
 }
 
+/// Page label for a paginated listing: `page X of Y` (`page_size` rows per
+/// page, `Y` at least 1).
+pub fn page_label(offset: usize, total: u64, page_size: usize) -> String {
+    let page_size = page_size.max(1) as u64;
+    let pages = (total.saturating_add(page_size - 1) / page_size).max(1);
+    let page = offset as u64 / page_size + 1;
+    format!("page {page} of {pages}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn page_label_counts_pages() {
+        assert_eq!(page_label(0, 0, 25), "page 1 of 1");
+        assert_eq!(page_label(0, 26, 25), "page 1 of 2");
+        assert_eq!(page_label(25, 26, 25), "page 2 of 2");
+        assert_eq!(page_label(50, 51, 25), "page 3 of 3");
+    }
 
     #[test]
     fn bench_lines_show_tokens_per_sec_when_available() {

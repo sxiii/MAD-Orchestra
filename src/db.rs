@@ -9,6 +9,15 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::types::Note;
 
+/// Page-level metrics for `db stats` (see `Db::page_info`).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct PageInfo {
+    pub page_size: i64,
+    pub page_count: i64,
+    pub freelist_count: i64,
+    pub freelist_bytes: i64,
+}
+
 /// A stored run record.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Run {
@@ -373,6 +382,30 @@ impl Db {
                 Ok((*table, count))
             })
             .collect()
+    }
+
+    /// Page-level db metrics from `PRAGMA page_size`/`page_count`/
+    /// `freelist_count`. `freelist_bytes` is the reclaimable amount
+    /// (`freelist_count * page_size`) — useful to judge when `vacuum` pays off.
+    pub fn page_info(&self) -> Result<PageInfo> {
+        let page_size: i64 = self
+            .conn
+            .query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0))
+            .context("reading page size")?;
+        let page_count: i64 = self
+            .conn
+            .query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))
+            .context("reading page count")?;
+        let freelist_count: i64 = self
+            .conn
+            .query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0))
+            .context("reading freelist count")?;
+        Ok(PageInfo {
+            page_size,
+            page_count,
+            freelist_count,
+            freelist_bytes: page_size.saturating_mul(freelist_count),
+        })
     }
 
     /// Set a state key.
@@ -1213,5 +1246,58 @@ mod tests {
         db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
         let counts: Vec<_> = db.table_counts().unwrap().into_iter().collect();
         assert_eq!(counts[0], ("runs", 1));
+    }
+
+    #[test]
+    fn page_info_tracks_pages_and_freelist() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("p.db")).unwrap();
+        let empty = db.page_info().unwrap();
+        assert!(empty.page_size > 0);
+        assert!(empty.page_count >= 1);
+        assert_eq!(empty.freelist_count, 0);
+        assert_eq!(empty.freelist_bytes, 0);
+
+        let ok = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        for id in 1..=5 {
+            db.insert_run(id, 0, "manager", None, Ok(&ok), None)
+                .unwrap();
+        }
+        let used = db.page_info().unwrap();
+        assert!(used.page_count >= empty.page_count);
+        assert_eq!(used.freelist_bytes, 0);
+
+        // Deleting rows leaves free pages behind only once the db is big enough
+        // to need them, so grow it first with fat notes.
+        let fat: Vec<Note> = (0..400)
+            .map(|_| Note {
+                to: "developer".into(),
+                body: "x".repeat(2000),
+            })
+            .collect();
+        db.insert_notes(0, "manager", &fat).unwrap();
+        let grown = db.page_info().unwrap();
+        assert!(grown.page_count > used.page_count);
+        db.conn.execute("DELETE FROM notes", []).unwrap();
+        let freed = db.page_info().unwrap();
+        assert!(
+            freed.freelist_count > 0,
+            "expected free pages, got {freed:?}"
+        );
+        assert_eq!(freed.freelist_bytes, freed.page_size * freed.freelist_count);
+        assert!(freed.page_count >= used.page_count);
+
+        // A vacuum reclaims them.
+        db.vacuum().unwrap();
+        let vacuumed = db.page_info().unwrap();
+        assert_eq!(vacuumed.freelist_count, 0);
+        assert!(vacuumed.page_count <= freed.page_count);
     }
 }

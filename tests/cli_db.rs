@@ -85,6 +85,8 @@ fn stats_reports_size_and_row_counts() {
     assert!(stdout.contains("runs: 1"), "stdout: {stdout}");
     assert!(stdout.contains("notes: 0"), "stdout: {stdout}");
     assert!(stdout.contains("schema_meta: 1"), "stdout: {stdout}");
+    assert!(stdout.contains("pages: "), "stdout: {stdout}");
+    assert!(stdout.contains("reclaimable"), "stdout: {stdout}");
 }
 
 #[test]
@@ -108,6 +110,10 @@ fn stats_json_reports_machine_readable_output() {
     assert_eq!(value["tables"]["notes"].as_i64().unwrap(), 0);
     assert_eq!(value["tables"]["schema_meta"].as_i64().unwrap(), 1);
     assert!(value["db_path"].as_str().unwrap().contains("orchestra.db"));
+    assert!(value["page_size"].as_i64().unwrap() > 0);
+    assert!(value["page_count"].as_i64().unwrap() >= 1);
+    assert_eq!(value["freelist_count"].as_i64().unwrap(), 0);
+    assert_eq!(value["freelist_bytes"].as_i64().unwrap(), 0);
 }
 
 #[test]

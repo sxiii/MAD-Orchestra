@@ -842,6 +842,7 @@ fn cmd_db(project: &Path, action: DbAction, json: bool) -> Result<()> {
         }
         DbAction::Stats => {
             let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+            let pages = db.page_info()?;
             if json {
                 let mut tables = serde_json::Map::new();
                 for (table, count) in db.table_counts()? {
@@ -852,6 +853,10 @@ fn cmd_db(project: &Path, action: DbAction, json: bool) -> Result<()> {
                     serde_json::to_string(&serde_json::json!({
                         "db_path": db_path.display().to_string(),
                         "db_file_bytes": size,
+                        "page_size": pages.page_size,
+                        "page_count": pages.page_count,
+                        "freelist_count": pages.freelist_count,
+                        "freelist_bytes": pages.freelist_bytes,
                         "tables": tables,
                     }))?
                 );
@@ -860,6 +865,12 @@ fn cmd_db(project: &Path, action: DbAction, json: bool) -> Result<()> {
                 for (table, count) in db.table_counts()? {
                     println!("{table}: {count}");
                 }
+                println!(
+                    "pages: {} ({} free, {} reclaimable)",
+                    pages.page_count,
+                    pages.freelist_count,
+                    human_bytes(pages.freelist_bytes.max(0) as u64)
+                );
             }
         }
     }

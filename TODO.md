@@ -80,6 +80,10 @@ are listed at the bottom.
 - [x] `db stats --json` — machine-readable stats output (`db_path`,
       `db_file_bytes`, `tables` map); `--json` rejected for non-stats actions
       (2026-12-12)
+- [x] `db stats` page metrics — `page_count`, `freelist_count`, and
+      reclaimable bytes via `Db::page_info` (`PRAGMA page_size/page_count/
+      freelist_count`), in both text and `--json` output, to judge when a
+      `vacuum` pays off (2026-12-12)
 
 ## Deferred (by design)
 
@@ -135,5 +139,3 @@ are listed at the bottom.
 - [ ] `runs --failed` should also include retries that eventually succeeded
       (currently only terminal failures) — clarify in `--help` or add
       `--ever-failed`.
-- [ ] Widen `db stats --json` idea: add `page_count`/`freelist_count` (via
-      `PRAGMA page_count`) to help judge when vacuum is worthwhile.

@@ -1,0 +1,373 @@
+//! SQLite (WAL) persistence: runs, notes, scores, and key-value pipeline
+//! state. One connection per process; the daemon is the single writer while
+//! the read-only API can share the same file in WAL mode.
+
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use rusqlite::{Connection, OptionalExtension};
+
+use crate::types::Note;
+
+/// A stored run record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    pub id: i64,
+    pub iteration: u32,
+    pub stage: u32,
+    pub role: String,
+    pub variant: Option<String>,
+    pub ok: bool,
+    pub summary: String,
+    pub error: Option<String>,
+    pub prompt_tokens: Option<u32>,
+    pub completion_tokens: Option<u32>,
+}
+
+/// A stored note with provenance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredNote {
+    pub id: i64,
+    pub iteration: u32,
+    pub from_role: String,
+    pub to_role: String,
+    pub body: String,
+}
+
+/// Persisted pipeline state (skip flags, iteration markers, digests).
+#[derive(Debug)]
+pub struct Db {
+    conn: Connection,
+}
+
+impl Db {
+    /// Open (creating if needed) with performance-oriented pragmas:
+    /// WAL journal, NORMAL sync (durable across process crashes, the threat
+    /// model here), memory-mapped I/O, foreign keys on.
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn =
+            Connection::open(path).with_context(|| format!("opening db {}", path.display()))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA mmap_size = 67108864;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA foreign_keys = ON;",
+        )?;
+        let db = Self { conn };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    /// Open a private in-memory database (tests).
+    pub fn open_memory() -> Result<Self> {
+        let db = Self {
+            conn: Connection::open_in_memory()?,
+        };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn migrate(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS runs (
+                 id INTEGER PRIMARY KEY,
+                 iteration INTEGER NOT NULL,
+                 stage INTEGER NOT NULL,
+                 role TEXT NOT NULL,
+                 variant TEXT,
+                 ok INTEGER NOT NULL,
+                 summary TEXT NOT NULL DEFAULT '',
+                 error TEXT,
+                 prompt_tokens INTEGER,
+                 completion_tokens INTEGER
+             );
+             CREATE INDEX IF NOT EXISTS idx_runs_iter ON runs(iteration, stage);
+             CREATE TABLE IF NOT EXISTS notes (
+                 id INTEGER PRIMARY KEY,
+                 iteration INTEGER NOT NULL,
+                 from_role TEXT NOT NULL,
+                 to_role TEXT NOT NULL,
+                 body TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_notes_to ON notes(to_role, iteration);
+             CREATE TABLE IF NOT EXISTS scores (
+                 id INTEGER PRIMARY KEY,
+                 iteration INTEGER NOT NULL,
+                 role TEXT NOT NULL,
+                 score REAL NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS state (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );",
+        )?;
+        Ok(())
+    }
+
+    /// Insert a run record; returns its id.
+    pub fn insert_run(
+        &self,
+        iteration: u32,
+        stage: u32,
+        role: &str,
+        variant: Option<&str>,
+        result: Result<&crate::types::AgentResult, &str>,
+        usage: Option<(u32, u32)>,
+    ) -> Result<i64> {
+        let (ok, summary, error) = match result {
+            Ok(r) => (true, r.summary.clone(), None),
+            Err(e) => (false, String::new(), Some(e.to_string())),
+        };
+        self.conn
+            .execute(
+                "INSERT INTO runs (iteration, stage, role, variant, ok, summary, error,
+                                   prompt_tokens, completion_tokens)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                rusqlite::params![
+                    iteration,
+                    stage,
+                    role,
+                    variant,
+                    ok,
+                    summary,
+                    error,
+                    usage.map(|u| u.0 as i64),
+                    usage.map(|u| u.1 as i64)
+                ],
+            )
+            .context("inserting run")?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Insert notes left by `from_role` during `iteration`.
+    pub fn insert_notes(&self, iteration: u32, from_role: &str, notes: &[Note]) -> Result<()> {
+        for n in notes {
+            self.conn.execute(
+                "INSERT INTO notes (iteration, from_role, to_role, body) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![iteration, from_role, n.to, n.body],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Insert a score for `role` at `iteration`.
+    pub fn insert_score(&self, iteration: u32, role: &str, score: f64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO scores (iteration, role, score) VALUES (?1, ?2, ?3)",
+            rusqlite::params![iteration, role, score],
+        )?;
+        Ok(())
+    }
+
+    /// Notes addressed to `to_role` (plus broadcasts) up to and including
+    /// `iteration`, oldest first, capped at `limit` (newest kept).
+    pub fn notes_for(
+        &self,
+        to_role: &str,
+        iteration: u32,
+        limit: usize,
+    ) -> Result<Vec<StoredNote>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, iteration, from_role, to_role, body FROM notes
+                 WHERE (to_role = ?1 OR to_role = '') AND iteration <= ?2
+                 ORDER BY iteration DESC, id DESC LIMIT ?3",
+            )
+            .context("preparing notes_for")?;
+        let rows = stmt
+            .query_map(rusqlite::params![to_role, iteration, limit as i64], |r| {
+                Ok(StoredNote {
+                    id: r.get(0)?,
+                    iteration: r.get(1)?,
+                    from_role: r.get(2)?,
+                    to_role: r.get(3)?,
+                    body: r.get(4)?,
+                })
+            })?
+            .filter_map(Result::ok)
+            .collect::<Vec<_>>();
+        let mut rows = rows;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    /// Latest summary per role, in stage order of first appearance — the
+    /// human/model-facing pipeline state.
+    pub fn latest_state(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT role, summary FROM runs r
+                 WHERE ok = 1 AND id = (SELECT MAX(id) FROM runs r2
+                                        WHERE r2.role = r.role AND r2.ok = 1)
+                 ORDER BY (SELECT MIN(id) FROM runs r3 WHERE r3.role = r.role)",
+            )
+            .context("preparing latest_state")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
+    /// Set a state key.
+    pub fn set_state(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO state (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Get a state key.
+    pub fn get_state(&self, key: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row("SELECT value FROM state WHERE key = ?1", [key], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .context("getting state")
+    }
+
+    /// Clear all state keys (used between iterations for transient flags).
+    pub fn clear_state_keys(&self, prefix: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM state WHERE key LIKE ?1",
+            [format!("{prefix}%")],
+        )?;
+        Ok(())
+    }
+
+    /// All runs, newest first.
+    pub fn all_runs(&self) -> Result<Vec<Run>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, iteration, stage, role, variant, ok, summary, error,
+                                    prompt_tokens, completion_tokens
+                             FROM runs ORDER BY id DESC",
+            )
+            .context("preparing all_runs")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(Run {
+                    id: r.get(0)?,
+                    iteration: r.get(1)?,
+                    stage: r.get(2)?,
+                    role: r.get(3)?,
+                    variant: r.get(4)?,
+                    ok: r.get::<_, bool>(5)?,
+                    summary: r.get(6)?,
+                    error: r.get(7)?,
+                    prompt_tokens: r.get(8)?,
+                    completion_tokens: r.get(9)?,
+                })
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
+    /// All notes, newest first.
+    pub fn all_notes(&self) -> Result<Vec<StoredNote>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, iteration, from_role, to_role, body FROM notes ORDER BY id DESC",
+            )
+            .context("preparing all_notes")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(StoredNote {
+                    id: r.get(0)?,
+                    iteration: r.get(1)?,
+                    from_role: r.get(2)?,
+                    to_role: r.get(3)?,
+                    body: r.get(4)?,
+                })
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::AgentResult;
+
+    #[test]
+    fn run_and_state_roundtrip() {
+        let db = Db::open_memory().unwrap();
+        let r = AgentResult {
+            summary: "did the thing".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+        };
+        db.insert_run(1, 0, "manager", Some("task-driven"), Ok(&r), Some((10, 20)))
+            .unwrap();
+        db.set_state("iteration", "1").unwrap();
+        assert_eq!(db.get_state("iteration").unwrap().as_deref(), Some("1"));
+        let runs = db.all_runs().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].role, "manager");
+        assert!(runs[0].ok);
+    }
+
+    #[test]
+    fn failed_run_records_error() {
+        let db = Db::open_memory().unwrap();
+        db.insert_run(1, 0, "tester", None, Err("engine down"), None)
+            .unwrap();
+        let runs = db.all_runs().unwrap();
+        assert!(!runs[0].ok);
+        assert_eq!(runs[0].error.as_deref(), Some("engine down"));
+        assert_eq!(db.latest_state().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn notes_targeting_and_broadcast() {
+        let db = Db::open_memory().unwrap();
+        let notes = vec![
+            Note {
+                to: "developer".into(),
+                body: "fix lint".into(),
+            },
+            Note {
+                to: "".into(),
+                body: "team heads up".into(),
+            },
+            Note {
+                to: "tester".into(),
+                body: "other".into(),
+            },
+        ];
+        db.insert_notes(1, "manager", &notes).unwrap();
+        let for_dev = db.notes_for("developer", 1, 10).unwrap();
+        assert_eq!(for_dev.len(), 2);
+        assert_eq!(for_dev[0].body, "fix lint");
+        assert_eq!(for_dev[1].body, "team heads up");
+        // Cap keeps the newest.
+        let capped = db.notes_for("", 1, 1).unwrap();
+        assert_eq!(capped.len(), 1);
+    }
+
+    #[test]
+    fn scores_roundtrip() {
+        let db = Db::open_memory().unwrap();
+        db.insert_score(1, "developer", 0.8).unwrap();
+        db.insert_score(2, "developer", 0.9).unwrap();
+        // scores table exists and accepts inserts (verified via all_notes-free path)
+        let n: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM scores", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2);
+    }
+}

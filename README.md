@@ -1,2 +1,91 @@
 # MAD-Orchestra
-Purpose-built Rust-based agent orchestrator
+
+A lightweight, deterministic multi-agent orchestrator written in Rust. It runs a
+chain of agents **one-by-one** against a single local LLM engine — **MAD-Engine**
+(custom inference engine for the Radeon 7900 XTX, serving Qwen4-35B-A3B via an
+OpenAI-compatible endpoint) — resetting the context between every agent run.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions.
+
+## Features
+
+- **Deterministic chain scheduler** — the daemon owns the loop; agents (including
+  the "manager" role) are just stages in a configured pipeline.
+- **Fresh context per run** — every agent prompt is rebuilt from the database:
+  role description, selected variant, team roster, notes for you, and pipeline state.
+- **SQLite (WAL) as source of truth** — runs, notes, scores, and state in one file.
+- **Git-tracked Markdown** — `PLAN.md` and `STATE.md` stay human-readable.
+- **Agent variants** — e.g. a "friendly" vs "task-driven" manager, chosen per project.
+- **Typed agent output** — JSON-schema structured output via rig-core, with a
+  tolerant parser fallback.
+- **Read-only HTTP API** — `/health`, `/runs`, `/notes` over Axum.
+
+## Quick start
+
+```sh
+cargo build --release
+
+# scaffold agents/ and project.toml in the current directory
+./target/release/mad-orchestra init .
+
+# run the chain against MAD-Engine
+./target/release/mad-orchestra run            # uses project.toml
+./target/release/mad-orchestra run --base-url http://127.0.0.1:8080/v1
+
+# inspect results
+./target/release/mad-orchestra show
+
+# serve the read-only API (default 127.0.0.1:7878)
+./target/release/mad-orchestra serve
+```
+
+## Project layout
+
+```
+agents/<role>/AGENT.md          # role description
+agents/<role>/variants/*.md     # selectable behavior variants
+project.toml                    # engine endpoint, chain, iterations, variants
+orchestra.db                    # SQLite state (created on first run)
+PLAN.md / STATE.md              # human-readable plan and state digest
+```
+
+Example `project.toml`:
+
+```toml
+[model]
+base_url = "http://127.0.0.1:8080/v1"   # MAD-Engine
+model = "qwen4-35b-a3b"
+temperature = 0.7
+max_tokens = 2048
+
+[chain]
+stages = ["manager", "developer", "tester", "deployer", "verifyer"]
+iterations = 2
+
+[agents.manager]
+variant = "default"
+```
+
+## Agent output contract
+
+Every agent must return JSON matching:
+
+```json
+{
+  "summary": "what this agent did",
+  "next_hint": "optional hint for the next agent",
+  "notes": [{ "to": "developer", "body": "..." }],
+  "score": 0.85,
+  "skip_next": ["tester"]
+}
+```
+
+Notes are delivered to addressed agents (and broadcasts with `"to": ""`);
+`skip_next` makes the pipeline skip those stages on the next iteration.
+
+## Development
+
+```sh
+cargo test        # unit + integration tests (no engine needed; mock engine)
+cargo clippy      # lint
+```

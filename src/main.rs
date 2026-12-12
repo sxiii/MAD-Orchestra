@@ -1,0 +1,222 @@
+//! MAD-Orchestra CLI.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    name = "mad-orchestra",
+    version,
+    about = "Sequential multi-agent orchestrator"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the chain for the given project.
+    Run {
+        /// Path to project.toml.
+        #[arg(long, default_value = "project.toml")]
+        project: PathBuf,
+        /// Override model base URL (e.g. http://127.0.0.1:8080/v1).
+        #[arg(long)]
+        base_url: Option<String>,
+    },
+    /// Scaffold an agents/ directory and project.toml template.
+    Init {
+        /// Target directory.
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Print runs and notes from the project database.
+    Show {
+        /// Path to project.toml.
+        #[arg(long, default_value = "project.toml")]
+        project: PathBuf,
+    },
+    /// Serve the read-only API over the project database.
+    Serve {
+        /// Path to project.toml.
+        #[arg(long, default_value = "project.toml")]
+        project: PathBuf,
+        /// Bind address.
+        #[arg(long, default_value = "127.0.0.1:7878")]
+        addr: String,
+    },
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,mad_orchestra=debug".into()),
+        )
+        .init();
+    if let Err(e) = run().await {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<()> {
+    match Cli::parse().command {
+        Command::Run { project, base_url } => cmd_run(&project, base_url).await,
+        Command::Init { dir } => cmd_init(&dir),
+        Command::Show { project } => cmd_show(&project),
+        Command::Serve { project, addr } => {
+            let db_path = db_path_for(&project)?;
+            mad_orchestra::api::serve(&db_path, &addr).await
+        }
+    }
+}
+
+/// Workspace root for a project: its `root` key, else the config's directory.
+fn workspace_for(project: &Path) -> Result<PathBuf> {
+    let cfg = mad_orchestra::ProjectConfig::load(project)?;
+    let dir = project
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(match cfg.root {
+        Some(root) => dir.join(root),
+        None => dir.to_path_buf(),
+    })
+}
+
+fn db_path_for(project: &Path) -> Result<PathBuf> {
+    Ok(workspace_for(project)?.join("orchestra.db"))
+}
+
+async fn cmd_run(project: &Path, base_url: Option<String>) -> Result<()> {
+    use mad_orchestra::{
+        config::{AgentStore, ProjectConfig},
+        engine::RigEngine,
+        Db, Pipeline,
+    };
+
+    let mut cfg = ProjectConfig::load(project)?;
+    if let Some(url) = base_url {
+        cfg.model.base_url = url;
+    }
+    cfg.validate()?;
+    let workspace = workspace_for(project)?;
+    let store = AgentStore::load(&workspace.join("agents"), &cfg)?;
+    let db = Db::open(&db_path_for(project)?)?;
+    mad_orchestra::pipeline::ensure_plan_md(&workspace, &cfg.chain.stages)?;
+
+    let engine = RigEngine::new(&cfg.model)?;
+    let mut pipeline = Pipeline::new(
+        &db,
+        &engine,
+        &store,
+        &cfg.chain.stages,
+        cfg.chain.iterations,
+        workspace,
+    );
+    let report = pipeline.run().await?;
+    println!(
+        "done: {} iterations, {} ok, {} failed, {} skipped",
+        report.iterations_run, report.stages_ok, report.stages_failed, report.stages_skipped
+    );
+    Ok(())
+}
+
+fn cmd_init(dir: &Path) -> Result<()> {
+    let agents = dir.join("agents");
+    let defaults: [(&str, &str); 5] = [
+        (
+            "manager",
+            "Plans work, sets scope and limits, reads state, decides next steps.",
+        ),
+        ("developer", "Writes and modifies code per the plan."),
+        ("tester", "Tests the software written by the team."),
+        ("deployer", "Deploys tested software."),
+        (
+            "verifyer",
+            "Verifies outcomes and may suggest skipping stages next iteration.",
+        ),
+    ];
+    for (role, desc) in &defaults {
+        let role_dir = agents.join(role);
+        std::fs::create_dir_all(role_dir.join("variants"))
+            .with_context(|| format!("creating {}", role_dir.display()))?;
+        let agent_md = role_dir.join("AGENT.md");
+        if !agent_md.exists() {
+            std::fs::write(&agent_md, format!("# {role}\n\n{desc}\n"))?;
+        }
+        let variants = role_dir.join("variants");
+        if variants
+            .read_dir()
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(true)
+        {
+            std::fs::write(
+                variants.join("default.md"),
+                format!("Work as the {role}. Be precise and terse.\n"),
+            )?;
+        }
+    }
+    let toml_path = dir.join("project.toml");
+    if !toml_path.exists() {
+        std::fs::write(
+            &toml_path,
+            r#"[model]
+base_url = "http://127.0.0.1:8080/v1"   # MAD-Engine OpenAI-compatible endpoint
+model = "qwen4-35b-a3b"
+temperature = 0.7
+max_tokens = 2048
+
+[chain]
+stages = ["manager", "developer", "tester", "deployer", "verifyer"]
+iterations = 2
+
+[agents.manager]
+variant = "default"
+"#,
+        )?;
+    }
+    println!("initialized {} (agents/, project.toml)", dir.display());
+    Ok(())
+}
+
+fn cmd_show(project: &Path) -> Result<()> {
+    let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
+    println!("== runs ==");
+    for r in db.all_runs()? {
+        println!(
+            "  #{} iter{} stage{} {} [{}]{}{}",
+            r.id,
+            r.iteration,
+            r.stage,
+            r.role,
+            if r.ok { "ok" } else { "FAIL" },
+            r.variant.map(|v| format!(" ({v})")).unwrap_or_default(),
+            r.error
+                .as_deref()
+                .map(|e| format!(" — {e}"))
+                .unwrap_or_default()
+        );
+    }
+    println!("== notes ==");
+    for n in db.all_notes()? {
+        println!(
+            "  #{} iter{} {} -> {}: {}",
+            n.id,
+            n.iteration,
+            n.from_role,
+            if n.to_role.is_empty() {
+                "team".into()
+            } else {
+                n.to_role.clone()
+            },
+            n.body
+        );
+    }
+    Ok(())
+}

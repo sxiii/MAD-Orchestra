@@ -1,0 +1,224 @@
+//! Context builder: renders a fresh prompt for each agent run from its
+//! AGENT.md, selected variant, team roster, DB notes, and pipeline state.
+//! Context is stateless by design — nothing carries over except what is
+//! explicitly rebuilt from the database.
+
+use anyhow::Result;
+use tera::Tera;
+
+use crate::config::AgentStore;
+use crate::db::Db;
+
+const TEMPLATE: &str = "\
+You are the {{ role }} agent on a software team, working in a sequential pipeline.
+
+# Your role
+{{ description }}
+{%- if variant_text %}
+
+# Your behavior for this project ({{ variant }})
+{{ variant_text }}
+{%- endif %}
+
+# Team roster
+{%- for entry in roster %}
+- {{ entry[0] }}: {{ entry[1] }}
+{%- endfor %}
+
+# Notes for you
+{%- if notes|length > 0 %}
+{%- for n in notes %}
+- [{{ n.from_role }} @ iter {{ n.iteration }}] {{ n.body }}
+{%- endfor %}
+{%- else %}
+(no notes)
+{%- endif %}
+
+# Current pipeline state
+{%- if state|length > 0 %}
+{%- for entry in state %}
+- {{ entry.role }}: {{ entry.summary }}
+{%- endfor %}
+{%- else %}
+(first run — no prior state)
+{%- endif %}
+
+Respond with a single JSON object matching the required schema:
+summary, optional next_hint, notes[{to,body}], optional score, optional skip_next.
+";
+
+fn note_value(from: &str, iteration: u32, body: &str) -> tera::Value {
+    let mut m = tera::Map::new();
+    m.insert("from_role".into(), tera::Value::from(from));
+    m.insert("iteration".into(), tera::Value::from(iteration));
+    m.insert("body".into(), tera::Value::from(body));
+    tera::Value::Object(m)
+}
+
+fn state_value(role: &str, summary: &str) -> tera::Value {
+    let mut m = tera::Map::new();
+    m.insert("role".into(), tera::Value::from(role));
+    m.insert("summary".into(), tera::Value::from(summary));
+    tera::Value::Object(m)
+}
+
+pub struct ContextBuilder {
+    tera: Tera,
+}
+
+impl Default for ContextBuilder {
+    fn default() -> Self {
+        let mut tera = Tera::default();
+        tera.add_raw_template("agent", TEMPLATE)
+            .expect("valid template");
+        Self { tera }
+    }
+}
+
+impl ContextBuilder {
+    /// Build the system+user prompt pair for one agent run.
+    pub fn build(
+        &self,
+        store: &AgentStore,
+        db: &Db,
+        role: &str,
+        iteration: u32,
+        note_limit: usize,
+    ) -> Result<(String, String)> {
+        let agent = store
+            .get(role)
+            .ok_or_else(|| anyhow::anyhow!("unknown agent `{role}`"))?;
+        let state = db.latest_state()?;
+        let roster = store.roster();
+        let notes = db.notes_for(role, iteration, note_limit)?;
+        let mut ctx = tera::Context::new();
+        ctx.insert("role", &role.to_string());
+        ctx.insert("description", &agent.description.trim().to_string());
+        ctx.insert(
+            "variant",
+            &agent.variant.clone().unwrap_or_else(|| "base".into()),
+        );
+        ctx.insert(
+            "variant_text",
+            &agent.variant_text.clone().unwrap_or_default(),
+        );
+        ctx.insert("roster", &roster);
+        ctx.insert(
+            "notes",
+            &notes
+                .iter()
+                .map(|n| note_value(&n.from_role, n.iteration, &n.body))
+                .collect::<Vec<_>>(),
+        );
+        ctx.insert(
+            "state",
+            &state
+                .iter()
+                .map(|(r, s)| state_value(r, s))
+                .collect::<Vec<_>>(),
+        );
+        let system = self.tera.render("agent", &ctx)?;
+        Ok((
+            system,
+            format!("Run your {role} stage for iteration {iteration}."),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ProjectConfig;
+    use crate::types::Note;
+
+    fn fixture() -> (tempfile_dir::Dir, AgentStore, Db) {
+        let dir = tempfile_dir::Dir::new("ctx");
+        std::fs::create_dir_all(dir.path().join("agents/manager/variants")).unwrap();
+        std::fs::write(
+            dir.path().join("agents/manager/AGENT.md"),
+            "Manager role.\nCoordinates the team.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("agents/manager/variants/friendly.md"),
+            "Be warm.",
+        )
+        .unwrap();
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager"]
+[agents.manager]
+variant = "friendly"
+"#,
+        )
+        .unwrap();
+        let store = AgentStore::load(&dir.path().join("agents"), &cfg).unwrap();
+        let db = Db::open_memory().unwrap();
+        (dir, store, db)
+    }
+
+    mod tempfile_dir {
+        pub struct Dir(std::path::PathBuf);
+        impl Dir {
+            pub fn new(tag: &str) -> Self {
+                let p = std::env::temp_dir().join(format!(
+                    "mad-{tag}-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                ));
+                std::fs::create_dir_all(&p).unwrap();
+                Self(p)
+            }
+            pub fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+        }
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).ok();
+            }
+        }
+    }
+
+    #[test]
+    fn renders_role_variant_roster_and_notes() {
+        let (_dir, store, db) = fixture();
+        db.insert_notes(
+            1,
+            "tester",
+            &[Note {
+                to: "manager".into(),
+                body: "flaky test".into(),
+            }],
+        )
+        .unwrap();
+        let cb = ContextBuilder::default();
+        let (system, user) = cb.build(&store, &db, "manager", 1, 10).unwrap();
+        assert!(system.contains("Manager role."));
+        assert!(system.contains("Be warm."));
+        assert!(system.contains("[tester @ iter 1] flaky test"));
+        assert!(user.contains("iteration 1"));
+    }
+
+    #[test]
+    fn first_run_has_empty_state() {
+        let (_dir, store, db) = fixture();
+        let cb = ContextBuilder::default();
+        let (system, _) = cb.build(&store, &db, "manager", 1, 10).unwrap();
+        assert!(system.contains("first run"));
+    }
+
+    #[test]
+    fn unknown_role_errors() {
+        let (_dir, store, db) = fixture();
+        let cb = ContextBuilder::default();
+        assert!(cb.build(&store, &db, "ghost", 1, 10).is_err());
+    }
+}

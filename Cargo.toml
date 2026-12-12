@@ -1,0 +1,27 @@
+[package]
+name = "mad-orchestra"
+version = "0.1.0"
+edition = "2021"
+description = "Sequential multi-agent orchestrator for a single local LLM engine (MAD-Engine)"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+rig-core = { version = "0.47.2", default-features = false, features = ["reqwest", "rustls"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+schemars = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tera = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

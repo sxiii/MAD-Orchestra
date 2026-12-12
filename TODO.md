@@ -55,6 +55,9 @@ are listed at the bottom.
       report which values came from the environment (2026-12-12)
 - [x] Shell completions via `clap_complete` — `mad-orchestra completions
       <shell>` prints a bash/zsh/fish/etc. script (2026-12-12)
+- [x] Per-stage token usage aggregation in `export` — `token_totals` section
+      (sum prompt/completion tokens per role and iteration) via
+      `Db::token_totals` (2026-12-12)
 
 ## Deferred (by design)
 
@@ -74,11 +77,8 @@ are listed at the bottom.
 
 - [ ] Graceful SIGINT during `run`: stop after the current stage, keep committed state.
 
-- [ ] Shell completions via `clap_complete` (`mad-orchestra completions <shell>`).
 - [ ] Note dedup: collapse identical `to`/`body` notes across iterations
       before injecting into prompts (saves context budget).
-- [ ] Per-stage token usage aggregation in `export` (sum prompt/completion
-      tokens by role and iteration).
 - [ ] Config parse errors: surface toml span/line info instead of raw message.
 - [ ] `serve`: log each API request (method, path, status) via tracing.
 - [ ] `--since <iteration|date>` time-window filter for `runs`/`notes`
@@ -92,3 +92,9 @@ are listed at the bottom.
 - [ ] `doctor --fix` hints: suggest the exact project.toml edit per warning.
 - [ ] `run --max-iterations` one-shot cap: run at most N iterations from the
       current DB state, for long projects driven interactively.
+- [ ] `mad-orchestra show --json` — machine-readable overview output
+      (runs/notes/scores) mirroring the `export` shape.
+- [ ] `export --role <role>` — narrow the dump (runs + token_totals) to one
+      agent role.
+- [ ] `show`: score trend line — when scores exist for several iterations,
+      print the delta vs the previous iteration.

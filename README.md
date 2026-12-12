@@ -39,9 +39,10 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?limit=`, `?offset=`;
   `/notes` accepts `?to=`, `?from=`, `?iteration=`, `?limit=`, `?offset=`
   (same filter semantics as the `runs`/`notes` CLI commands).
-- **JSON export** — `mad-orchestra export` dumps runs, notes, and scores for
-  external tooling; pretty by default (`--compact` for one line), `--out <file>`
-  writes to a file instead of stdout.
+- **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
+  `token_totals` section (prompt/completion tokens summed per role and
+  iteration) for external tooling; pretty by default (`--compact` for one
+  line), `--out <file>` writes to a file instead of stdout.
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
   filterable by `--to`, `--from`, `--iteration`, and `--limit` (with `--offset`
   for pagination); `--json` emits a machine-readable array.

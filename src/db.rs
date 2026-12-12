@@ -24,6 +24,16 @@ pub struct Run {
     pub completion_tokens: Option<u32>,
 }
 
+/// Token usage aggregated per (iteration, role) for `export`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct TokenTotal {
+    pub iteration: u32,
+    pub role: String,
+    pub runs: u32,
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
+}
+
 /// A stored score.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Score {
@@ -442,15 +452,44 @@ impl Db {
         Ok(rows)
     }
 
-    /// Full export of runs, notes, and scores as JSON — for external
-    /// tooling (`mad-orchestra export`). Newest first, same ordering as
-    /// the individual `all_*` queries.
+    /// Full export of runs, notes, scores, and per-stage token usage as
+    /// JSON — for external tooling (`mad-orchestra export`). Newest first,
+    /// same ordering as the individual `all_*` queries.
     pub fn export_json(&self) -> Result<serde_json::Value> {
         Ok(serde_json::json!({
             "runs": self.all_runs()?,
             "notes": self.all_notes()?,
             "scores": self.all_scores()?,
+            "token_totals": self.token_totals()?,
         }))
+    }
+
+    /// Token usage aggregated per (iteration, role) — one row per stage that
+    /// ran. NULL token counts count as 0; ordered by iteration then role.
+    pub fn token_totals(&self) -> Result<Vec<TokenTotal>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT iteration, role, COUNT(*), COALESCE(SUM(prompt_tokens), 0),
+                        COALESCE(SUM(completion_tokens), 0)
+                 FROM runs
+                 GROUP BY iteration, role
+                 ORDER BY iteration ASC, role ASC",
+            )
+            .context("preparing token_totals")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(TokenTotal {
+                    iteration: r.get(0)?,
+                    role: r.get(1)?,
+                    runs: r.get(2)?,
+                    prompt_tokens: r.get(3)?,
+                    completion_tokens: r.get(4)?,
+                })
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
     }
 
     /// Filtered note listing for `mad-orchestra notes` (read-only). Chronological
@@ -675,6 +714,59 @@ mod tests {
         assert_eq!(v["notes"][0]["from_role"], "manager");
         assert_eq!(v["notes"][0]["to_role"], "developer");
         assert_eq!(v["scores"][0]["score"], 0.5);
+    }
+
+    #[test]
+    fn token_totals_aggregate_per_stage() {
+        let db = Db::open_memory().unwrap();
+        let r = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&r), Some((5, 10)))
+            .unwrap();
+        db.insert_run(1, 1, "developer", None, Ok(&r), Some((7, 3)))
+            .unwrap();
+        db.insert_run(1, 2, "manager", None, Ok(&r), None).unwrap();
+        db.insert_run(2, 0, "manager", None, Ok(&r), Some((2, 4)))
+            .unwrap();
+
+        let totals = db.token_totals().unwrap();
+        assert_eq!(
+            totals,
+            vec![
+                TokenTotal {
+                    iteration: 1,
+                    role: "developer".into(),
+                    runs: 1,
+                    prompt_tokens: 7,
+                    completion_tokens: 3,
+                },
+                TokenTotal {
+                    iteration: 1,
+                    role: "manager".into(),
+                    runs: 2,
+                    prompt_tokens: 5,
+                    completion_tokens: 10,
+                },
+                TokenTotal {
+                    iteration: 2,
+                    role: "manager".into(),
+                    runs: 1,
+                    prompt_tokens: 2,
+                    completion_tokens: 4,
+                },
+            ]
+        );
+
+        let v = db.export_json().unwrap();
+        assert_eq!(v["token_totals"].as_array().unwrap().len(), 3);
+        assert_eq!(v["token_totals"][0]["role"], "developer");
+        assert_eq!(v["token_totals"][1]["runs"], 2);
     }
 
     #[test]

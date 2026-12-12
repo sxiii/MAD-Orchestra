@@ -87,6 +87,34 @@ fn export_out_writes_file() {
 }
 
 #[test]
+fn export_includes_token_totals() {
+    let dir = scaffold();
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let r = mad_orchestra::AgentResult {
+        summary: "s".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(1, 0, "manager", None, Ok(&r), Some((5, 10)))
+        .unwrap();
+    db.insert_run(1, 1, "manager", None, Ok(&r), Some((1, 2)))
+        .unwrap();
+    drop(db);
+
+    let stdout = export_cmd(dir.path(), &[]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    let totals = value["token_totals"].as_array().unwrap();
+    assert_eq!(totals.len(), 1, "same stage groups into one row");
+    assert_eq!(totals[0]["role"], "manager");
+    assert_eq!(totals[0]["runs"], 2);
+    assert_eq!(totals[0]["prompt_tokens"], 6);
+    assert_eq!(totals[0]["completion_tokens"], 12);
+}
+
+#[test]
 fn export_pretty_and_compact_conflict() {
     let dir = scaffold();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))

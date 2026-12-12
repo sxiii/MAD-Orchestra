@@ -265,6 +265,17 @@ impl ProjectConfig {
             .collect()
     }
 
+    /// Returns `Some(count)` if `chain.iterations` exceeds a reasonable
+    /// threshold (100), catching typos that waste engine time.
+    pub fn warn_large_iterations(&self) -> Option<u32> {
+        const THRESHOLD: u32 = 100;
+        if self.chain.iterations > THRESHOLD {
+            Some(self.chain.iterations)
+        } else {
+            None
+        }
+    }
+
     /// Names under `[nodes]` that no agent selects (dead config, worth
     /// warning about — like [`unused_agents`](Self::unused_agents)).
     pub fn unused_nodes(&self) -> Vec<String> {
@@ -637,6 +648,54 @@ base_url = "http://10.0.0.2:8080/v1"
         )
         .unwrap();
         assert!(cfg.unused_nodes().is_empty());
+    }
+
+    #[test]
+    fn warn_large_iterations_triggers_above_threshold() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager"]
+iterations = 101
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.warn_large_iterations(), Some(101));
+    }
+
+    #[test]
+    fn warn_large_iterations_silent_at_threshold() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager"]
+iterations = 100
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.warn_large_iterations(), None);
+    }
+
+    #[test]
+    fn warn_large_iterations_silent_for_normal() {
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager"]
+iterations = 3
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.warn_large_iterations(), None);
     }
 
     #[test]

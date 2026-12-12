@@ -116,6 +116,12 @@ pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
         )));
     }
 
+    if let Some(n) = cfg.warn_large_iterations() {
+        checks.push(Check::warn(format!(
+            "chain.iterations = {n} — unusually large, check for typos"
+        )));
+    }
+
     let db_path = workspace.join("orchestra.db");
     if db_path.exists() {
         match crate::Db::open(&db_path) {
@@ -177,6 +183,11 @@ pub fn validate(project: &Path) -> Result<Vec<Check>> {
         checks.push(Check::warn(format!(
             "unused [nodes] entries (not selected by any agent): {}",
             unused_nodes.join(", ")
+        )));
+    }
+    if let Some(n) = cfg.warn_large_iterations() {
+        checks.push(Check::warn(format!(
+            "chain.iterations = {n} — unusually large, check for typos"
         )));
     }
     checks.push(Check::ok(
@@ -451,6 +462,64 @@ stages = ["manager"]
         let checks = validate(&dir.path().join("project.toml")).unwrap();
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn doctor_warns_on_large_iterations() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("agents/manager")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "# Manager\n").unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\niterations = 500\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.severity == Severity::Warn && c.message.contains("500")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn doctor_silent_on_normal_iterations() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("agents/manager")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "# Manager\n").unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\niterations = 5\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.severity == Severity::Warn && c.message.contains("unusually large")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn validate_warns_on_large_iterations() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\niterations = 200\n",
+        )
+        .unwrap();
+        let checks = validate(&dir.path().join("project.toml")).unwrap();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.severity == Severity::Warn && c.message.contains("200")),
+            "{checks:?}"
+        );
     }
 
     #[test]

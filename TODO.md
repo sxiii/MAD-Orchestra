@@ -48,6 +48,8 @@ are listed at the bottom.
       `run` logs (2026-12-12)
 - [x] Reject duplicate roles within a single stage group (e.g.
       `["manager", "manager"]`) at config validation — `ProjectConfig::validate` (2026-12-12)
+- [x] Warn on absurdly large `chain.iterations` (e.g. > 100) — catches typos
+      that waste engine time; `doctor`/`validate` warning (2026-12-12)
 
 ## Deferred (by design)
 
@@ -76,8 +78,6 @@ are listed at the bottom.
 - [ ] `serve`: log each API request (method, path, status) via tracing.
 - [ ] `--since <iteration|date>` time-window filter for `runs`/`notes`
       listings and the matching API params.
-- [ ] Warn on absurdly large `chain.iterations` (e.g. > 100) — catches typos
-      that waste engine time; `doctor`/`validate` warning.
 - [ ] `doctor`/`validate` `--json` output for CI dashboards.
 - [ ] `run --dry-run` — print the resolved chain, agents, variants, and node
       assignments without touching the engine or DB.

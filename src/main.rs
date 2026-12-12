@@ -241,6 +241,9 @@ async fn cmd_run(project: &Path, base_url: Option<String>) -> Result<()> {
     for node in cfg.unused_nodes() {
         tracing::warn!("[nodes] entry `{node}` is not selected by any agent (dead config)");
     }
+    if let Some(n) = cfg.warn_large_iterations() {
+        tracing::warn!("chain.iterations = {n} — unusually large, check for typos");
+    }
     let workspace = workspace_for(project)?;
     let store = AgentStore::load(&workspace.join("agents"), &cfg)?;
     for role in store.unknown_stage_roles(&cfg) {

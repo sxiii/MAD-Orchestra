@@ -307,6 +307,19 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
             )),
         );
     }
+    if let Some(desc) = placeholder_model_description(&cfg.model.model) {
+        checks.push(
+            Check::warn(format!(
+                "[model] model is {} — the engine would reject every run at \
+                 the first stage",
+                desc
+            ))
+            .with_fix(
+                "set [model] model to the id the engine serves \
+                 (e.g. model = \"qwen4-35b-a3b\")",
+            ),
+        );
+    }
     if let Some(n) = cfg.warn_large_iterations() {
         checks.push(
             Check::warn(format!(
@@ -319,6 +332,36 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
         checks.push(Check::ok(line));
     }
     checks
+}
+
+/// Why `model` looks like a placeholder rather than a real model id, or
+/// `None` when it looks like something the engine could actually serve.
+/// Conservative on purpose: only empty values, obvious stand-ins, and
+/// template leftovers are flagged.
+fn placeholder_model_description(model: &str) -> Option<&'static str> {
+    const PLACEHOLDERS: &[&str] = &[
+        "changeme",
+        "change-me",
+        "placeholder",
+        "todo",
+        "xxx",
+        "model",
+        "model-name",
+        "model_name",
+        "example",
+    ];
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return Some("empty");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if PLACEHOLDERS.contains(&lower.as_str()) {
+        return Some("an obvious placeholder");
+    }
+    if lower.starts_with("your-") || lower.starts_with("replace-") || lower.starts_with('<') {
+        return Some("a template leftover");
+    }
+    None
 }
 
 /// Chain roles whose agent dir exists but holds no prompt variant files
@@ -1072,6 +1115,91 @@ stages = ["manager"]
             checks
                 .iter()
                 .any(|c| c.severity == Severity::Warn && c.message.contains("200")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn placeholder_model_detection() {
+        // Empty / whitespace-only.
+        assert_eq!(placeholder_model_description(""), Some("empty"));
+        assert_eq!(placeholder_model_description("   "), Some("empty"));
+        // Obvious stand-ins (case-insensitive).
+        for m in [
+            "changeme",
+            "ChangeMe",
+            "placeholder",
+            "TODO",
+            "model",
+            "example",
+            "xxx",
+        ] {
+            assert_eq!(
+                placeholder_model_description(m),
+                Some("an obvious placeholder"),
+                "{m}"
+            );
+        }
+        // Template leftovers.
+        for m in ["your-model-here", "replace-me", "<model-id>"] {
+            assert_eq!(
+                placeholder_model_description(m),
+                Some("a template leftover"),
+                "{m}"
+            );
+        }
+        // Real-looking ids are silent.
+        for m in [
+            "qwen4-35b-a3b",
+            "m",
+            "llama-3.1-8b",
+            "models/mistral",
+            "friendly-model",
+        ] {
+            assert_eq!(placeholder_model_description(m), None, "{m}");
+        }
+    }
+
+    #[test]
+    fn doctor_warns_on_placeholder_model() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        let toml_path = dir.path().join("project.toml");
+        std::fs::write(
+            &toml_path,
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"changeme\"\n\
+             [chain]\nstages = [\"manager\"]\n",
+        )
+        .unwrap();
+        let checks = doctor(&toml_path, false).unwrap();
+        let warn = checks
+            .iter()
+            .find(|c| c.severity == Severity::Warn && c.message.contains("[model] model"))
+            .expect("placeholder-model warning");
+        assert!(warn.fix.as_deref().unwrap().contains("qwen4-35b-a3b"));
+        // The healthy-project fixture (model = "m") never warns.
+        write_project(dir.path(), None);
+        let checks = doctor(&toml_path, false).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.message.contains("[model] model")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn validate_warns_on_empty_model() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"  \"\n\
+             [chain]\nstages = [\"manager\"]\n",
+        )
+        .unwrap();
+        let checks = validate(&dir.path().join("project.toml")).unwrap();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.severity == Severity::Warn && c.message.contains("model is empty")),
             "{checks:?}"
         );
     }

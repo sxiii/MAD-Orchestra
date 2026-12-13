@@ -403,6 +403,13 @@ are listed at the bottom.
   `--project` arg (unit test `resolve_project_path_accepts_file_or_directory`,
   CLI tests `project_flag_accepts_workspace_directory` /
   `project_directory_without_config_fails_cleanly`) (2026-12-13)
+- [x] `doctor` warning when `[model] model` is empty or an obvious
+      placeholder (empty, stand-ins like `changeme`/`model`, or template
+      leftovers like `your-…`/`replace-…`/`<…>`; the engine would reject
+      every run at the first stage) — shared `lint_checks` warning with a
+      fix hint, so `validate` gets it too; pure
+      `placeholder_model_description` + doctor/validate tests
+      (2026-12-13)
 - [x] `doctor --engine-timeout <secs>` — configurable engine probe timeout
       (was a fixed 2s constant in `check_engine_reachability`); clap range
       1..=3600 validated at parse; new `doctor_with_engine_timeout` +
@@ -544,9 +551,11 @@ are listed at the bottom.
   dump (today only runs/notes/scores/token_totals are exported)
 - [ ] `mad-orchestra validate --json` should report the resolved project path
   (file vs directory input) so CI logs show what was actually checked
-- [ ] `doctor` warning when `[model] model` is empty or an obvious placeholder
-  (the engine would reject every run at the first stage)
 - [ ] `serve` warning when `--site <dir>` points at a missing/empty directory
   (it silently falls back to the embedded page)
 - [ ] README exit-code table — one place documenting which commands exit
   non-zero and when (`--strict` gating, doctor errors, db corruption)
+- [ ] `doctor` check: warn when `chain.iterations` is 0 (the run would
+  complete doing no work at all — likely a typo)
+- [ ] `run --print-config` — dump the fully resolved config (env overrides
+  applied) as TOML, for debugging monorepo/env-override setups

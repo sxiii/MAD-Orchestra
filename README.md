@@ -172,7 +172,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   automatically after `run` when the db file grew past the threshold.
 - **Preflight checks** — `mad-orchestra doctor` (config, agent files, engine
   reachability, plain-HTTP-without-key warning, db schema-drift warning,
-  chain roles with an empty/missing `variants/` dir) and
+  chain roles with an empty/missing `variants/` dir, empty/placeholder
+  `[model] model` warning) and
   `mad-orchestra validate`
   (config-only) print actionable `hint:` fix suggestions per warning, and
   support `--json` (machine-readable report for CI dashboards) and

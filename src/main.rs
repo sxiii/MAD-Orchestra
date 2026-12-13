@@ -400,6 +400,10 @@ enum Command {
         /// requests port 0, without scraping the log stream.
         #[arg(long)]
         port_file: Option<PathBuf>,
+        /// Cap in seconds for waiting on an active run to drain after SIGINT
+        /// (default 30, max 3600; 0 exits without waiting).
+        #[arg(long)]
+        shutdown_timeout: Option<u64>,
     },
     /// Print a shell completion script (install it per your shell's docs).
     Completions {
@@ -613,6 +617,7 @@ async fn run(cli: Cli) -> Result<()> {
             site,
             token_file,
             port_file,
+            shutdown_timeout,
             ..
         } => {
             mad_orchestra::api::serve(
@@ -621,6 +626,7 @@ async fn run(cli: Cli) -> Result<()> {
                 site.as_deref(),
                 token_file.as_deref(),
                 port_file.as_deref(),
+                shutdown_timeout,
             )
             .await
         }

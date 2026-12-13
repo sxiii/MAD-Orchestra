@@ -1277,6 +1277,25 @@ pub fn resolve_ui_token(token_file: Option<&std::path::Path>) -> Result<Option<S
         .filter(|v| !v.trim().is_empty()))
 }
 
+/// Default cap (seconds) for the SIGINT drain of an active run.
+pub const DEFAULT_SHUTDOWN_TIMEOUT_SECS: u64 = 30;
+
+/// Largest allowed `--shutdown-timeout` cap (seconds) — one hour.
+pub const MAX_SHUTDOWN_TIMEOUT_SECS: u64 = 3600;
+
+/// Resolve the `--shutdown-timeout` option: `None` falls back to the
+/// default cap; values above [`MAX_SHUTDOWN_TIMEOUT_SECS`] are rejected
+/// so a typo (e.g. `86400` days-by-mistake) can't stall shutdown forever.
+pub fn resolve_shutdown_timeout(secs: Option<u64>) -> Result<std::time::Duration> {
+    let secs = secs.unwrap_or(DEFAULT_SHUTDOWN_TIMEOUT_SECS);
+    if secs > MAX_SHUTDOWN_TIMEOUT_SECS {
+        anyhow::bail!(
+            "--shutdown-timeout must be at most {MAX_SHUTDOWN_TIMEOUT_SECS} seconds, got {secs}"
+        );
+    }
+    Ok(std::time::Duration::from_secs(secs))
+}
+
 /// Bind and serve until the process is signalled. `project` is the
 /// project.toml path; the db is resolved from it (best-effort: a broken
 /// config still serves, falling back to the db next to the project file).
@@ -1285,13 +1304,17 @@ pub fn resolve_ui_token(token_file: Option<&std::path::Path>) -> Result<Option<S
 /// `port_file` is set, the actually-bound port is written to it after
 /// binding (for `--addr ...:0` automation without scraping the log) and
 /// removed again on shutdown, so a stale file can't outlive the process.
+/// `shutdown_timeout_secs` caps the SIGINT drain wait for an active run
+/// (`None` → [`DEFAULT_SHUTDOWN_TIMEOUT_SECS`]).
 pub async fn serve(
     project: &std::path::Path,
     addr: &str,
     site: Option<&std::path::Path>,
     token_file: Option<&std::path::Path>,
     port_file: Option<&std::path::Path>,
+    shutdown_timeout_secs: Option<u64>,
 ) -> Result<()> {
+    let shutdown_timeout = resolve_shutdown_timeout(shutdown_timeout_secs)?;
     let dir = project
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1347,11 +1370,20 @@ pub async fn serve(
             // Graceful shutdown: ask an active run to stop after its current
             // stage, then give it a moment to drain before exiting.
             if shutdown_state.runner.stop() {
-                tracing::info!("shutdown: draining active run");
-                shutdown_state
+                tracing::info!(
+                    "shutdown: draining active run (up to {}s)",
+                    shutdown_timeout.as_secs()
+                );
+                if !shutdown_state
                     .runner
-                    .wait_until_idle(std::time::Duration::from_secs(30))
-                    .await;
+                    .wait_until_idle(shutdown_timeout)
+                    .await
+                {
+                    tracing::warn!(
+                        "shutdown: run still active after {}s — exiting anyway",
+                        shutdown_timeout.as_secs()
+                    );
+                }
             }
         })
         .await
@@ -1407,6 +1439,33 @@ fn is_loopback_addr(addr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_shutdown_timeout_defaults_and_bounds() {
+        // No flag → the documented default cap.
+        assert_eq!(
+            resolve_shutdown_timeout(None).unwrap(),
+            std::time::Duration::from_secs(DEFAULT_SHUTDOWN_TIMEOUT_SECS)
+        );
+        // Explicit values pass through (0 = don't wait at all).
+        assert_eq!(
+            resolve_shutdown_timeout(Some(0)).unwrap(),
+            std::time::Duration::from_secs(0)
+        );
+        assert_eq!(
+            resolve_shutdown_timeout(Some(5)).unwrap(),
+            std::time::Duration::from_secs(5)
+        );
+        // The max is accepted; beyond it the typo is rejected.
+        assert!(resolve_shutdown_timeout(Some(MAX_SHUTDOWN_TIMEOUT_SECS)).is_ok());
+        let err = resolve_shutdown_timeout(Some(MAX_SHUTDOWN_TIMEOUT_SECS + 1))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("shutdown-timeout"),
+            "error should name the flag: {err}"
+        );
+    }
 
     #[test]
     fn bound_addr_message_marks_ephemeral_port() {

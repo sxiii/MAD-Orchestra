@@ -384,6 +384,15 @@ are listed at the bottom.
   `nonblank_variant_files_are_silent`,
   `blank_variant_of_role_outside_chain_is_not_reported` (2026-12-13)
 
+- [x] `serve --shutdown-timeout <secs>` — configurable cap for the SIGINT
+  run-drain wait (default 30s, max 3600s, 0 exits without waiting) instead
+  of a fixed 30s constant; out-of-range values are rejected before binding
+  (`resolve_shutdown_timeout`); the drain timeout also now logs a warning
+  when the run is still active at the cap; unit test
+  `resolve_shutdown_timeout_defaults_and_bounds` + subprocess tests
+  `serve_shutdown_timeout_flag_accepted`,
+  `serve_rejects_oversized_shutdown_timeout` (2026-12-13)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -495,8 +504,18 @@ are listed at the bottom.
   complementing `--sort tokens` for outlier hunting
 - [ ] `export --min-iteration`/alias clarity doc note — `--since` is
   inclusive; a short README line so users don't guess off-by-one
-- [ ] `serve --shutdown-timeout <secs>` — configurable cap for the SIGINT
-  run-drain wait (currently a fixed 30s) instead of a constant
+- [ ] `run --dump-prompts <dir>` — write each constructed agent prompt to a
+  file before sending it (debugging prompt assembly without touching the
+  engine; pairs with `run --dry-run` which shows resolution only)
+- [ ] `show --compare <iter-a> <iter-b>` — side-by-side digest diff of two
+  iterations (runs/notes/scores deltas) for review after multi-iteration runs
+- [ ] `doctor` check: warn when `serve` would bind without a token file and
+  the workspace STATE.md/PLAN.md are missing (fresh workspace + exposed bind
+  is an easy misconfiguration)
+- [ ] `notes --stats` — per-recipient note counts and newest-note iteration,
+  a quick "who is talking to whom" summary for a run's db
+- [ ] `serve` per-token request rate limit (`/api/*` write endpoints) to
+  bound abuse on exposed binds
 - [ ] `notes --from <agent>` — filter the note listing by author/source
   field, mirroring `--to` (needs a check whether notes carry a source)
 - [ ] Integration test: `run --stop-on-error` actually halts the chain

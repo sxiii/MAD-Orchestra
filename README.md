@@ -94,6 +94,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   actually-bound port to a file after binding — the robust way to discover
   the kernel-assigned port for `--addr ...:0` automation — and removes it
   again on shutdown, so a stale file never outlives the process.
+  `serve --shutdown-timeout <secs>` caps the SIGINT drain wait for an
+  active run (default 30, max 3600; 0 exits without waiting).
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration), a `schema_version` stamp from the db's `schema_meta` table, a

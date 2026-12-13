@@ -66,7 +66,7 @@ fn serve_control_api_over_http() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, None, None, None)
+        api::serve(&project, &addr, None, None, None, None)
             .await
             .expect("api::serve");
     });
@@ -150,7 +150,7 @@ fn serve_serves_built_site_at_root() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, Some(site.path()), None, None)
+        api::serve(&project, &addr, Some(site.path()), None, None, None)
             .await
             .expect("api::serve");
     });
@@ -187,7 +187,7 @@ fn serve_serves_health_runs_notes_scores_over_http() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, None, None, None)
+        api::serve(&project, &addr, None, None, None, None)
             .await
             .expect("api::serve");
     });
@@ -408,9 +408,16 @@ fn serve_token_file_gates_api() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, None, Some(token_file.as_path()), None)
-            .await
-            .expect("api::serve");
+        api::serve(
+            &project,
+            &addr,
+            None,
+            Some(token_file.as_path()),
+            None,
+            None,
+        )
+        .await
+        .expect("api::serve");
     });
 
     let client = reqwest::blocking::Client::new();
@@ -754,4 +761,66 @@ fn serve_plain_logs_are_not_json() {
             "plain log line parsed as JSON: {line}"
         );
     }
+}
+
+/// `serve --shutdown-timeout <secs>` is accepted and the SIGINT shutdown
+/// path still exits cleanly (no active run to drain here, but the flag must
+/// not break startup or shutdown).
+#[test]
+fn serve_shutdown_timeout_flag_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+
+    let (mut child, _base) = spawn_serve(dir.path(), &["--shutdown-timeout", "2"]);
+    let status = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("sending SIGINT");
+    assert!(status.success(), "kill -INT failed");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                assert!(status.success(), "serve exited non-zero after SIGINT");
+                break;
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("serve did not exit after SIGINT within 15s");
+            }
+        }
+    }
+}
+
+/// An out-of-range `--shutdown-timeout` (above the 3600s cap) is rejected
+/// before binding, with a non-zero exit and a message naming the flag.
+#[test]
+fn serve_rejects_oversized_shutdown_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["serve", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .arg("--addr")
+        .arg("127.0.0.1:0")
+        .arg("--shutdown-timeout")
+        .arg("3601")
+        .output()
+        .expect("running mad-orchestra serve");
+    assert!(
+        !out.status.success(),
+        "oversized --shutdown-timeout should fail the check"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("shutdown-timeout"),
+        "error should name the flag: {stderr}"
+    );
 }

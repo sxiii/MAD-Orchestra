@@ -43,6 +43,9 @@ pub struct ApiState {
     /// Opt-in `Access-Control-Allow-Origin` value (`serve --cors`), so a
     /// separately-hosted UI can call the API without a proxy.
     pub cors: Option<String>,
+    /// When `serve` bound (reported by `/health` as `started_at`, so uptime
+    /// probes don't need the pid file); `None` for in-process test states.
+    pub started_at: Option<std::time::SystemTime>,
 }
 
 impl ApiState {
@@ -56,6 +59,7 @@ impl ApiState {
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         })
     }
 }
@@ -488,12 +492,21 @@ async fn health(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
         .as_ref()
         .and_then(|w| std::fs::metadata(w.join("orchestra.db-wal")).ok())
         .map(|m| m.len());
+    // Uptime info so probes don't need to read the pid file: the server
+    // process id and (for `serve`) the bind-time stamp; `null` when this
+    // state wasn't created by `serve`.
+    let started_at = state
+        .started_at
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| crate::timestamp::unix_secs_to_rfc3339_utc(d.as_secs() as i64));
     Json(serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "running": state.runner.status().running,
         "db_file_bytes": db_file_bytes,
         "wal_file_bytes": wal_file_bytes,
+        "pid": std::process::id(),
+        "started_at": started_at,
     }))
 }
 
@@ -1731,6 +1744,7 @@ pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
         site: site.map(|p| p.to_path_buf()),
         token,
         cors: opts.cors_origin.map(str::to_string),
+        started_at: Some(std::time::SystemTime::now()),
     });
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -2200,6 +2214,7 @@ mod tests {
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
 
         // total ignores limit/offset: the unpaginated match count.
@@ -2430,6 +2445,7 @@ mod tests {
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
 
         let (_, body, _) = req(
@@ -2576,6 +2592,7 @@ mod tests {
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
 
         // Empty body is rejected.
@@ -2621,6 +2638,17 @@ mod tests {
         assert_eq!(body["running"], false);
         // No workspace behind the in-memory db, so the size probe is 0.
         assert_eq!(body["db_file_bytes"], 0);
+        // Uptime info: the pid is this test process; an in-process state
+        // has no serve bind time, so `started_at` stays null.
+        assert_eq!(body["pid"], std::process::id() as u64);
+        assert!(body["started_at"].is_null());
+        // A serve-created state stamps the bind time as RFC 3339 UTC.
+        let mut state = state;
+        Arc::get_mut(&mut state).expect("sole reference").started_at =
+            Some(std::time::SystemTime::now());
+        let (_, body, _) = req(state.clone(), axum::http::Method::GET, "/health", &[], "").await;
+        let stamp = body["started_at"].as_str().expect("started_at stamp");
+        assert!(crate::timestamp::is_rfc3339_utc(stamp), "{stamp}");
     }
 
     #[tokio::test]
@@ -2657,6 +2685,7 @@ mod tests {
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
 
         // Without confirm: refused, data untouched.
@@ -2700,6 +2729,7 @@ mod tests {
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
 
         let (status, body, _) = req(
@@ -2766,6 +2796,7 @@ mod tests {
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
 
         // tokens_only drops the bodies, keeps token_totals.
@@ -2879,6 +2910,7 @@ mod tests {
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
 
         // Stats: file size, pages, table counts.
@@ -2978,6 +3010,7 @@ iterations = 1
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
         let (status, _, _) = req(
             state.clone(),
@@ -3013,6 +3046,7 @@ iterations = 1
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
         let (status, _, _) = req(
             state.clone(),
@@ -3052,6 +3086,7 @@ iterations = 1
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
 
         // Stopping an idle runner conflicts.
@@ -3113,6 +3148,7 @@ iterations = 1
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
 
         // GET returns the raw text.
@@ -3171,6 +3207,7 @@ iterations = 1
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
         // PUT creates the role with description + variant.
         let body = r#"{"description":"Dev writes code.","set_variants":{"strict":"Be strict."}}"#;
@@ -3272,6 +3309,7 @@ iterations = 1
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
 
         let (status, body, _) = req(
@@ -3333,6 +3371,7 @@ iterations = 1
             site: None,
             token: Some("secret".into()),
             cors: None,
+            started_at: None,
         });
 
         // /api without the token: 401. Read-only routes stay open.
@@ -3391,6 +3430,7 @@ iterations = 1
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
         state
             .runner
@@ -3448,6 +3488,7 @@ iterations = 1
             site: None,
             token: None,
             cors: None,
+            started_at: None,
         });
         let (status, _, text) = req(
             state.clone(),
@@ -3478,6 +3519,7 @@ iterations = 1
             site: Some(site.path().to_path_buf()),
             token: None,
             cors: None,
+            started_at: None,
         });
 
         // / serves the site index.

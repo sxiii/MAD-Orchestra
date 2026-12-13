@@ -6,6 +6,18 @@ are listed at the bottom.
 
 ## Done (2026-12-13)
 
+- [x] `serve` `/health` now reports `pid` and `started_at` (RFC 3339 UTC
+      bind stamp; null for in-process states) so uptime probes don't need
+      the pid file; test `health_reports_version_and_run_state`
+- [x] `export --runs-fields <csv>` — per-run field projection for the runs
+      section (unknown fields rejected up front, other sections untouched);
+      `RUN_FIELDS`/`parse_runs_fields` unit tests +
+      `export_runs_fields_projects_each_run`, `export_runs_fields_rejects_unknown_field`
+- [x] `run --iterations-file <path>` — `chain.iterations` override from a
+      file (CI-matrix parity; garbage/missing files fail fast before any
+      engine call); `load_iterations_file` unit tests +
+      tests/cli_iterations_file.rs
+
 - [x] API `GET /runs/{id}` — single run by primary key (same field shape as
       the listing plus `error_kind`), 404 with a JSON error body on miss;
       `Db::run_by_id`; test `serve_run_detail_and_error_kind_filter`
@@ -914,8 +926,6 @@ are listed at the bottom.
   across versions instead of matching on message text
 - [ ] UI: score-range inputs in the scores panel backed by the new
   `/scores?min=&max=` params (parity with the runs/notes search inputs)
-- [ ] `run --iterations-file <path>` — read `chain.iterations` override from a
-  file (env-var/file parity for CI matrix jobs that generate configs)
 - [ ] UI: show a per-stage duration sparkline on the dashboard from the SSE
       event stream (stage start/finish deltas)
 
@@ -923,9 +933,13 @@ are listed at the bottom.
       one `orchestra.db*` family (two projects sharing a dir would silently
       cross-contaminate state)
 
-- [ ] `serve` `/health` should also report `pid` and `started_at` so uptime
-      probes don't need to read the pid file separately
-- [ ] `export --runs-fields <csv>` — trim per-run fields in the runs section
-      (smaller CI archives, e.g. `id,iteration,role,ok`)
 - [ ] `db backup --compress` — gzip the backup file so rotated backups of
       large dbs stay cheap on disk
+- [ ] `export --notes-fields <csv>` — the same field projection as
+      `--runs-fields` applied to the notes section
+
+- [ ] `doctor` check: warn when an `--iterations-file`-style override (or
+      `chain.iterations`) resolves to 0 — the run would no-op and exit ok
+
+- [ ] `/health` should also carry `schema_version` so remote probes can spot
+      a db/schema mismatch without a separate `/export?schema-only` call

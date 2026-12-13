@@ -109,6 +109,11 @@ enum Command {
         /// Run at most N iterations (caps `chain.iterations`).
         #[arg(long)]
         max_iterations: Option<u32>,
+        /// Read the `chain.iterations` override from this file (a single
+        /// number) — env-var/file parity for CI matrix jobs that generate
+        /// configs; `--max-iterations` still caps the result.
+        #[arg(long, value_name = "FILE")]
+        iterations_file: Option<PathBuf>,
         /// Halt the pipeline on the first failed stage (debugging aid).
         #[arg(long)]
         stop_on_error: bool,
@@ -425,6 +430,11 @@ enum Command {
         /// triage query CI does with jq today.
         #[arg(long)]
         failed_only: bool,
+        /// Comma-separated list of run fields to keep in the `runs` section
+        /// (e.g. `id,iteration,role,ok`) — smaller CI archives; unknown
+        /// fields are rejected up front, other sections are untouched.
+        #[arg(long, value_name = "CSV")]
+        runs_fields: Option<String>,
         /// Dump just the `scores` section (drops runs and notes); conflicts
         /// with `--tokens-only`, `--notes-only`, and `--runs-only`.
         #[arg(long, conflicts_with_all = ["tokens_only", "notes_only", "runs_only"])]
@@ -668,6 +678,7 @@ async fn run(cli: Cli) -> Result<()> {
             dry_run,
             print_config,
             max_iterations,
+            iterations_file,
             stop_on_error,
             max_runtime,
             exit_code_on_failure,
@@ -689,6 +700,7 @@ async fn run(cli: Cli) -> Result<()> {
                     &project,
                     base_url,
                     max_iterations,
+                    iterations_file.as_deref(),
                     stop_on_error,
                     max_runtime,
                     exit_code_on_failure,
@@ -852,6 +864,7 @@ async fn run(cli: Cli) -> Result<()> {
             notes_only,
             runs_only,
             failed_only,
+            runs_fields,
             scores_only,
             schema_only,
             include_state,
@@ -870,6 +883,7 @@ async fn run(cli: Cli) -> Result<()> {
             notes_only,
             runs_only,
             failed_only,
+            runs_fields: runs_fields.as_deref(),
             scores_only,
             schema_only,
             include_state,
@@ -1021,11 +1035,26 @@ fn cmd_print_config(project: &Path, base_url_override: Option<&str>) -> Result<(
     Ok(())
 }
 
+/// Read a `run --iterations-file` override: the file holds a single
+/// `chain.iterations` number (trailing whitespace tolerated).
+fn load_iterations_file(path: &Path) -> Result<u32> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading --iterations-file {}", path.display()))?;
+    let trimmed = text.trim();
+    trimmed.parse::<u32>().with_context(|| {
+        format!(
+            "--iterations-file {}: expected a single number, got `{trimmed}`",
+            path.display()
+        )
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn cmd_run(
     project: &Path,
     base_url: Option<String>,
     max_iterations: Option<u32>,
+    iterations_file: Option<&Path>,
     stop_on_error: bool,
     max_runtime_mins: Option<u64>,
     exit_code_on_failure: bool,
@@ -1037,7 +1066,17 @@ async fn cmd_run(
         config::AgentStore, engine::EngineRegistry, pipeline::ensure_plan_md, Db, Pipeline,
     };
 
-    let cfg = load_cfg_with_overrides(project, base_url.as_deref())?;
+    let mut cfg = load_cfg_with_overrides(project, base_url.as_deref())?;
+    if let Some(path) = iterations_file {
+        // CI matrix parity: the file overrides `chain.iterations` outright;
+        // `--max-iterations` still caps the resolved value below.
+        cfg.chain.iterations = load_iterations_file(path)?;
+        tracing::info!(
+            "chain.iterations overridden to {} from {}",
+            cfg.chain.iterations,
+            path.display()
+        );
+    }
     for role in cfg.unused_agents() {
         tracing::warn!("[agents] entry `{role}` is not used by any chain stage (dead config)");
     }
@@ -2402,11 +2441,51 @@ struct ExportArgs<'a> {
     notes_only: bool,
     runs_only: bool,
     failed_only: bool,
+    runs_fields: Option<&'a str>,
     scores_only: bool,
     schema_only: bool,
     include_state: bool,
     state_only: bool,
     generated_at: Option<&'a str>,
+}
+
+/// The fields a serialized [`mad_orchestra::db::Run`] carries — the valid
+/// targets of `export --runs-fields`.
+const RUN_FIELDS: &[&str] = &[
+    "id",
+    "iteration",
+    "stage",
+    "role",
+    "variant",
+    "ok",
+    "summary",
+    "error",
+    "prompt_tokens",
+    "completion_tokens",
+];
+
+/// Parse `export --runs-fields <csv>`: trim/split on commas, reject empty
+/// entries and unknown fields (with the valid set named), dedupe while
+/// keeping the requested order.
+fn parse_runs_fields(csv: &str) -> Result<Vec<String>> {
+    let mut fields: Vec<String> = Vec::new();
+    for part in csv.split(',') {
+        let f = part.trim();
+        anyhow::ensure!(!f.is_empty(), "--runs-fields has an empty entry in `{csv}`");
+        anyhow::ensure!(
+            RUN_FIELDS.contains(&f),
+            "--runs-fields: unknown field `{f}` (valid: {})",
+            RUN_FIELDS.join(", ")
+        );
+        if !fields.iter().any(|x| x == f) {
+            fields.push(f.to_string());
+        }
+    }
+    anyhow::ensure!(
+        !fields.is_empty(),
+        "--runs-fields must name at least one field"
+    );
+    Ok(fields)
 }
 
 /// The `state` key/value pairs of a db as a JSON object (sorted keys).
@@ -2498,6 +2577,27 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
         if let Some(obj) = value.as_object_mut() {
             if let Some(runs) = obj.get_mut("runs").and_then(|r| r.as_array_mut()) {
                 runs.retain(|r| r.get("ok").and_then(|ok| ok.as_bool()) == Some(false));
+            }
+        }
+    }
+    if let Some(csv) = args.runs_fields {
+        // Field projection: trim each run object to the requested fields
+        // (validated + ordered by the parse, so every key exists).
+        let fields = parse_runs_fields(csv)?;
+        if let Some(obj) = value.as_object_mut() {
+            if let Some(runs) = obj.get_mut("runs").and_then(|r| r.as_array_mut()) {
+                for run in runs.iter_mut() {
+                    if let Some(map) = run.as_object() {
+                        let kept: serde_json::Map<String, serde_json::Value> = fields
+                            .iter()
+                            .filter_map(|f| {
+                                map.get_key_value(f.as_str())
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                            })
+                            .collect();
+                        *run = serde_json::Value::Object(kept);
+                    }
+                }
             }
         }
     }
@@ -3058,8 +3158,45 @@ fn cmd_reset(project: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{stage_failure_exit_code, write_json_summary};
+    use super::{
+        load_iterations_file, parse_runs_fields, stage_failure_exit_code, write_json_summary,
+    };
     use mad_orchestra::pipeline::PipelineReport;
+
+    #[test]
+    fn parse_runs_fields_validates_orders_and_dedupes() {
+        // Requested order wins; duplicates collapse.
+        assert_eq!(
+            parse_runs_fields("ok, id ,ok,role").unwrap(),
+            vec!["ok", "id", "role"]
+        );
+        assert_eq!(parse_runs_fields("summary").unwrap(), vec!["summary"]);
+        // Unknown fields are rejected with the valid set named.
+        let err = parse_runs_fields("id,nosuch").unwrap_err().to_string();
+        assert!(err.contains("nosuch"), "{err}");
+        assert!(err.contains("prompt_tokens"), "{err}");
+        // Empty entries and an empty list are rejected.
+        assert!(parse_runs_fields("id,,").is_err());
+        assert!(parse_runs_fields("").is_err());
+    }
+
+    #[test]
+    fn load_iterations_file_parses_and_rejects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("iters.txt");
+        // Surrounding whitespace/newlines are tolerated.
+        std::fs::write(&path, " 3\n").unwrap();
+        assert_eq!(load_iterations_file(&path).unwrap(), 3);
+        // Garbage content names the file and the expectation.
+        std::fs::write(&path, "lots\n").unwrap();
+        let err = load_iterations_file(&path).unwrap_err().to_string();
+        assert!(err.contains("expected a single number"), "{err}");
+        // A missing file is a contextual io error, not a panic.
+        let err = load_iterations_file(&dir.path().join("nope.txt"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("nope.txt"), "{err}");
+    }
 
     #[test]
     fn exit_code_on_failure_only_fires_with_flag_and_failures() {

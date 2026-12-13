@@ -912,3 +912,56 @@ fn export_state_flags_reject_conflicting_combinations() {
         );
     }
 }
+
+#[test]
+fn export_runs_fields_projects_each_run() {
+    let dir = scaffold();
+    {
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let ok = mad_orchestra::types::AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+    }
+    let stdout = export_cmd(dir.path(), &["--runs-fields", "id,iteration,role,ok"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let runs = v["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    // (serde_json maps serialize key-sorted, so compare as a set.)
+    let mut keys: Vec<&str> = runs[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["id", "iteration", "ok", "role"]);
+    assert_eq!(runs[0]["role"], "manager");
+    // Other sections are untouched.
+    assert!(v["notes"].is_array());
+    assert!(v["token_totals"].is_array());
+}
+
+#[test]
+fn export_runs_fields_rejects_unknown_field() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args([
+            "export",
+            "--project",
+            dir.path().join("project.toml").to_str().unwrap(),
+            "--runs-fields",
+            "id,nosuchfield",
+        ])
+        .output()
+        .expect("running mad-orchestra export");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("nosuchfield"), "{stderr}");
+    assert!(stderr.contains("prompt_tokens"), "{stderr}");
+}

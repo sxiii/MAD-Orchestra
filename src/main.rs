@@ -877,19 +877,29 @@ fn project_dir_fallback(project: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+/// Single resolution point for the engine endpoint: `ProjectConfig::load`
+/// reads project.toml and applies the `MAD_BASE_URL`/`MAD_API_KEY` env
+/// overrides exactly once; the optional `--base-url` CLI flag then wins.
+/// No command may set `cfg.model.base_url` anywhere else.
+fn load_cfg_with_overrides(
+    project: &Path,
+    base_url_override: Option<&str>,
+) -> Result<mad_orchestra::config::ProjectConfig> {
+    let mut cfg = mad_orchestra::config::ProjectConfig::load(project)?;
+    if let Some(url) = base_url_override {
+        cfg.model.base_url = url.to_string();
+    }
+    cfg.validate()?;
+    Ok(cfg)
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Print the fully resolved config (`run --print-config`): project.toml with
 /// env overrides applied and validated, serialized back as TOML. Secrets
 /// (`api_key`) are redacted by the config's serde attributes. Env-derived
 /// values are noted as comments above the dump.
 fn cmd_print_config(project: &Path, base_url_override: Option<&str>) -> Result<()> {
-    use mad_orchestra::config::ProjectConfig;
-
-    let mut cfg = ProjectConfig::load(project)?;
-    if let Some(url) = base_url_override {
-        cfg.model.base_url = url.to_string();
-    }
-    cfg.validate()?;
+    let cfg = load_cfg_with_overrides(project, base_url_override)?;
     for line in cfg.active_env_overrides().describe() {
         println!("# (env) {line}");
     }
@@ -908,17 +918,10 @@ async fn cmd_run(
     benchmark: bool,
 ) -> Result<()> {
     use mad_orchestra::{
-        config::{AgentStore, ProjectConfig},
-        engine::EngineRegistry,
-        pipeline::ensure_plan_md,
-        Db, Pipeline,
+        config::AgentStore, engine::EngineRegistry, pipeline::ensure_plan_md, Db, Pipeline,
     };
 
-    let mut cfg = ProjectConfig::load(project)?;
-    if let Some(url) = base_url {
-        cfg.model.base_url = url;
-    }
-    cfg.validate()?;
+    let cfg = load_cfg_with_overrides(project, base_url.as_deref())?;
     for role in cfg.unused_agents() {
         tracing::warn!("[agents] entry `{role}` is not used by any chain stage (dead config)");
     }
@@ -1001,13 +1004,7 @@ async fn cmd_run(
 /// Print the resolved chain, agents, variants, and node assignments without
 /// touching the engine or database. Useful for CI and debugging config.
 fn cmd_dry_run(project: &Path, base_url_override: Option<&str>, json: bool) -> Result<()> {
-    use mad_orchestra::config::ProjectConfig;
-
-    let mut cfg = ProjectConfig::load(project)?;
-    if let Some(url) = base_url_override {
-        cfg.model.base_url = url.to_string();
-    }
-    cfg.validate()?;
+    let cfg = load_cfg_with_overrides(project, base_url_override)?;
 
     if json {
         let value = dry_run_plan_json(project, &cfg)?;

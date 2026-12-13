@@ -127,6 +127,20 @@ pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
                     )),
                 );
             }
+            let blank_variants = blank_variant_files(&cfg, &agents_dir);
+            if !blank_variants.is_empty() {
+                checks.push(
+                    Check::warn(format!(
+                        "empty prompt variant files (blank variant content): \
+                         {}",
+                        blank_variants.join(", ")
+                    ))
+                    .with_fix(
+                        "write variant content into the empty files listed \
+                         above, or remove them",
+                    ),
+                );
+            }
             let blank = chain_roles_with_blank_agent_md(&cfg, &agents_dir);
             if !blank.is_empty() {
                 checks.push(
@@ -338,6 +352,42 @@ fn chain_roles_with_blank_agent_md(cfg: &ProjectConfig, agents_dir: &Path) -> Ve
                 .unwrap_or(false); // unreadable/missing → reported elsewhere
             if blank {
                 out.push(role);
+            }
+        }
+    }
+    out
+}
+
+/// Chain roles' variant `.md` files that exist but are empty or
+/// whitespace-only — the role could run with a blank prompt variant. Roles
+/// with no variant files at all are covered by
+/// [`chain_roles_without_variants`]; unreadable files are reported by the
+/// variant load path instead. Labels are `role/variants/<name>.md`.
+fn blank_variant_files(cfg: &ProjectConfig, agents_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for stage in cfg.chain.stages() {
+        for role in stage.roles() {
+            let dir = agents_dir.join(&role).join("variants");
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut paths: Vec<_> = rd
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension() == Some("md".as_ref()))
+                .collect();
+            paths.sort(); // stable, alphabetical output
+            for path in paths {
+                let blank = std::fs::read_to_string(&path)
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(false);
+                if blank {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let label = format!("{role}/variants/{name}");
+                    if !out.contains(&label) {
+                        out.push(label);
+                    }
+                }
             }
         }
     }
@@ -669,6 +719,98 @@ stages = ["manager"]
             checks
                 .iter()
                 .any(|c| c.message.contains("ghost") && c.severity == Severity::Warn),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn empty_variant_file_warns_with_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        // manager with a blank variant file alongside a good one.
+        std::fs::create_dir_all(dir.path().join("agents/manager/variants")).unwrap();
+        std::fs::write(
+            dir.path().join("agents/manager/AGENT.md"),
+            "# Manager\nPlans work.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("agents/manager/variants/friendly.md"),
+            "  \n\t\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("agents/manager/variants/task-driven.md"),
+            "Be direct.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\n[agents.manager]\nvariant = \"task-driven\"\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let c = checks
+            .iter()
+            .find(|c| c.message.contains("empty prompt variant files"))
+            .expect("blank-variant warning");
+        assert_eq!(c.severity, Severity::Warn);
+        assert!(c.message.contains("manager/variants/friendly.md"), "{c:?}");
+        // The non-blank variant is not named.
+        assert!(!c.message.contains("task-driven.md"), "{c:?}");
+        assert!(
+            c.fix.as_deref().is_some_and(|f| f.contains("empty files")),
+            "{c:?}"
+        );
+        // Still not an error — the store loads a blank variant fine.
+        assert!(!checks.iter().any(|c| c.severity == Severity::Error));
+    }
+
+    #[test]
+    fn nonblank_variant_files_are_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None); // no variant files at all
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("empty prompt variant files")),
+            "{checks:?}"
+        );
+        // With content, still silent.
+        std::fs::write(
+            dir.path().join("agents/manager/variants/friendly.md"),
+            "Be kind.\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("empty prompt variant files")),
+            "{checks:?}"
+        );
+        // Empty-variants warning disappears once a variant exists.
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("no prompt variants")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn blank_variant_of_role_outside_chain_is_not_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        // ghost/ has a blank variant but is not a chain role.
+        std::fs::create_dir_all(dir.path().join("agents/ghost/variants")).unwrap();
+        std::fs::write(dir.path().join("agents/ghost/variants/x.md"), "").unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("empty prompt variant files")),
             "{checks:?}"
         );
     }

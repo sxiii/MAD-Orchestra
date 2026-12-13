@@ -148,6 +148,11 @@ pub struct ScoreFilter<'a> {
     /// Case-insensitive substring of the role name (ASCII case-insensitivity;
     /// LIKE wildcards in the needle are escaped).
     pub search: Option<&'a str>,
+    /// Inclusive lower bound: keep scores with `score >= min`.
+    pub min: Option<f64>,
+    /// Inclusive upper bound: keep scores with `score <= max`. Pairs with
+    /// `min` for a range; an inverted range matches nothing.
+    pub max: Option<f64>,
 }
 
 /// Filters for [`Db::query_runs`] — all optional, combined with AND.
@@ -300,6 +305,17 @@ fn score_conds(filter: &ScoreFilter<'_>) -> (Vec<String>, Vec<String>) {
         let pattern = format!("%{}%", escape_like(search));
         conds.push("role LIKE ? ESCAPE '\\'".to_string());
         params.push(pattern);
+    }
+    // CAST keeps the comparison numeric: filter params bind as TEXT and a
+    // bare text/number comparison would lean on column affinity, so the cast
+    // makes the intent explicit (mirrors `run_conds` token bounds).
+    if let Some(min) = filter.min {
+        conds.push("score >= CAST(? AS REAL)".to_string());
+        params.push(min.to_string());
+    }
+    if let Some(max) = filter.max {
+        conds.push("score <= CAST(? AS REAL)".to_string());
+        params.push(max.to_string());
     }
     (conds, params)
 }
@@ -1458,6 +1474,78 @@ mod tests {
         assert_eq!(
             db.count_scores(&ScoreFilter {
                 search: Some("MAN"),
+                ..Default::default()
+            })
+            .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn query_scores_value_bounds() {
+        let db = Db::open_memory().unwrap();
+        db.insert_score(1, "manager", 0.5).unwrap();
+        db.insert_score(1, "scorer", 0.8).unwrap();
+        db.insert_score(2, "developer", 0.9).unwrap();
+
+        // Inclusive lower bound.
+        let min = db
+            .query_scores(&ScoreFilter {
+                min: Some(0.8),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(min.iter().map(|s| s.id).collect::<Vec<_>>(), [3, 2]);
+
+        // Inclusive upper bound.
+        let max = db
+            .query_scores(&ScoreFilter {
+                max: Some(0.7),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(max.iter().map(|s| s.id).collect::<Vec<_>>(), [1]);
+
+        // The bounds combine into a range; an inverted range matches nothing.
+        let range = db
+            .query_scores(&ScoreFilter {
+                min: Some(0.6),
+                max: Some(0.85),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(range.iter().map(|s| s.id).collect::<Vec<_>>(), [2]);
+        let inverted = db
+            .query_scores(&ScoreFilter {
+                min: Some(0.9),
+                max: Some(0.5),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(inverted.is_empty());
+
+        // Bounds combine with other filters (AND).
+        let combo = db
+            .query_scores(&ScoreFilter {
+                min: Some(0.5),
+                role: Some("manager"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(combo.iter().map(|s| s.id).collect::<Vec<_>>(), [1]);
+
+        // Counts honor the bounds like the listing does.
+        assert_eq!(
+            db.count_scores(&ScoreFilter {
+                min: Some(0.8),
+                ..Default::default()
+            })
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            db.count_scores(&ScoreFilter {
+                max: Some(0.7),
                 ..Default::default()
             })
             .unwrap(),

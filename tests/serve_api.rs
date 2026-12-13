@@ -402,6 +402,72 @@ fn serve_serves_health_runs_notes_scores_over_http() {
 }
 
 #[test]
+fn serve_scores_value_bounds_filter() {
+    let dir = tempfile::tempdir().unwrap();
+    seeded_db(dir.path());
+    // A second score so the bounds actually split the set (seeded: 0.75).
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    db.insert_score(2, "manager", 0.9).unwrap();
+    drop(db);
+    let project = dir.path().join("project.toml");
+    let addr = format!("127.0.0.1:{}", free_port());
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let base = format!("http://{addr}");
+    rt.spawn(async move {
+        api::serve(&project, &addr, None, None, None, None, None)
+            .await
+            .expect("api::serve");
+    });
+
+    let client = reqwest::blocking::Client::new();
+    for _ in 0..200 {
+        if client
+            .get(format!("{base}/health"))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    // Inclusive lower bound keeps only the 0.9 score.
+    let body: serde_json::Value = client
+        .get(format!("{base}/scores?min=0.8"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let scores = body["scores"].as_array().unwrap();
+    assert_eq!(scores.len(), 1);
+    assert_eq!(scores[0]["role"], "manager");
+
+    // Inclusive upper bound keeps only the 0.75 score.
+    let body: serde_json::Value = client
+        .get(format!("{base}/scores?max=0.75"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let scores = body["scores"].as_array().unwrap();
+    assert_eq!(scores.len(), 1);
+    assert_eq!(scores[0]["role"], "developer");
+
+    // An inverted range matches nothing.
+    let body: serde_json::Value = client
+        .get(format!("{base}/scores?min=0.9&max=0.5"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert!(body["scores"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn serve_token_file_gates_api() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("agents")).unwrap();

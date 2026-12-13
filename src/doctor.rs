@@ -735,8 +735,9 @@ fn check_engine_reachability(base_url: &str, timeout: Duration, checks: &mut Vec
     }
 }
 
-/// Extract `host:port` from an http(s) URL, defaulting the port.
-fn host_port_of(url: &str) -> Option<std::net::SocketAddr> {
+/// Extract `host:port` from an http(s) URL, defaulting the port. Shared with
+/// the `serve --probe-engine` startup probe.
+pub(crate) fn host_port_of(url: &str) -> Option<std::net::SocketAddr> {
     let rest = url.split_once("://")?.1;
     let hostport = rest.split('/').next()?;
     let (host, port) = match hostport.rsplit_once(':') {

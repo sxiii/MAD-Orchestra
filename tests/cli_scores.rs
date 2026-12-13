@@ -335,6 +335,34 @@ fn scores_markdown_empty_lists_a_placeholder() {
 }
 
 #[test]
+fn scores_value_range_filters() {
+    let dir = scaffold();
+
+    // Inclusive lower bound: 0.5 / 0.7 / 0.9 → keeps 0.7 and 0.9.
+    let stdout = scores_cmd(dir.path(), &["--json", "--min", "0.7"]);
+    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = scores.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert!(arr.iter().all(|s| s["score"].as_f64().unwrap() >= 0.7));
+
+    // Inclusive upper bound: keeps 0.5 only.
+    let stdout = scores_cmd(dir.path(), &["--json", "--max", "0.6"]);
+    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = scores.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["role"], "manager");
+
+    // Bounds combine into a range; --total counts the filtered matches.
+    let stdout = scores_cmd(
+        dir.path(),
+        &["--json", "--total", "--min", "0.6", "--max", "0.8"],
+    );
+    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(value["total"], 1);
+    assert_eq!(value["items"].as_array().unwrap()[0]["role"], "developer");
+}
+
+#[test]
 fn scores_markdown_conflicts_with_json_and_stats() {
     let dir = scaffold();
     for extra in [["--markdown", "--json"], ["--markdown", "--stats"]] {

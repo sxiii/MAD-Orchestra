@@ -236,6 +236,12 @@ pub struct ScoreQuery {
     pub offset: Option<usize>,
     /// Case-insensitive substring of the role name.
     pub search: Option<String>,
+    /// Keep only scores with a value >= this bound (inclusive; mirrors the
+    /// CLI `scores --min`).
+    pub min: Option<f64>,
+    /// Keep only scores with a value <= this bound (inclusive; pairs with
+    /// `min` for a range; mirrors the CLI `scores --max`).
+    pub max: Option<f64>,
     /// Machine-readable per-role score digest instead of the listing
     /// (parity with the CLI `scores --stats --json`; pagination is ignored).
     pub stats: Option<bool>,
@@ -661,6 +667,8 @@ async fn scores(
         since: q.since,
         until: q.until,
         search: q.search.as_deref(),
+        min: q.min,
+        max: q.max,
         limit: q.limit,
         offset: q.offset,
     };
@@ -1510,6 +1518,7 @@ pub async fn serve(
         shutdown_timeout_secs,
         cors_origin: None,
         max_body_bytes: None,
+        probe_engine: false,
     })
     .await
 }
@@ -1536,6 +1545,10 @@ pub struct ServeOpts<'a> {
     /// Global request-body cap in bytes (`--max-body-bytes`); `None` leaves
     /// bodies uncapped.
     pub max_body_bytes: Option<usize>,
+    /// Probe the `[model] base_url` reachability after startup and log the
+    /// outcome (`--probe-engine`); surfaces a misconfigured engine before
+    /// the first run instead of failing inside the first stage.
+    pub probe_engine: bool,
 }
 
 /// [`serve`] with the full option surface, incl. the `--cors` override.
@@ -1551,14 +1564,17 @@ pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."));
-    let workspace = match crate::config::ProjectConfig::load(project) {
-        Ok(cfg) => match &cfg.root {
-            Some(root) => dir.join(root),
-            None => dir.to_path_buf(),
-        },
+    let (workspace, model_base_url) = match crate::config::ProjectConfig::load(project) {
+        Ok(cfg) => (
+            match &cfg.root {
+                Some(root) => dir.join(root),
+                None => dir.to_path_buf(),
+            },
+            Some(cfg.model.base_url.clone()),
+        ),
         Err(e) => {
             tracing::warn!("serving read-only: cannot load config, using project dir: {e:#}");
-            dir.to_path_buf()
+            (dir.to_path_buf(), None)
         }
     };
     let db_path = workspace.join("orchestra.db");
@@ -1584,6 +1600,21 @@ pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
     if let Some(site) = site {
         if let Some(msg) = site_dir_warning(site) {
             tracing::warn!("{msg}");
+        }
+    }
+    if opts.probe_engine {
+        // Startup reachability probe (same TCP check as `doctor`); the
+        // outcome is logged only — serving continues either way.
+        match model_base_url.as_deref() {
+            Some(url) => {
+                match probe_engine_reachability(url, crate::doctor::DEFAULT_ENGINE_TIMEOUT) {
+                    Ok(addr) => tracing::info!("engine {addr} reachable (--probe-engine)"),
+                    Err(e) => {
+                        tracing::warn!("engine unreachable at startup (--probe-engine): {e:#}")
+                    }
+                }
+            }
+            None => tracing::warn!("--probe-engine: config unavailable, engine not probed"),
         }
     }
     let state = Arc::new(ApiState {
@@ -1719,9 +1750,46 @@ fn is_loopback_addr(addr: &str) -> bool {
     host == "localhost" || host == "127.0.0.1" || host.starts_with("127.") || host == "::1"
 }
 
+/// Startup TCP reachability probe for `serve --probe-engine` — the same
+/// host:port connect check `doctor` uses. Returns the probed address on
+/// success; best-effort (callers only log the outcome).
+fn probe_engine_reachability(
+    base_url: &str,
+    timeout: std::time::Duration,
+) -> Result<std::net::SocketAddr> {
+    let addr =
+        crate::doctor::host_port_of(base_url).context("cannot parse host:port from base_url")?;
+    std::net::TcpStream::connect_timeout(&addr, timeout)
+        .with_context(|| format!("engine {addr} unreachable"))?;
+    Ok(addr)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_engine_reachability_probes_host_port() {
+        // Reachable: a listener on an ephemeral port accepts the connect.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let ok = probe_engine_reachability(
+            &format!("http://{addr}/v1"),
+            std::time::Duration::from_secs(2),
+        );
+        assert_eq!(ok.unwrap(), addr);
+
+        // Unreachable: nothing listens on the (released) port.
+        drop(l);
+        let err = probe_engine_reachability(
+            &format!("http://127.0.0.1:{}/v1", addr.port()),
+            std::time::Duration::from_secs(2),
+        );
+        assert!(err.is_err());
+
+        // Unparseable base_url fails fast without a probe.
+        assert!(probe_engine_reachability("not-a-url", std::time::Duration::from_secs(2)).is_err());
+    }
 
     #[test]
     fn resolve_shutdown_timeout_defaults_and_bounds() {

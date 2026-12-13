@@ -133,7 +133,10 @@ impl EventHub {
 }
 
 /// Report of a full pipeline run.
-#[derive(Debug, Default)]
+///
+/// Serializes with [`serde_json`] for `run --json-summary <file>` (CI
+/// artifacts: iteration count, stage outcomes, per-stage benchmarks).
+#[derive(Debug, Default, serde::Serialize)]
 pub struct PipelineReport {
     pub iterations_run: u32,
     pub stages_ok: usize,

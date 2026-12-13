@@ -130,6 +130,11 @@ enum Command {
         /// instead of the human-readable dump — for CI/automation.
         #[arg(long)]
         json: bool,
+        /// Write the pipeline report (iterations run, stage ok/failed/skipped
+        /// counts, per-stage benchmark rows) as JSON to this file after the
+        /// run — a CI artifact (missing parent directories are created).
+        #[arg(long, value_name = "FILE")]
+        json_summary: Option<PathBuf>,
     },
     /// Scaffold an agents/ directory and project.toml template.
     Init {
@@ -324,6 +329,13 @@ enum Command {
         /// Case-insensitive substring of the role name.
         #[arg(long)]
         search: Option<String>,
+        /// Keep only scores with a value >= this bound (SQL-side, inclusive).
+        #[arg(long, value_name = "N")]
+        min: Option<f64>,
+        /// Keep only scores with a value <= this bound (SQL-side, inclusive);
+        /// pairs with `--min` for a range; an inverted range matches nothing.
+        #[arg(long, value_name = "N")]
+        max: Option<f64>,
         /// Sort order for the listing (applied after `--limit`/`--offset`).
         #[arg(long, value_enum, default_value = "id")]
         sort: ScoreSort,
@@ -565,6 +577,11 @@ enum Command {
         /// memory use of the JSON write endpoints on exposed binds.
         #[arg(long, value_name = "BYTES")]
         max_body_bytes: Option<usize>,
+        /// Probe the `[model] base_url` reachability after startup (same TCP
+        /// check as `doctor`) and log a warning when unreachable — surfaces a
+        /// misconfigured engine before the first run.
+        #[arg(long)]
+        probe_engine: bool,
     },
     /// Print a shell completion script (install it per your shell's docs).
     Completions {
@@ -631,6 +648,7 @@ async fn run(cli: Cli) -> Result<()> {
             no_snapshot,
             benchmark,
             json,
+            json_summary,
             ..
         } => {
             if dry_run {
@@ -649,6 +667,7 @@ async fn run(cli: Cli) -> Result<()> {
                     exit_code_on_failure,
                     no_snapshot,
                     benchmark,
+                    json_summary.as_deref(),
                 )
                 .await
             }
@@ -762,6 +781,8 @@ async fn run(cli: Cli) -> Result<()> {
             since,
             until,
             search,
+            min,
+            max,
             sort,
             limit,
             offset,
@@ -777,6 +798,8 @@ async fn run(cli: Cli) -> Result<()> {
                 since,
                 until,
                 search: search.as_deref(),
+                min,
+                max,
                 sort,
                 limit,
                 offset,
@@ -874,6 +897,7 @@ async fn run(cli: Cli) -> Result<()> {
             shutdown_timeout,
             cors,
             max_body_bytes,
+            probe_engine,
             ..
         } => {
             mad_orchestra::api::serve_opts(mad_orchestra::api::ServeOpts {
@@ -886,6 +910,7 @@ async fn run(cli: Cli) -> Result<()> {
                 shutdown_timeout_secs: shutdown_timeout,
                 cors_origin: cors.as_deref(),
                 max_body_bytes,
+                probe_engine,
             })
             .await
         }
@@ -961,6 +986,7 @@ fn cmd_print_config(project: &Path, base_url_override: Option<&str>) -> Result<(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn cmd_run(
     project: &Path,
     base_url: Option<String>,
@@ -969,6 +995,7 @@ async fn cmd_run(
     exit_code_on_failure: bool,
     no_snapshot: bool,
     benchmark: bool,
+    json_summary: Option<&Path>,
 ) -> Result<()> {
     use mad_orchestra::{
         config::AgentStore, engine::EngineRegistry, pipeline::ensure_plan_md, Db, Pipeline,
@@ -1043,6 +1070,11 @@ async fn cmd_run(
             );
         }
     }
+    // CI artifact: dump the report as JSON before the exit-code gate, so the
+    // artifact exists even when stages failed.
+    if let Some(path) = json_summary {
+        write_json_summary(&report, path)?;
+    }
     if let Some(mb) = cfg.maintenance.auto_vacuum_mb {
         if mad_orchestra::db::auto_vacuum_if_larger(&db_path, mb.saturating_mul(1024 * 1024))? {
             tracing::info!(
@@ -1068,6 +1100,19 @@ fn stage_failure_exit_code(report: &mad_orchestra::pipeline::PipelineReport, fla
     } else {
         0
     }
+}
+
+/// Write the `PipelineReport` as pretty JSON for `run --json-summary`
+/// (missing parent directories are created); pure helper, testable.
+fn write_json_summary(report: &mad_orchestra::pipeline::PipelineReport, path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(report)?)
+        .with_context(|| format!("writing json summary {}", path.display()))?;
+    tracing::info!("wrote json summary to {}", path.display());
+    Ok(())
 }
 
 /// Print the resolved chain, agents, variants, and node assignments without
@@ -2136,6 +2181,8 @@ struct ScoresArgs<'a> {
     since: Option<u32>,
     until: Option<u32>,
     search: Option<&'a str>,
+    min: Option<f64>,
+    max: Option<f64>,
     sort: ScoreSort,
     limit: Option<usize>,
     offset: Option<usize>,
@@ -2155,6 +2202,8 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
         since: args.since,
         until: args.until,
         search: args.search,
+        min: args.min,
+        max: args.max,
         limit: args.limit,
         offset: args.offset,
     };
@@ -2882,7 +2931,7 @@ fn cmd_reset(project: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::stage_failure_exit_code;
+    use super::{stage_failure_exit_code, write_json_summary};
     use mad_orchestra::pipeline::PipelineReport;
 
     #[test]
@@ -2897,5 +2946,27 @@ mod tests {
         assert_eq!(stage_failure_exit_code(&failed, true), 2);
         // Without the flag, stage failures stay a zero exit (back-compat).
         assert_eq!(stage_failure_exit_code(&failed, false), 0);
+    }
+
+    #[test]
+    fn json_summary_writes_report_with_created_parents() {
+        let dir = tempfile::tempdir().unwrap();
+        // A nested path exercises the parent-directory creation.
+        let out = dir.path().join("artifacts").join("summary.json");
+        let report = PipelineReport {
+            iterations_run: 2,
+            stages_ok: 3,
+            stages_failed: 1,
+            stages_skipped: 0,
+            benchmarks: vec![],
+        };
+        write_json_summary(&report, &out).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(value["iterations_run"], 2);
+        assert_eq!(value["stages_ok"], 3);
+        assert_eq!(value["stages_failed"], 1);
+        assert_eq!(value["stages_skipped"], 0);
+        assert_eq!(value["benchmarks"], serde_json::json!([]));
     }
 }

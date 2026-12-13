@@ -6,6 +6,24 @@ are listed at the bottom.
 
 ## Done (2026-12-13)
 
+- [x] `scores --min <f>`/`--max <f>` — SQL-side inclusive value-range
+      filters (`ScoreFilter::min/max`, `CAST(? AS REAL)` so the comparison
+      stays numeric); `/scores?min=&max=` API parity; tests
+      `query_scores_value_bounds`, `scores_value_range_filters`,
+      `serve_scores_value_bounds_filter` (2026-12-13)
+- [x] `run --json-summary <file>` — write the `PipelineReport`
+      (iterations, stage ok/failed/skipped, benchmark rows) as pretty JSON
+      after the run, before the exit-code gate, creating parent dirs
+      (`PipelineReport` derives `Serialize`; `write_json_summary` helper);
+      tests `json_summary_writes_report_with_created_parents` +
+      e2e `run_json_summary_writes_report_after_a_run` (2026-12-13)
+- [x] `serve --probe-engine` — startup TCP reachability probe of the
+      `[model] base_url` (reuses `doctor::host_port_of` + the default 2s
+      budget); logs info/warn, serving continues either way; unit test
+      `probe_engine_reachability_probes_host_port` (2026-12-13)
+
+## Done (2026-12-13)
+
 - [x] `doctor --no-db` — skip the db checks (open/schema version,
       auto-vacuum hint, db-dir writability, git-tracked db files) with a
       `db checks skipped` line (`doctor_opts(..., skip_db)`); CLI test
@@ -725,8 +743,6 @@ are listed at the bottom.
       JSON without starting; a UI "preview" button beside Start
 - [ ] `mad-orchestra init` — scaffold a fresh project (project.toml + a
       minimal agents/manager skeleton) so a new repo can pass `doctor`
-- [ ] `run --json-summary <file>` — write the `PipelineReport` as JSON after
-      a run for CI artifacts (benchmarks, scores, exit status)
 - [ ] `doctor` check for stale db locks/WAL left behind by a crashed process
       (probe write access, hint at `db maintain` or removing `-wal`/`-shm`)
 - [ ] `serve --open` — launch the default browser at the UI address after
@@ -770,9 +786,6 @@ are listed at the bottom.
 - [ ] `/runs`/`/notes`/`/scores` `?fields=` projection — trim list payloads
   for large pages (e.g. `?fields=id,iteration,role` instead of full
   summaries)
-- [ ] `serve --probe-engine` — optional startup reachability probe of the
-  `[model] base_url`, logged as a warning when unreachable (surfaces a
-  misconfigured engine before the first run)
 
 - [ ] `serve --allowed-origin-check` style startup warning when the UI site
   is served but no token is set and the bind is non-loopback (surfaced more
@@ -823,11 +836,19 @@ are listed at the bottom.
 - [ ] `serve --socket <path>` — listen on a Unix domain socket instead of
   TCP (local-only deployments need no port and get filesystem-perm access
   control for free)
-- [ ] `scores --min <f>`/`--max <f>` — SQL-side value-range filters for
-  `scores`, mirroring the `runs --tokens-gt/--tokens-lt` pattern (plus
-  `/scores?min=&max=` parity)
 - [ ] `run --resume --dry-run` — preview which iterations/stages a resumed
   run would execute (from `state.iteration`) without touching the engine
 - [ ] `doctor --json` per-check `id` field (stable slugs like `db.schema`,
   `engine.reachability`) so CI dashboards can track individual checks
   across versions instead of matching on message text
+- [ ] API `GET /runs?ever_failed=` parity — the CLI `runs --ever-failed`
+  flag exists but `RunQuery` has no counterpart
+- [ ] `serve --probe-engine-timeout <secs>` — make the `--probe-engine` TCP
+  budget configurable (slow/remote engines), bounded like
+  `--engine-timeout`
+- [ ] `run --json-summary -` — write the report JSON to stdout instead of a
+  file (pipes into `jq` without a temp artifact)
+- [ ] UI: score-range inputs in the scores panel backed by the new
+  `/scores?min=&max=` params (parity with the runs/notes search inputs)
+- [ ] `docs/features.md` refresh for `scores --min/--max`,
+  `run --json-summary`, and `serve --probe-engine`

@@ -167,3 +167,25 @@ fn project_directory_without_config_fails_cleanly() {
     );
     assert!(combined.contains("project.toml"), "{combined}");
 }
+
+#[test]
+fn json_report_names_the_resolved_project_path() {
+    let dir = valid_config();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["validate", "--project"])
+        .arg(dir.path()) // workspace directory → resolved to project.toml
+        .args(["--json"])
+        .output()
+        .expect("running mad-orchestra validate --json");
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let project = v["project"]
+        .as_str()
+        .expect("the JSON report carries the resolved project path");
+    assert!(
+        project.ends_with("project.toml"),
+        "the directory input must resolve to the config file: {project}"
+    );
+    assert_eq!(v["problems"], 0);
+}

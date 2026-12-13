@@ -422,6 +422,32 @@ are listed at the bottom.
       `custom_engine_timeout_is_honored` and CLI tests
       `engine_timeout_flag_accepted_and_probed` /
       `engine_timeout_rejects_out_of_range_values` (2026-12-13)
+- [x] `export --schema-only` — cheapest dump: just `schema_version` (+
+      `generated_at`), reading no run/note/score data — a cheap db
+      compatibility probe; conflicts with the section filters and the
+      role/iteration/range flags; `write_export_out` helper extracted; CLI
+      tests `export_schema_only_is_a_stamp_probe` + conflict pairs (2026-12-13)
+- [x] `notes --markdown` — review-friendly Markdown digest of the note
+      listing (`# Notes` heading, `## Iteration N` sections, one bullet per
+      note, broadcasts as `-> team`, multi-line bodies flattened); pure
+      `notes_markdown` helper; conflicts with `--json`; CLI tests
+      `notes_markdown_renders_iteration_sections`,
+      `notes_markdown_empty_lists_a_placeholder`,
+      `notes_markdown_conflicts_with_json` (2026-12-13)
+- [x] `show`/`show --json` `--since`/`--until` window filters — parity with
+      the `runs`/`notes`/`scores` listings (inclusive bounds; inverted window
+      matches nothing); window-only JSON narrowing filters every body
+      section; `cmd_show` refactored to a `ShowArgs` bundle + pure
+      `window_match`/`iter_match_u32`/`rec_window` helpers; CLI test
+      `show_since_until_bound_the_iteration_window` (2026-12-13)
+- [x] `doctor`/`validate` `--json` reports the resolved `project` path (a
+      `--project` directory input resolves to the `project.toml` inside it)
+      so CI logs show exactly what was checked; `report_checks` takes the
+      project path; CLI test `json_report_names_the_resolved_project_path`
+      (2026-12-13)
+- [x] README exit-code table — one place documenting which commands exit
+      non-zero and when (`--strict` gating, db integrity failures, config
+      flag conflicts, `run` stage failures stay exit 0) (2026-12-13)
 
 ## Deferred (by design)
 

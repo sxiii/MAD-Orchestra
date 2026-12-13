@@ -234,3 +234,48 @@ fn notes_search_filters() {
     assert!(stdout.contains("done"), "{stdout}");
     assert!(!stdout.contains("start here"), "{stdout}");
 }
+
+#[test]
+fn notes_markdown_renders_iteration_sections() {
+    let dir = scaffold();
+    let stdout = notes_cmd(dir.path(), &["--markdown"]);
+    assert!(stdout.starts_with("# Notes\n"), "{stdout}");
+    assert!(stdout.contains("## Iteration 1"), "{stdout}");
+    assert!(stdout.contains("## Iteration 2"), "{stdout}");
+    // Broadcast renders as `-> team`; addressed notes name the recipient.
+    assert!(
+        stdout.contains("**manager** -> developer: start here"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("**manager** -> team: team sync at 5"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("**developer** -> manager: done"),
+        "{stdout}"
+    );
+    // Iteration sections appear in note order (chronological here).
+    let i1 = stdout.find("## Iteration 1").unwrap();
+    let i2 = stdout.find("## Iteration 2").unwrap();
+    assert!(i1 < i2, "{stdout}");
+}
+
+#[test]
+fn notes_markdown_empty_lists_a_placeholder() {
+    let dir = scaffold();
+    let stdout = notes_cmd(dir.path(), &["--markdown", "--iteration", "99"]);
+    assert!(stdout.contains("_No notes match the filters._"), "{stdout}");
+}
+
+#[test]
+fn notes_markdown_conflicts_with_json() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["notes", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--markdown", "--json"])
+        .output()
+        .expect("running mad-orchestra notes");
+    assert!(!out.status.success(), "--markdown and --json must conflict");
+}

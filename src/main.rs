@@ -130,6 +130,13 @@ enum Command {
         /// Only entries from this iteration.
         #[arg(long)]
         iteration: Option<u32>,
+        /// Cumulative window: entries from this iteration onward.
+        #[arg(long)]
+        since: Option<u32>,
+        /// Inclusive upper bound: entries up to this iteration. Pairs with
+        /// `--since` for a range window; an inverted window matches nothing.
+        #[arg(long)]
+        until: Option<u32>,
     },
     /// List notes from the project database (read-only).
     Notes {
@@ -171,6 +178,10 @@ enum Command {
         /// match count for paging consumers.
         #[arg(long)]
         total: bool,
+        /// Render the listing as a Markdown digest (grouped by iteration)
+        /// instead of the plain-text lines; conflicts with `--json`.
+        #[arg(long, conflicts_with = "json")]
+        markdown: bool,
     },
     /// List runs from the project database (read-only).
     Runs {
@@ -307,6 +318,14 @@ enum Command {
         /// with `--tokens-only`, `--notes-only`, and `--runs-only`.
         #[arg(long, conflicts_with_all = ["tokens_only", "notes_only", "runs_only"])]
         scores_only: bool,
+        /// Dump only the `schema_version` stamp (plus `generated_at`) — a
+        /// cheap db compatibility probe that reads no run/note/score data;
+        /// conflicts with the section filters and the range flags.
+        #[arg(long, conflicts_with_all = [
+            "tokens_only", "notes_only", "runs_only", "scores_only",
+            "role", "iteration", "since", "until",
+        ])]
+        schema_only: bool,
         /// Pin the `generated_at` stamp (RFC 3339 UTC, e.g.
         /// `2026-01-01T00:00:00Z`) instead of stamping the current time —
         /// makes repeated dumps byte-identical for golden-file/diffable
@@ -485,7 +504,19 @@ async fn run(cli: Cli) -> Result<()> {
             json,
             role,
             iteration,
-        } => cmd_show(&project, tokens, json, role.as_deref(), iteration),
+            since,
+            until,
+        } => cmd_show(
+            &project,
+            &ShowArgs {
+                tokens,
+                json,
+                role: role.as_deref(),
+                iteration,
+                since,
+                until,
+            },
+        ),
         Command::Notes {
             project,
             to,
@@ -499,6 +530,7 @@ async fn run(cli: Cli) -> Result<()> {
             offset,
             json,
             total,
+            markdown,
         } => cmd_notes(
             &project,
             &NotesArgs {
@@ -513,6 +545,7 @@ async fn run(cli: Cli) -> Result<()> {
                 offset,
                 json,
                 total,
+                markdown,
             },
         ),
         Command::Runs {
@@ -587,6 +620,7 @@ async fn run(cli: Cli) -> Result<()> {
             notes_only,
             runs_only,
             scores_only,
+            schema_only,
             generated_at,
             ..
         } => cmd_export(&ExportArgs {
@@ -601,6 +635,7 @@ async fn run(cli: Cli) -> Result<()> {
             notes_only,
             runs_only,
             scores_only,
+            schema_only,
             generated_at: generated_at.as_deref(),
         }),
         Command::Reset { project } => cmd_reset(&project),
@@ -1019,18 +1054,30 @@ fn db_path_best_effort(project: &Path) -> Result<PathBuf> {
     }
 }
 
-fn cmd_show(
-    project: &Path,
+/// Argument bundle for [`cmd_show`] (kept in a struct to stay under the
+/// clippy argument-count limit).
+struct ShowArgs<'a> {
     tokens: bool,
     json: bool,
-    role: Option<&str>,
+    role: Option<&'a str>,
     iteration: Option<u32>,
-) -> Result<()> {
+    since: Option<u32>,
+    until: Option<u32>,
+}
+
+/// `true` when a record's iteration falls inside the `--since`/`--until`
+/// window (both bounds inclusive; `None` is unbounded on that side). An
+/// inverted window matches nothing, mirroring the listing commands.
+fn window_match(iteration: u32, since: Option<u32>, until: Option<u32>) -> bool {
+    iteration >= since.unwrap_or(0) && iteration <= until.unwrap_or(u32::MAX)
+}
+
+fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
     let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
-    if json {
+    if args.json {
         // Machine-readable overview: same shape as `export` (runs, notes,
         // scores, token_totals, schema_version), narrowed by --role/
-        // --iteration when given.
+        // --iteration/--since/--until when given.
         let mut value = db.export_json()?;
         if let Some(obj) = value.as_object_mut() {
             obj.insert(
@@ -1038,12 +1085,18 @@ fn cmd_show(
                 serde_json::json!(db.schema_version()?),
             );
         }
+        let role = args.role;
+        let iteration = args.iteration;
+        let (since, until) = (args.since, args.until);
         if let (Some(role), Some(obj)) = (role, value.as_object_mut()) {
+            let in_window = |rec: &serde_json::Value| {
+                iter_match(rec, iteration) && rec_window(rec, since, until)
+            };
             let filter_runs = |runs: &serde_json::Value| -> Vec<serde_json::Value> {
                 runs.as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|r| r["role"] == role && iter_match(r, iteration))
+                    .filter(|r| r["role"] == role && in_window(r))
                     .cloned()
                     .collect()
             };
@@ -1059,8 +1112,7 @@ fn cmd_show(
                         .into_iter()
                         .flatten()
                         .filter(|n| {
-                            (n["from_role"] == role || n["to_role"] == role)
-                                && iter_match(n, iteration)
+                            (n["from_role"] == role || n["to_role"] == role) && in_window(n)
                         })
                         .cloned()
                         .collect(),
@@ -1073,27 +1125,43 @@ fn cmd_show(
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter(|s| s["role"] == role && iter_match(s, iteration))
+                        .filter(|s| s["role"] == role && in_window(s))
                         .cloned()
                         .collect(),
                 ),
             );
+        } else if let Some(obj) = value.as_object_mut() {
+            // Window-only narrowing (no --role): filter every body section.
+            let in_window = |rec: &serde_json::Value| {
+                iter_match(rec, iteration) && rec_window(rec, since, until)
+            };
+            for section in ["runs", "notes", "scores"] {
+                let kept: Vec<serde_json::Value> = obj[section]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| in_window(r))
+                    .cloned()
+                    .collect();
+                obj.insert(section.into(), serde_json::Value::Array(kept));
+            }
         }
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
     println!("== runs ==");
     let mut runs = db.all_runs()?;
-    if let Some(role) = role {
+    if let Some(role) = args.role {
         runs.retain(|r| r.role == role);
     }
-    if let Some(iteration) = iteration {
-        runs.retain(|r| r.iteration == iteration);
-    }
+    runs.retain(|r| {
+        iter_match_u32(r.iteration, args.iteration)
+            && window_match(r.iteration, args.since, args.until)
+    });
     for r in &runs {
-        println!("{}", format_run_line(r, tokens));
+        println!("{}", format_run_line(r, args.tokens));
     }
-    if tokens && !runs.is_empty() {
+    if args.tokens && !runs.is_empty() {
         let total_p: u64 = runs
             .iter()
             .filter_map(|r| r.prompt_tokens)
@@ -1108,12 +1176,14 @@ fn cmd_show(
     }
     println!("== notes ==");
     for n in db.all_notes()? {
-        if let Some(role) = role {
+        if let Some(role) = args.role {
             if n.from_role != role && n.to_role != role {
                 continue;
             }
         }
-        if iteration.is_some_and(|i| n.iteration != i) {
+        if !iter_match_u32(n.iteration, args.iteration)
+            || !window_match(n.iteration, args.since, args.until)
+        {
             continue;
         }
         println!(
@@ -1134,12 +1204,14 @@ fn cmd_show(
     // previous score of the same role, printed as a delta.
     let scores = db.all_scores()?;
     for (i, s) in scores.iter().enumerate() {
-        if let Some(role) = role {
+        if let Some(role) = args.role {
             if s.role != role {
                 continue;
             }
         }
-        if iteration.is_some_and(|i| s.iteration != i) {
+        if !iter_match_u32(s.iteration, args.iteration)
+            || !window_match(s.iteration, args.since, args.until)
+        {
             continue;
         }
         let prev = scores[i + 1..].iter().find(|p| p.role == s.role);
@@ -1158,6 +1230,21 @@ fn cmd_show(
 /// `true` when a JSON record matches an optional `--iteration` filter.
 fn iter_match(record: &serde_json::Value, iteration: Option<u32>) -> bool {
     iteration.is_none_or(|i| record["iteration"].as_u64() == Some(u64::from(i)))
+}
+
+/// `true` when a typed record's iteration matches an optional
+/// `--iteration` filter (the [`iter_match`] twin for non-JSON records).
+fn iter_match_u32(iteration: u32, filter: Option<u32>) -> bool {
+    filter.is_none_or(|i| iteration == i)
+}
+
+/// `true` when a JSON record's iteration is inside the `--since`/`--until`
+/// window (see [`window_match`]).
+fn rec_window(record: &serde_json::Value, since: Option<u32>, until: Option<u32>) -> bool {
+    record["iteration"]
+        .as_u64()
+        .and_then(|i| u32::try_from(i).ok())
+        .is_some_and(|i| window_match(i, since, until))
 }
 
 /// One human-readable line for a run record (shared by `show` and `runs`).
@@ -1288,6 +1375,7 @@ struct NotesArgs<'a> {
     offset: Option<usize>,
     json: bool,
     total: bool,
+    markdown: bool,
 }
 
 fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
@@ -1327,6 +1415,10 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
         }
         return Ok(());
     }
+    if args.markdown {
+        print!("{}", notes_markdown(&notes));
+        return Ok(());
+    }
     for n in &notes {
         println!(
             "  #{} iter{} {} -> {}: {}",
@@ -1345,6 +1437,34 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
         println!("no notes match the filters");
     }
     Ok(())
+}
+
+/// Render notes as a Markdown digest: a heading, then one `## Iteration N`
+/// section per iteration (in the order the notes were given) with bullet
+/// lines `- **from** -> to: body`. Broadcasts render as `-> team`. Multi-line
+/// bodies are flattened so each note stays one bullet.
+fn notes_markdown(notes: &[mad_orchestra::db::StoredNote]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("# Notes\n\n");
+    if notes.is_empty() {
+        out.push_str("_No notes match the filters._\n");
+        return out;
+    }
+    let mut current: Option<u32> = None;
+    for n in notes {
+        if current != Some(n.iteration) {
+            let _ = writeln!(out, "## Iteration {}\n", n.iteration);
+            current = Some(n.iteration);
+        }
+        let to = if n.to_role.is_empty() {
+            "team"
+        } else {
+            &n.to_role
+        };
+        let body = n.body.replace('\n', " ");
+        let _ = writeln!(out, "- `#{}` **{}** -> {to}: {body}", n.id, n.from_role);
+    }
+    out
 }
 
 /// Argument bundle for [`cmd_scores`] (kept in a struct to stay under the
@@ -1426,6 +1546,7 @@ struct ExportArgs<'a> {
     notes_only: bool,
     runs_only: bool,
     scores_only: bool,
+    schema_only: bool,
     generated_at: Option<&'a str>,
 }
 
@@ -1453,6 +1574,27 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
         Err(_) => project_dir_fallback(project).join("orchestra.db"),
     };
     let db = mad_orchestra::Db::open(&db_path)?;
+    if args.schema_only {
+        // Cheap compatibility probe: stamp only, no run/note/score reads and
+        // no pipeline section (the point is to stay fast on large dbs).
+        let mut value = serde_json::json!({
+            "schema_version": db.schema_version()?,
+        });
+        let stamp = args
+            .generated_at
+            .map(str::to_string)
+            .unwrap_or_else(mad_orchestra::timestamp::now_rfc3339_utc);
+        value
+            .as_object_mut()
+            .expect("json object")
+            .insert("generated_at".to_string(), serde_json::json!(stamp));
+        let text = if args.compact {
+            serde_json::to_string(&value)?
+        } else {
+            serde_json::to_string_pretty(&value)?
+        };
+        return write_export_out(args.out, &text);
+    }
     let mut value = if let Some(role) = args.role {
         db.export_json_role(role)?
     } else if let Some(iteration) = args.iteration {
@@ -1517,7 +1659,13 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
     } else {
         serde_json::to_string_pretty(&value)?
     };
-    match args.out {
+    write_export_out(args.out, &text)
+}
+
+/// Write an export dump to `--out <file>` (creating missing parent dirs) or
+/// to stdout when no path is given.
+fn write_export_out(out: Option<&Path>, text: &str) -> Result<()> {
+    match out {
         Some(path) => {
             // Create missing parent directories so a dump path into a
             // not-yet-existing dir doesn't fail with a raw io error.
@@ -1567,18 +1715,25 @@ fn cmd_doctor(
 ) -> Result<()> {
     let checks =
         mad_orchestra::doctor::doctor_with_engine_timeout(project, check_engine, engine_timeout)?;
-    report_checks(&checks, json, strict)
+    report_checks(&checks, json, strict, project)
 }
 
 fn cmd_validate(project: &Path, json: bool, strict: bool) -> Result<()> {
     let checks = mad_orchestra::doctor::validate(project)?;
-    report_checks(&checks, json, strict)
+    report_checks(&checks, json, strict, project)
 }
 
 /// Print a check list (with `fix` hints under warnings); fail if any check is
 /// an error — or, with `--strict`, a warning. `--json` emits a machine-readable
-/// report for CI dashboards instead of the text listing.
-fn report_checks(checks: &[mad_orchestra::doctor::Check], json: bool, strict: bool) -> Result<()> {
+/// report for CI dashboards instead of the text listing; the report carries
+/// the resolved `project` path (a `--project` directory is resolved to the
+/// `project.toml` inside it) so CI logs show exactly what was checked.
+fn report_checks(
+    checks: &[mad_orchestra::doctor::Check],
+    json: bool,
+    strict: bool,
+    project: &Path,
+) -> Result<()> {
     use mad_orchestra::doctor::Severity;
 
     let mut problems = 0;
@@ -1606,6 +1761,7 @@ fn report_checks(checks: &[mad_orchestra::doctor::Check], json: bool, strict: bo
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
+                "project": project.display().to_string(),
                 "checks": checks,
                 "problems": problems,
                 "warnings": warnings,

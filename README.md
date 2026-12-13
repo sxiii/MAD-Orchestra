@@ -115,7 +115,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `--tokens-only` skips the runs/notes/scores bodies and dumps just
   `token_totals` (fast cost audit); `--notes-only` / `--runs-only` /
   `--scores-only` keep just the notes, runs, or scores body section (all
-  conflict with each other and with `--tokens-only`); `--generated-at
+  conflict with each other and with `--tokens-only`); `--schema-only` is the
+  cheapest probe of all — just the `schema_version` stamp (and `generated_at`)
+  with no data reads at all, for db compatibility checks; `--generated-at
   <RFC3339>` pins the `generated_at` stamp so repeated dumps are
   byte-identical (reproducible/diffable exports, `GET /export?generated_at=`
   on the API); a missing or invalid
@@ -128,7 +130,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   (case-insensitive body/recipient substring), and `--limit`
   (with `--offset` for pagination); `--sort id|iteration|to` reorders the
   listing (chronological by default); `--json` emits a machine-readable array,
-  or `{"total": N, "items": [...]}` with `--total` for paging consumers.
+  or `{"total": N, "items": [...]}` with `--total` for paging consumers;
+  `--markdown` renders a review-friendly digest grouped by iteration.
 - **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
   by `--role`, `--iteration`, `--failed`, `--since`, `--until` (inclusive
   upper bound), `--search` (summary/error
@@ -145,7 +148,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   first by default); `--json` emits a machine-readable array, or
   `{"total": N, "items": [...]}` with `--total` for paging consumers.
 - **Run/score overview** — `mad-orchestra show` prints runs, notes, and
-  scores, narrowed by `--role`/`--iteration` when given; scores show a trend
+  scores, narrowed by `--role`/`--iteration`/`--since`/`--until` when given;
+  scores show a trend
   delta vs the previous iteration (`+0.15 vs iter1`); `show --tokens`
   appends per-run token usage and a total line (same as `runs --tokens`);
   `show --json` emits the machine-readable overview
@@ -177,7 +181,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `[model] model` warning) and
   `mad-orchestra validate`
   (config-only) print actionable `hint:` fix suggestions per warning, and
-  support `--json` (machine-readable report for CI dashboards) and
+  support `--json` (machine-readable report for CI dashboards, carrying the
+  resolved `project` path so logs show exactly what was checked) and
   `--strict` (warnings fail the check — CI gating). `doctor
   --engine-timeout <secs>` adjusts the engine probe budget (default 2,
   max 3600) for slow or remote engines.
@@ -328,6 +333,24 @@ Every agent must return JSON matching:
 Notes are delivered to addressed agents (and broadcasts with `"to": ""`);
 `skip_next` makes the pipeline skip those stages next iteration;
 `propose_agent` writes a draft to `proposals/` for human review.
+
+## Exit codes
+
+The CLI exits `0` on success and `1` on any error (`error: …` on stderr).
+The non-obvious cases:
+
+| Command / flag | Exits non-zero when |
+|---|---|
+| `doctor` / `validate` | any check is an error (bad config, missing agent files, …) — or any warning with `--strict` |
+| `doctor --engine-timeout` | the value is outside 1..=3600 (parse error) |
+| `db integrity-check` | `PRAGMA integrity_check` reports problems |
+| `db maintain` | the integrity check fails (bundle aborts before vacuum) |
+| `db prune` | the required `--older-than`/`--keep-latest` is missing or the action flags conflict |
+| `serve` | the requested address/port cannot be bound, a `--token-file` is missing/empty, or `--port-file` is unwritable |
+| `export` | `--generated-at` is not RFC 3339 UTC, the iteration window is inverted, or section/range flags conflict |
+| `run` | the config or engine setup fails before any stage runs (stage failures themselves are recorded in the db and the run still exits 0 — even with `--stop-on-error`, which only halts the chain early) |
+
+Any invalid flag combination exits non-zero via clap's parse error.
 
 ## Deployment
 

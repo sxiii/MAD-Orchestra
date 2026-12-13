@@ -738,3 +738,72 @@ fn export_generated_at_rejects_invalid_shapes() {
         );
     }
 }
+
+#[test]
+fn export_schema_only_is_a_stamp_probe() {
+    let dir = scaffold();
+    let stdout = export_cmd(dir.path(), &["--schema-only"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    assert_eq!(
+        value["schema_version"], 1,
+        "the probe carries the schema stamp"
+    );
+    assert!(
+        value["generated_at"].is_string(),
+        "generated_at survives the schema-only probe"
+    );
+    for section in ["runs", "notes", "scores", "token_totals", "pipeline"] {
+        assert!(
+            value.get(section).is_none(),
+            "--schema-only must not read the {section} section"
+        );
+    }
+}
+
+#[test]
+fn export_schema_only_conflicts_with_section_filters() {
+    let dir = scaffold();
+    for flag in [
+        "--tokens-only",
+        "--notes-only",
+        "--runs-only",
+        "--scores-only",
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+            .args(["export", "--project"])
+            .arg(dir.path().join("project.toml"))
+            .args(["--schema-only", flag])
+            .output()
+            .expect("running mad-orchestra export");
+        assert!(
+            !out.status.success(),
+            "--schema-only must conflict with {flag}"
+        );
+    }
+}
+
+#[test]
+fn export_schema_only_conflicts_with_range_flags() {
+    let dir = scaffold();
+    for args in [
+        vec!["--role", "manager"],
+        vec!["--iteration", "1"],
+        vec!["--since", "1"],
+        vec!["--until", "1"],
+    ] {
+        let mut argv = vec!["--schema-only".to_string()];
+        argv.extend(args.into_iter().map(String::from));
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+            .args(["export", "--project"])
+            .arg(dir.path().join("project.toml"))
+            .args(&argv)
+            .output()
+            .expect("running mad-orchestra export");
+        assert!(
+            !out.status.success(),
+            "--schema-only must conflict with {:?} (stderr: {})",
+            argv,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

@@ -189,3 +189,67 @@ fn show_without_json_stays_human_readable() {
     assert!(stdout.contains("== scores =="));
     assert!(!stdout.contains("\"runs\""));
 }
+
+#[test]
+fn show_since_until_bound_the_iteration_window() {
+    let dir = scaffold();
+    // Add an iteration-2 manager run, note, and score.
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let ok = AgentResult {
+        summary: "s2".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(2, 0, "manager", None, Ok(&ok), None).unwrap();
+    db.insert_notes(
+        2,
+        "manager",
+        &[Note {
+            to: "developer".into(),
+            body: "second pass".into(),
+        }],
+    )
+    .unwrap();
+    db.insert_score(2, "manager", 0.9).unwrap();
+    drop(db);
+
+    // --since is the cumulative lower bound: iterations 1..=2.
+    let stdout = show_cmd(dir.path(), &["--json", "--since", "1"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["runs"].as_array().unwrap().len(), 2);
+    assert_eq!(v["notes"].as_array().unwrap().len(), 2);
+    assert_eq!(v["scores"].as_array().unwrap().len(), 2);
+
+    // --since narrows to iteration 2 only.
+    let stdout = show_cmd(dir.path(), &["--json", "--since", "2"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(v["runs"][0]["iteration"], 2);
+
+    // --until is the inclusive upper bound: iteration 1 only.
+    let stdout = show_cmd(dir.path(), &["--json", "--until", "1"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(v["runs"][0]["iteration"], 1);
+
+    // An inverted window matches nothing (same as the listing commands).
+    let stdout = show_cmd(dir.path(), &["--json", "--since", "5", "--until", "2"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["runs"].as_array().unwrap().len(), 0);
+    assert_eq!(v["notes"].as_array().unwrap().len(), 0);
+    assert_eq!(v["scores"].as_array().unwrap().len(), 0);
+
+    // Window + role combine (export semantics: role filter wins on runs).
+    let stdout = show_cmd(dir.path(), &["--json", "--role", "manager", "--since", "2"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(v["scores"].as_array().unwrap().len(), 1);
+
+    // Text mode honors the window too.
+    let stdout = show_cmd(dir.path(), &["--since", "2"]);
+    assert!(stdout.contains("manager [ok]"), "{stdout}");
+    assert!(!stdout.contains("0.75"), "{stdout}");
+}

@@ -1,0 +1,21 @@
+# MAD-Orchestra workspace config — the repository root IS the workspace:
+# agent definitions live in agents/<role>/ (AGENT.md + variants/*.md).
+# base_url points at the fake engine so `python3 tests/fake_engine.py`
+# + `mad-orchestra run` work out of the box; repoint it at a real
+# MAD-Engine (or $MAD_BASE_URL) for production use.
+
+[model]
+base_url = "http://127.0.0.1:8099/v1"
+model = "qwen4-35b-a3b"
+temperature = 0.7
+max_tokens = 1024
+
+[chain]
+stages = ["manager", "developer", "tester", "deployer", "verifyer", "scorer", "critic"]
+iterations = 2
+
+[agents.manager]
+variant = "task-driven"
+
+[agents.scorer]
+variant = "strict"

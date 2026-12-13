@@ -1,15 +1,20 @@
-# MAD-Orchestra agent scopes
+# Agent library
 
-This bundle contains narrowly scoped agent definitions for MAD-Orchestra.
+This directory holds the agent definitions used by the repo-root
+`project.toml` workspace: one directory per role, each with a base
+profile and selectable variants.
 
 ## Layout
 
 ```text
-agents/<role>/AGENT.md
-agents/<role>/variants/<variant>.md
+agents/<role>/AGENT.md          # base role profile (mission/scope/forbidden)
+agents/<role>/variants/*.md     # selectable behavior variants
 ```
 
-Copy `agents/` into your project, or merge it with `examples/demo/agents/`.
+A variant changes *how* a role behaves (style, strictness, emphasis) but
+never *what* it is allowed to do — the `Forbidden` list in `AGENT.md`
+always wins. For example, `developer/hotfix` still may not deploy, and
+`scorer/strict` still may not issue a release verdict.
 
 ## Roles
 
@@ -21,10 +26,7 @@ Copy `agents/` into your project, or merge it with `examples/demo/agents/`.
 - `scorer` - numeric rubric-based scoring only.
 - `critic` - risks, design flaws, and test gaps only.
 
-## Variant rule
+## Ready-made profiles
 
-Variants change behavior, not responsibility. For example, `developer/hotfix` still may not deploy, and `scorer/strict` still may not issue a release verdict.
-
-## Suggested profiles
-
-See `profiles/` for variant selections for local development, CI, release, and incident work.
+See `profiles/` for `[agents.*]` fragments to merge into `project.toml`
+for local development, CI, release, and incident work.

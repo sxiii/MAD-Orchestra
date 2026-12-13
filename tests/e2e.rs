@@ -1,5 +1,5 @@
 //! End-to-end test: real code path (RigEngine over HTTP) against
-//! `examples/fake_engine.py`. Skipped gracefully when python3 is missing.
+//! `tests/fake_engine.py`. Skipped gracefully when python3 is missing.
 
 use std::process::Command;
 use std::time::Duration;
@@ -49,11 +49,9 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
 fn setup_workspace(port: u16, streaming: bool) -> (tempfile::TempDir, ProjectConfig) {
     let dir = tempfile::tempdir().unwrap();
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    copy_dir(
-        &manifest.join("examples/demo/agents"),
-        &dir.path().join("agents"),
-    );
-    let mut cfg_text = std::fs::read_to_string(manifest.join("examples/demo/project.toml"))
+    // The repo root is the workspace: agents/ + project.toml live there.
+    copy_dir(&manifest.join("agents"), &dir.path().join("agents"));
+    let mut cfg_text = std::fs::read_to_string(manifest.join("project.toml"))
         .unwrap()
         .replace(
             "http://127.0.0.1:8099/v1",
@@ -81,7 +79,7 @@ fn e2e_chain_against_fake_engine() {
         let (ws, cfg) = setup_workspace(port, streaming);
         let mut engine_proc = Command::new("python3")
             .arg(format!(
-                "{}/examples/fake_engine.py",
+                "{}/tests/fake_engine.py",
                 env!("CARGO_MANIFEST_DIR")
             ))
             .arg(port.to_string())

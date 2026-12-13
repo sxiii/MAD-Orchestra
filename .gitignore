@@ -28,5 +28,6 @@ rustc-ice-*.txt
 *.db-wal
 *.db-shm
 
-examples/demo/PLAN.md
-examples/demo/STATE.md
+# Runtime artifacts of the repo-root workspace (mad-orchestra run here)
+/PLAN.md
+/STATE.md

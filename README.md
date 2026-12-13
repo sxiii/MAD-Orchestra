@@ -200,26 +200,26 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 
 ## Try it in 30 seconds (no GPU needed)
 
-A fake MAD-Engine (`examples/fake_engine.py`) plus a demo project
-(`examples/demo/`, 7 agents with variants) let you exercise the whole
+The repository root is a ready-made workspace (`project.toml` + `agents/`),
+and a fake MAD-Engine (`tests/fake_engine.py`) lets you exercise the whole
 orchestrator locally:
 
 ```sh
 cargo build --release
 
 # terminal 1: start the fake engine
-python3 examples/fake_engine.py
+python3 tests/fake_engine.py
 
-# terminal 2: run the demo
-./target/release/mad-orchestra run --project examples/demo/project.toml
-./target/release/mad-orchestra show --project examples/demo/project.toml
-cat examples/demo/STATE.md
+# terminal 2: run the chain (project.toml points at the fake engine)
+./target/release/mad-orchestra run
+./target/release/mad-orchestra show
+cat STATE.md
 ```
 
 You should see 2 iterations × 7 stages, notes flowing between agents
 (manager → developer → tester), the `task-driven`/`strict` variants in use,
 and one stage skipped in iteration 2 (the verifyer's `skip_next` flag).
-Reset between runs with `./target/release/mad-orchestra reset --project examples/demo/project.toml`.
+Reset between runs with `./target/release/mad-orchestra reset`.
 
 ## Quick start (real MAD-Engine)
 
@@ -325,6 +325,55 @@ git = false
 [maintenance]            # auto-VACUUM after run past this db size (MiB)
 # auto_vacuum_mb = 256
 ```
+
+## Creating new agents
+
+Every role is a directory under `agents/`:
+
+```text
+agents/<role>/AGENT.md          # base profile: Mission / Scope / Inputs /
+                                # Output / Forbidden / Done when
+agents/<role>/variants/*.md     # optional behavior variants
+```
+
+To add a role:
+
+1. Create `agents/<role>/AGENT.md`. Follow the structure of the existing
+   roles (`agents/manager/AGENT.md` is a good template): a one-paragraph
+   **Mission**, concrete **Scope** bullets, **Inputs**, **Output**, an
+   explicit **Forbidden** list, and a **Done when** criterion. The system
+   prompt embeds this file, so keep it focused — it is prompt budget.
+2. Add the role to `[chain] stages` in `project.toml` (string = sequential
+   stage; array = parallel group).
+3. Optional: add `agents/<role>/variants/<name>.md` files and select one
+   per project with:
+   ```toml
+   [agents.<role>]
+   variant = "<name>"
+   ```
+
+Variant rules:
+
+- A variant may change style, strictness, and emphasis — it must **not**
+  expand the role's scope or permissions. The `Forbidden` list in
+  `AGENT.md` always wins over any variant text.
+- Variants are prompt-only: adding or removing one never changes the
+  database schema or CLI surface.
+
+Checking your work:
+
+```sh
+./target/release/mad-orchestra validate   # config only, CI-friendly
+./target/release/mad-orchestra doctor     # also loads agents/ and probes the engine
+```
+
+`doctor` warns about chain stages without an agent directory (the stage
+gets skipped at runtime) and about `[agents.*]` entries that select an
+unknown variant or no chain stage at all.
+
+Ready-made `[agents.*]` presets for common workflows (local dev, CI,
+release, incident) live in `profiles/` — merge the relevant fragments
+into `project.toml`.
 
 ## Agent output contract
 

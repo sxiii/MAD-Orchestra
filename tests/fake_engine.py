@@ -4,8 +4,8 @@ role-aware agent results. Lets you exercise the whole orchestrator
 (chain order, notes, scores, skip flags, state files) without a GPU.
 
 Usage:
-    python3 examples/fake_engine.py            # listens on 127.0.0.1:8099
-    mad-orchestra run --project examples/demo/project.toml
+    python3 tests/fake_engine.py            # listens on 127.0.0.1:8099
+    mad-orchestra run                        # repo-root project.toml points here
 """
 import json
 import sys

@@ -47,7 +47,8 @@ enum DbAction {
     /// (keeps iteration `n` and newer).
     Prune,
     /// Consistent offline copy to `--out <path>` via SQLite's online backup
-    /// API — for safe archiving before maintenance.
+    /// API — for safe archiving before maintenance (`--json` for a
+    /// machine-readable `{src, dest, bytes}` result).
     Backup,
 }
 
@@ -2071,7 +2072,7 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
             offset: None,
             ..filter
         })?;
-        let stats = scores_stats(&all);
+        let stats = mad_orchestra::db::scores_stats(&all);
         if args.json {
             // Machine-readable shape for automation: per-role entries in
             // the same order as the text output.
@@ -2156,38 +2157,6 @@ fn scores_markdown(scores: &[mad_orchestra::db::Score]) -> String {
         }
         out.push_str(&score_bullet(s));
     }
-    out
-}
-
-/// Per-role score digest for `scores --stats`: `(role, latest score, best
-/// score, average score, count)`, most-scored role first then alphabetical;
-/// "latest" is the score of the highest iteration (ties broken by the
-/// newest id).
-fn scores_stats(scores: &[mad_orchestra::db::Score]) -> Vec<(String, f64, f64, f64, u64)> {
-    use std::collections::BTreeMap;
-    // Per role: (sum, best, latest, count, newest (iteration, id)).
-    type Acc = (f64, f64, f64, u64, (u32, i64));
-    let mut map: BTreeMap<String, Acc> = BTreeMap::new();
-    for s in scores {
-        let entry = map
-            .entry(s.role.clone())
-            .or_insert((0.0, 0.0, 0.0, 0, (0, 0)));
-        entry.0 += s.score; // sum
-        entry.1 = entry.1.max(s.score); // best
-        entry.3 += 1; // count
-        if (s.iteration, s.id) >= entry.4 {
-            entry.4 = (s.iteration, s.id); // newest position
-            entry.2 = s.score; // latest score
-        }
-    }
-    let mut out: Vec<(String, f64, f64, f64, u64)> = map
-        .into_iter()
-        .map(|(role, (sum, best, latest, count, _))| {
-            let avg = if count > 0 { sum / count as f64 } else { 0.0 };
-            (role, latest, best, avg, count)
-        })
-        .collect();
-    out.sort_by(|a, b| b.4.cmp(&a.4).then(a.0.cmp(&b.0)));
     out
 }
 
@@ -2485,8 +2454,11 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
         && action != DbAction::Stats
         && action != DbAction::Maintain
         && action != DbAction::Prune
+        && action != DbAction::Backup
     {
-        anyhow::bail!("--json is only supported for `db stats`/`db maintain`/`db prune`");
+        anyhow::bail!(
+            "--json is only supported for `db stats`/`db maintain`/`db prune`/`db backup`"
+        );
     }
     if action == DbAction::Prune && older_than.is_none() && keep_latest.is_none() {
         anyhow::bail!("`db prune` requires --older-than <n> or --keep-latest <n>");
@@ -2514,8 +2486,30 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
     match action {
         DbAction::Backup => {
             let out = args.out.expect("validated above");
+            // Create missing parent directories (parity with `export --out`)
+            // so a backup into a fresh archive dir doesn't fail with a raw
+            // io error.
+            if let Some(parent) = out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)
+                        .with_context(|| format!("creating backup dir {}", parent.display()))?;
+                }
+            }
             db.backup_to(out)?;
             let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+            if json {
+                // Machine-readable result for cron/automation, mirroring
+                // `db maintain --json`.
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "src": db_path,
+                        "dest": out,
+                        "bytes": size,
+                    }))?
+                );
+                return Ok(());
+            }
             println!(
                 "backup complete: {} -> {} ({})",
                 db_path.display(),

@@ -230,6 +230,9 @@ pub struct ScoreQuery {
     pub offset: Option<usize>,
     /// Case-insensitive substring of the role name.
     pub search: Option<String>,
+    /// Machine-readable per-role score digest instead of the listing
+    /// (parity with the CLI `scores --stats --json`; pagination is ignored).
+    pub stats: Option<bool>,
 }
 
 /// Query parameters for `GET /export`, mirroring the CLI `export` filters.
@@ -327,9 +330,15 @@ async fn cors_headers(
         return next.run(req).await;
     };
     if req.method() == axum::http::Method::OPTIONS {
-        // Answer preflight directly (no route matched OPTIONS).
+        // Answer preflight directly (no route matched OPTIONS). The
+        // max-age lets the browser cache the preflight answer for 10
+        // minutes, cutting preflight traffic for busy dashboards.
         let mut res = (axum::http::StatusCode::NO_CONTENT).into_response();
         apply_cors_headers(res.headers_mut(), &origin);
+        res.headers_mut().insert(
+            axum::http::header::ACCESS_CONTROL_MAX_AGE,
+            axum::http::HeaderValue::from_static("600"),
+        );
         return res;
     }
     let mut res = next.run(req).await;
@@ -639,6 +648,29 @@ async fn scores(
         limit: q.limit,
         offset: q.offset,
     };
+    if q.stats.unwrap_or(false) {
+        // Per-role digest over every matching score (pagination ignored),
+        // mirroring the CLI `scores --stats --json` shape.
+        let all = state
+            .db
+            .lock()
+            .unwrap()
+            .query_scores(&crate::db::ScoreFilter {
+                limit: None,
+                offset: None,
+                ..filter
+            })
+            .unwrap_or_default();
+        return Json(serde_json::json!({
+            "stats": crate::db::scores_stats(&all)
+                .iter()
+                .map(|(role, latest, best, avg, count)| serde_json::json!({
+                    "role": role, "latest_score": latest, "best_score": best,
+                    "average_score": avg, "count": count,
+                }))
+                .collect::<Vec<_>>(),
+        }));
+    }
     let scores = state
         .db
         .lock()
@@ -2158,6 +2190,40 @@ mod tests {
         )
         .await;
         assert_eq!(body["scores"].as_array().unwrap().len(), 1);
+
+        // ?stats=true is the per-role digest (CLI `scores --stats --json`
+        // parity): most-scored role first, latest/best/average per role.
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/scores?stats=true",
+            &[],
+            "",
+        )
+        .await;
+        let stats = body["stats"].as_array().unwrap();
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[0]["role"], "developer");
+        assert_eq!(stats[0]["latest_score"], 0.9);
+        assert_eq!(stats[0]["best_score"], 0.9);
+        assert_eq!(stats[0]["average_score"], 0.9);
+        assert_eq!(stats[0]["count"], 1);
+        assert_eq!(stats[1]["role"], "manager");
+        assert_eq!(stats[1]["latest_score"], 0.5);
+        assert_eq!(stats[1]["count"], 1);
+
+        // The digest honors the other filters (role narrows it to one entry).
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/scores?stats=true&role=manager",
+            &[],
+            "",
+        )
+        .await;
+        let stats = body["stats"].as_array().unwrap();
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0]["role"], "manager");
     }
 
     #[test]

@@ -635,6 +635,22 @@ are listed at the bottom.
   growing serve surface; serve_api tests
   `serve_cors_flag_sets_allow_origin_headers` /
   `serve_without_cors_sends_no_allow_origin` (2026-12-13)
+- [x] `serve --cors` preflight carries `Access-Control-Max-Age: 600` so the
+  browser caches the preflight answer (regular responses stay hint-free);
+  serve_api test extended (2026-12-13)
+- [x] API `/scores?stats=true` — machine-readable per-role score digest
+  (`{"stats": [{"role", "latest_score", "best_score", "average_score",
+  "count"}]}`, pagination ignored, other filters honored), parity with the
+  CLI `scores --stats --json`; digest helper moved to `db::scores_stats`
+  (shared CLI+API); api test extended (2026-12-13)
+- [x] `db backup` creates missing parent directories for `--out` (parity with
+  `export --out`; a backup into a fresh archive dir no longer fails with a
+  raw io error); CLI test `backup_creates_missing_parent_dirs_for_out`
+  (2026-12-13)
+- [x] `db backup --json` — machine-readable `{src, dest, bytes}` result for
+  cron jobs (parity with `db maintain --json`; `--json` now accepted for
+  backup, still rejected for the other actions); CLI test
+  `backup_json_reports_machine_readable_result` (2026-12-13)
 
 ## Deferred (by design)
 
@@ -767,13 +783,13 @@ are listed at the bottom.
 - [ ] `doctor` check: warn when the db's max stored iteration is below
   `chain.iterations` while STATE.md claims a later iteration (crashed-run
   residue that `run --resume` would misjudge)
-- [ ] API `/scores?stats=true` — machine-readable per-role score digest on
-  the HTTP API, parity with the CLI `scores --stats`
 - [ ] `serve --reload-token` — re-read `--token-file` on SIGHUP so the
   control token can be rotated without restarting an active serve
-- [ ] `db backup` should create missing parent directories for `--out`
-  (parity with `export --out`; today the backup open fails on a fresh dir)
-- [ ] `db backup --json` — machine-readable `{src, dest, bytes}` result for
-  cron jobs (parity with `db maintain --json`)
-- [ ] `serve --cors` preflight could carry `Access-Control-Max-Age` to cut
-  preflight traffic for busy dashboards
+- [ ] `doctor` check: warn when `[chain] stages` is empty — a chain run would
+  silently do nothing (no-op iterations); warning carries a fix hint, shared
+  with `validate` via `lint_checks`
+- [ ] UI: maintenance-panel trend of `db_file_bytes` from `/health` polling,
+  to see db growth over time without a manual `db stats`
+- [ ] `run --stop-on-error` with parallel stage groups: clarify/test the
+  semantics when one group member fails; e2e test with a failing concurrent
+  role

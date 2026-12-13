@@ -95,6 +95,38 @@ fn escape_like(s: &str) -> String {
         .replace('_', "\\_")
 }
 
+/// Per-role score digest shared by the CLI `scores --stats` and the API
+/// `/scores?stats=true`: `(role, latest score, best score, average score,
+/// count)`, most-scored role first then alphabetical; "latest" is the score
+/// of the highest iteration (ties broken by the newest id).
+pub fn scores_stats(scores: &[Score]) -> Vec<(String, f64, f64, f64, u64)> {
+    use std::collections::BTreeMap;
+    // Per role: (sum, best, latest, count, newest (iteration, id)).
+    type Acc = (f64, f64, f64, u64, (u32, i64));
+    let mut map: BTreeMap<String, Acc> = BTreeMap::new();
+    for s in scores {
+        let entry = map
+            .entry(s.role.clone())
+            .or_insert((0.0, 0.0, 0.0, 0, (0, 0)));
+        entry.0 += s.score; // sum
+        entry.1 = entry.1.max(s.score); // best
+        entry.3 += 1; // count
+        if (s.iteration, s.id) >= entry.4 {
+            entry.4 = (s.iteration, s.id); // newest position
+            entry.2 = s.score; // latest score
+        }
+    }
+    let mut out: Vec<(String, f64, f64, f64, u64)> = map
+        .into_iter()
+        .map(|(role, (sum, best, latest, count, _))| {
+            let avg = if count > 0 { sum / count as f64 } else { 0.0 };
+            (role, latest, best, avg, count)
+        })
+        .collect();
+    out.sort_by(|a, b| b.4.cmp(&a.4).then(a.0.cmp(&b.0)));
+    out
+}
+
 /// Filters for [`Db::query_scores`] — all optional, combined with AND.
 #[derive(Debug, Default)]
 pub struct ScoreFilter<'a> {

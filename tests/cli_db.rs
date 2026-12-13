@@ -548,6 +548,53 @@ fn backup_copies_db_contents_to_a_new_file() {
 }
 
 #[test]
+fn backup_creates_missing_parent_dirs_for_out() {
+    let dir = scaffold();
+    // Destination into a directory that doesn't exist yet must be created
+    // (parity with `export --out`).
+    let copy = dir.path().join("archive").join("nested").join("copy.db");
+    let out = db_cmd_extra(dir.path(), "backup", &["--out", copy.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "backup failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let restored = Db::open(&copy).unwrap();
+    assert_eq!(restored.all_runs().unwrap().len(), 1);
+}
+
+#[test]
+fn backup_json_reports_machine_readable_result() {
+    let dir = scaffold();
+    {
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.set_state("iteration", "1").unwrap();
+    }
+    let copy = dir.path().join("copy.db");
+    let out = db_cmd_extra(
+        dir.path(),
+        "backup",
+        &["--out", copy.to_str().unwrap(), "--json"],
+    );
+    assert!(
+        out.status.success(),
+        "backup --json failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("backup --json must emit JSON");
+    assert_eq!(
+        value["src"],
+        serde_json::json!(dir.path().join("orchestra.db"))
+    );
+    assert_eq!(value["dest"], serde_json::json!(copy));
+    assert!(value["bytes"].as_u64().unwrap() > 0);
+    // --json stays rejected for actions without a machine-readable result.
+    let out = db_cmd_extra(dir.path(), "vacuum", &["--json"]);
+    assert!(!out.status.success(), "--json must be rejected for vacuum");
+}
+
+#[test]
 fn backup_requires_out_and_out_is_backup_only() {
     let dir = scaffold();
     let out = db_cmd(dir.path(), "backup");

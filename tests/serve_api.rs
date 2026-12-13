@@ -1095,7 +1095,10 @@ fn serve_cors_flag_sets_allow_origin_headers() {
         res.headers()["access-control-allow-origin"],
         "http://example.test"
     );
-    // Preflight is answered without hitting a route.
+    // Regular responses don't carry a preflight cache hint.
+    assert!(res.headers().get("access-control-max-age").is_none());
+    // Preflight is answered without hitting a route, and carries a
+    // max-age so the browser can cache the preflight answer.
     let res = client
         .request(reqwest::Method::OPTIONS, format!("{base}/api/config"))
         .send()
@@ -1105,6 +1108,7 @@ fn serve_cors_flag_sets_allow_origin_headers() {
         res.headers()["access-control-allow-origin"],
         "http://example.test"
     );
+    assert_eq!(res.headers()["access-control-max-age"], "600");
     child.kill().unwrap();
     let _ = child.wait();
 }

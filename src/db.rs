@@ -615,6 +615,15 @@ impl Db {
         Ok(())
     }
 
+    /// The iteration recorded in the `state` table's `iteration` key (the
+    /// pipeline's current anchor); `None` when unset or unparsable. Used by
+    /// the `db prune` guard to protect the active iteration.
+    pub fn state_iteration(&self) -> Result<Option<u32>> {
+        Ok(self
+            .get_state("iteration")?
+            .and_then(|v| v.trim().parse().ok()))
+    }
+
     /// All runs, newest first.
     pub fn all_runs(&self) -> Result<Vec<Run>> {
         let mut stmt = self
@@ -1524,6 +1533,10 @@ mod tests {
             .unwrap();
         db.set_state("iteration", "1").unwrap();
         assert_eq!(db.get_state("iteration").unwrap().as_deref(), Some("1"));
+        assert_eq!(db.state_iteration().unwrap(), Some(1));
+        db.set_state("iteration", "not-a-number").unwrap();
+        assert_eq!(db.state_iteration().unwrap(), None);
+        db.set_state("iteration", "2").unwrap();
         let runs = db.all_runs().unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].role, "manager");

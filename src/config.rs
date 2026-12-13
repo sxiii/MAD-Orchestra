@@ -3,10 +3,10 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Engine connection + generation settings.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelConfig {
     /// OpenAI-compatible base URL of the MAD-Engine endpoint, e.g.
@@ -14,8 +14,9 @@ pub struct ModelConfig {
     pub base_url: String,
     /// Model id as served by the engine.
     pub model: String,
-    /// Optional API key; local engines typically ignore it.
-    #[serde(default)]
+    /// Optional API key; local engines typically ignore it. Never
+    /// serialized (`run --print-config` redacts secrets).
+    #[serde(default, skip_serializing)]
     pub api_key: Option<String>,
     #[serde(default = "default_temperature")]
     pub temperature: f64,
@@ -92,14 +93,15 @@ fn non_empty(value: Option<String>) -> Option<String> {
 
 /// One remote engine node (future multi-machine support): stages reference
 /// it as `role@node`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeConfig {
     /// Endpoint URL; may be omitted when `${MAD_NODE_<NAME>_URL}` provides it
     /// (validation rejects a node with neither).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    #[serde(default)]
+    /// Never serialized (`run --print-config` redacts secrets).
+    #[serde(default, skip_serializing)]
     pub api_key: Option<String>,
     #[serde(default)]
     pub streaming: bool,
@@ -124,7 +126,7 @@ impl Stage {
 }
 
 /// Serde helper: a stage is either a string or an array of strings.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum StageRepr {
     One(String),
@@ -147,7 +149,7 @@ impl From<StageRepr> for Stage {
 }
 
 /// The chain and how many times it loops.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChainConfig {
     /// Ordered stages, e.g. `["manager", ["scorer", "critic"], "verifyer"]`.
@@ -168,22 +170,22 @@ impl ChainConfig {
 }
 
 /// Per-agent selection: variant plus optional generation overrides.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSelection {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
     /// Remote node for this role (`role@node`); defaults to the local engine.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
 }
 
 /// Prompt-budget controls (architecture: context-budget management).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextConfig {
     /// Truncate each note body to this many chars.
@@ -197,7 +199,7 @@ pub struct ContextConfig {
     pub state_max_entries: usize,
     /// Note relevance TTL: notes older than this many iterations are
     /// excluded from prompts (`None` = keep all).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_ttl_iterations: Option<u32>,
 }
 
@@ -223,7 +225,7 @@ impl Default for ContextConfig {
 }
 
 /// Retry policy for transient engine failures.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RetryConfig {
     /// Total attempts per stage (1 = no retry).
@@ -251,7 +253,7 @@ impl Default for RetryConfig {
 }
 
 /// Per-iteration artifact snapshots.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotConfig {
     /// `git commit` PLAN.md/STATE.md after each iteration (only when the
@@ -261,17 +263,17 @@ pub struct SnapshotConfig {
 }
 
 /// Post-run maintenance options.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaintenanceConfig {
     /// After `run`, VACUUM the db automatically when the file grew past this
     /// many MiB (`None` = off).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_vacuum_mb: Option<u64>,
 }
 
 /// A fully parsed `project.toml`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
     pub model: ModelConfig,
@@ -292,7 +294,7 @@ pub struct ProjectConfig {
     pub snapshot: SnapshotConfig,
     /// Directory holding `agents/` and workspace files; defaults to the
     /// directory containing this file.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<PathBuf>,
 }
 

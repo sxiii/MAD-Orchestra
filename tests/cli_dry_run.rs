@@ -10,6 +10,111 @@ fn dry_run_cmd(dir: &std::path::Path) -> std::process::Output {
 }
 
 #[test]
+fn print_config_dump_resolved_toml_with_redacted_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "qwen4-35b-a3b"
+api_key = "s3cret"
+
+[chain]
+stages = ["manager"]
+iterations = 2
+
+[agents.manager]
+variant = "task-driven"
+"#,
+    )
+    .unwrap();
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--print-config", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra run --print-config");
+    assert!(
+        out.status.success(),
+        "print-config failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    // Resolved TOML shape.
+    assert!(stdout.contains("[model]"), "{stdout}");
+    assert!(
+        stdout.contains("base_url = \"http://127.0.0.1:8080/v1\""),
+        "{stdout}"
+    );
+    assert!(stdout.contains("iterations = 2"), "{stdout}");
+    assert!(stdout.contains("[agents.manager]"), "{stdout}");
+    assert!(stdout.contains("variant = \"task-driven\""), "{stdout}");
+    // Secrets are redacted, never dumped.
+    assert!(!stdout.contains("s3cret"), "{stdout}");
+    assert!(!stdout.contains("api_key"), "{stdout}");
+}
+
+#[test]
+fn print_config_honors_base_url_override_and_env_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\"]\niterations = 1\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args([
+            "run",
+            "--print-config",
+            "--base-url",
+            "http://10.9.8.7:9000/v1",
+            "--project",
+        ])
+        .arg(dir.path().join("project.toml"))
+        .env("MAD_API_KEY", "fromenv")
+        .output()
+        .expect("running mad-orchestra run --print-config");
+    assert!(
+        out.status.success(),
+        "print-config failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains("base_url = \"http://10.9.8.7:9000/v1\""),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("# (cli) model.base_url overridden by --base-url"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("# (env) model.api_key taken from $MAD_API_KEY"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("fromenv"), "{stdout}");
+}
+
+#[test]
+fn print_config_conflicts_with_dry_run() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\"]\niterations = 1\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--print-config", "--dry-run", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra run");
+    assert!(!out.status.success(), "expected a conflict failure");
+}
+
+#[test]
 fn dry_run_prints_model_chain_and_exits_zero() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(

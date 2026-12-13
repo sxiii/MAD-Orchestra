@@ -495,6 +495,25 @@ are listed at the bottom.
       `auto_vacuum_without_db_warns_with_hint` /
       `fresh_project_without_maintenance_config_is_silent` (2026-12-13)
 
+- [x] `db prune` guard: a cutoff reaching the `state` table's `iteration`
+  anchor is refused without `--force` (new `Db::state_iteration`; `--force`
+  rejected for non-prune actions); CLI test
+  `prune_below_state_anchor_requires_force` (2026-12-13)
+- [x] `notes --stats` — per-recipient note counts + newest-note iteration
+  (pure `notes_stats` helper, most-notes-first; ignores pagination, honors
+  the other filters; conflicts with `--json`/`--markdown`); CLI tests
+  `notes_stats_counts_per_recipient` / `notes_stats_conflicts_with_json`
+  (2026-12-13)
+- [x] `run --print-config` — dump the fully resolved config (env/CLI
+  overrides applied) as TOML with secrets redacted (`api_key` skipped at the
+  serde level) and env-source comments; conflicts with `--dry-run`; CLI tests
+  `print_config_dump_resolved_toml_with_redacted_secrets` /
+  `print_config_honors_base_url_override_and_env_comments` /
+  `print_config_conflicts_with_dry_run` (2026-12-13)
+- [x] API `HEAD` support on `/health` for lightweight liveness probes
+  (`health_head`, same status as GET without a body); serve_api test
+  extended (2026-12-13)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -503,6 +522,16 @@ are listed at the bottom.
       real second hardware is available.
 
 ## New ideas (not committed)
+
+- [ ] `notes --stats --json` — machine-readable stats output for automation
+- [ ] `show --stats` — reuse the per-recipient note summary in the `show`
+  overview digest
+- [ ] API HEAD support on the read-only listings (`/runs`, `/notes`,
+  `/scores`) too, for load-balancer probes
+- [ ] `db prune --json` reports the anchor guard inputs (`state_iteration`,
+  `forced`) so cron logs can explain a refusal
+- [ ] `run --print-config` round-trip test: re-parse the dumped TOML with
+  `ProjectConfig::parse_validated`
 
 - [ ] UI: search input in the notes browser backed by `?search=`, with the
       needle preserved across Prev/Next pagination
@@ -602,8 +631,6 @@ are listed at the bottom.
 - [ ] `doctor` check: warn when `serve` would bind without a token file and
   the workspace STATE.md/PLAN.md are missing (fresh workspace + exposed bind
   is an easy misconfiguration)
-- [ ] `notes --stats` — per-recipient note counts and newest-note iteration,
-  a quick "who is talking to whom" summary for a run's db
 - [ ] `serve` per-token request rate limit (`/api/*` write endpoints) to
   bound abuse on exposed binds
 - [ ] `notes --from <agent>` — filter the note listing by author/source
@@ -616,8 +643,6 @@ are listed at the bottom.
 
 - [ ] `export --include-state` — add the per-iteration `state` rows to the
   dump (today only runs/notes/scores/token_totals are exported)
-- [ ] `run --print-config` — dump the fully resolved config (env overrides
-  applied) as TOML, for debugging monorepo/env-override setups
 
 - [ ] `doctor` check: warn when the config pins a `root` path that doesn't
   exist (db/workspace lookups would silently create dirs somewhere surprising)
@@ -625,11 +650,6 @@ are listed at the bottom.
   so callers can poll only new notes without remembering the last id
 - [ ] `run --print-notes` — print the notes that would be injected per stage
   during `--dry-run`, to sanity-check note routing without engine calls
-- [ ] API `HEAD` support on `/health` for lightweight liveness probes in load
-  balancers that dislike GET bodies
-- [ ] `db prune` guard: refuse to prune below the iteration recorded in the
-  `state` table's `iteration` key without an explicit `--force` (protects the
-  current run's anchor)
 - [ ] UI: keyboard shortcut hints (/? for a help overlay) in the dashboard
 - [ ] `serve` startup info line listing which read endpoints are enabled when
   `--read-only` lands, so operators see the mode without guessing

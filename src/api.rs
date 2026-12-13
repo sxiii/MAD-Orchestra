@@ -278,7 +278,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         ))
         .with_state(state.clone());
     let mut app = Router::new()
-        .route("/health", get(health))
+        .route("/health", get(health).head(health_head))
         .route("/runs", get(runs))
         .route("/notes", get(notes))
         .route("/scores", get(scores))
@@ -363,6 +363,18 @@ async fn health(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "running": state.runner.status().running,
     }))
+}
+
+/// `HEAD /health` — lightweight liveness probe for load balancers that
+/// dislike response bodies: same status as GET, no body.
+async fn health_head() -> (
+    StatusCode,
+    [(axum::http::header::HeaderName, &'static str); 1],
+) {
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+    )
 }
 
 /// `GET /export` — mirrors the CLI `export` JSON for remote tooling;

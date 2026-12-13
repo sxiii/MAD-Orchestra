@@ -98,6 +98,10 @@ enum Command {
         /// touching the engine or database, then exit.
         #[arg(long)]
         dry_run: bool,
+        /// Print the fully resolved config (env overrides applied, secrets
+        /// redacted) as TOML and exit, for debugging env/monorepo setups.
+        #[arg(long, conflicts_with = "dry_run")]
+        print_config: bool,
         /// Run at most N iterations (caps `chain.iterations`).
         #[arg(long)]
         max_iterations: Option<u32>,
@@ -187,6 +191,11 @@ enum Command {
         /// instead of the plain-text lines; conflicts with `--json`.
         #[arg(long, conflicts_with = "json")]
         markdown: bool,
+        /// Summarize instead of listing: per-recipient note counts and the
+        /// newest note's iteration (a "who is talking to whom" digest);
+        /// conflicts with `--json` and `--markdown`.
+        #[arg(long, conflicts_with_all = ["json", "markdown"])]
+        stats: bool,
         /// Write the `--markdown` digest or `--json` output to this file
         /// (missing parent directories are created) instead of stdout;
         /// requires `--markdown` or `--json`.
@@ -355,8 +364,10 @@ enum Command {
     /// query planner statistics, `maintain` runs the full cleanup bundle
     /// (integrity check + vacuum + analyze, then a stats summary), and
     /// `prune --older-than <n>` / `prune --keep-latest <n>` drop old rows
-    /// (`--dry-run` reports what it would drop without deleting); `--json`
-    /// emits a machine-readable object for `stats`, `maintain`, and `prune`.
+    /// (`--dry-run` reports what it would drop without deleting; a prune
+    /// below the `state` iteration anchor is refused without `--force`);
+    /// `--json` emits a machine-readable object for `stats`, `maintain`,
+    /// and `prune`.
     Db {
         /// Path to project.toml, or a workspace directory containing one.
         #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
@@ -381,6 +392,10 @@ enum Command {
         /// anything (`db prune` only).
         #[arg(long)]
         dry_run: bool,
+        /// Allow a `prune` below the iteration recorded in `state` (the
+        /// current-run anchor is protected by default; `db prune` only).
+        #[arg(long)]
+        force: bool,
     },
     /// Validate project.toml only (parse + lint; no agents/, db, or engine).
     Validate {
@@ -509,6 +524,7 @@ async fn run(cli: Cli) -> Result<()> {
             project,
             base_url,
             dry_run,
+            print_config,
             max_iterations,
             stop_on_error,
             benchmark,
@@ -516,6 +532,8 @@ async fn run(cli: Cli) -> Result<()> {
         } => {
             if dry_run {
                 cmd_dry_run(&project, base_url.as_deref())
+            } else if print_config {
+                cmd_print_config(&project, base_url.as_deref())
             } else {
                 cmd_run(&project, base_url, max_iterations, stop_on_error, benchmark).await
             }
@@ -554,6 +572,7 @@ async fn run(cli: Cli) -> Result<()> {
             json,
             total,
             markdown,
+            stats,
             out,
         } => cmd_notes(
             &project,
@@ -570,6 +589,7 @@ async fn run(cli: Cli) -> Result<()> {
                 json,
                 total,
                 markdown,
+                stats,
                 out,
             },
         ),
@@ -671,7 +691,16 @@ async fn run(cli: Cli) -> Result<()> {
             older_than,
             keep_latest,
             dry_run,
-        } => cmd_db(&project, action, json, older_than, keep_latest, dry_run),
+            force,
+        } => cmd_db(
+            &project,
+            action,
+            json,
+            older_than,
+            keep_latest,
+            dry_run,
+            force,
+        ),
         Command::Validate {
             project,
             json,
@@ -751,6 +780,28 @@ fn project_dir_fallback(project: &Path) -> PathBuf {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Print the fully resolved config (`run --print-config`): project.toml with
+/// env overrides applied and validated, serialized back as TOML. Secrets
+/// (`api_key`) are redacted by the config's serde attributes. Env-derived
+/// values are noted as comments above the dump.
+fn cmd_print_config(project: &Path, base_url_override: Option<&str>) -> Result<()> {
+    use mad_orchestra::config::ProjectConfig;
+
+    let mut cfg = ProjectConfig::load(project)?;
+    if let Some(url) = base_url_override {
+        cfg.model.base_url = url.to_string();
+    }
+    cfg.validate()?;
+    for line in cfg.active_env_overrides().describe() {
+        println!("# (env) {line}");
+    }
+    if base_url_override.is_some() {
+        println!("# (cli) model.base_url overridden by --base-url");
+    }
+    print!("{}", toml::to_string(&cfg)?);
+    Ok(())
+}
+
 async fn cmd_run(
     project: &Path,
     base_url: Option<String>,
@@ -1403,6 +1454,7 @@ struct NotesArgs<'a> {
     json: bool,
     total: bool,
     markdown: bool,
+    stats: bool,
     out: Option<PathBuf>,
 }
 
@@ -1423,6 +1475,22 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
         limit: args.limit,
         offset: args.offset,
     };
+    if args.stats {
+        // Stats cover every matching note, so ignore pagination.
+        let all = db.query_notes(&NoteFilter {
+            limit: None,
+            offset: None,
+            ..filter
+        })?;
+        let stats = notes_stats(&all);
+        if stats.is_empty() {
+            println!("no notes match the filters");
+        }
+        for (to, count, newest) in stats {
+            println!("  {to}: {count} notes (newest iter {newest})");
+        }
+        return Ok(());
+    }
     let mut notes = db.query_notes(&filter)?;
     match args.sort {
         NoteSort::Id => {}
@@ -1471,6 +1539,27 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
         println!("no notes match the filters");
     }
     Ok(())
+}
+
+/// Per-recipient note summary for `notes --stats`: `(recipient, count,
+/// newest iteration)`, most notes first then alphabetical by recipient;
+/// broadcasts (empty recipient) render as `team`.
+fn notes_stats(notes: &[mad_orchestra::db::StoredNote]) -> Vec<(String, u64, u32)> {
+    use std::collections::BTreeMap;
+    let mut map: BTreeMap<String, (u64, u32)> = BTreeMap::new();
+    for n in notes {
+        let to = if n.to_role.is_empty() {
+            "team".to_string()
+        } else {
+            n.to_role.clone()
+        };
+        let entry = map.entry(to).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 = entry.1.max(n.iteration);
+    }
+    let mut out: Vec<(String, u64, u32)> = map.into_iter().map(|(k, (c, m))| (k, c, m)).collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    out
 }
 
 /// Render notes as a Markdown digest: a heading, then one `## Iteration N`
@@ -1822,6 +1911,7 @@ fn cmd_db(
     older_than: Option<u32>,
     keep_latest: Option<u32>,
     dry_run: bool,
+    force: bool,
 ) -> Result<()> {
     if json
         && action != DbAction::Stats
@@ -1842,6 +1932,9 @@ fn cmd_db(
     if action != DbAction::Prune && dry_run {
         anyhow::bail!("--dry-run is only supported for `db prune`");
     }
+    if action != DbAction::Prune && force {
+        anyhow::bail!("--force is only supported for `db prune`");
+    }
     let db_path = db_path_for(project)?;
     let db = mad_orchestra::Db::open(&db_path)?;
     match action {
@@ -1858,6 +1951,21 @@ fn cmd_db(
                 let before = older_than.expect("validated above");
                 (before, format!("iteration < {before}"))
             };
+            if !dry_run {
+                // Protect the current-run anchor: a prune reaching the
+                // iteration recorded in `state` would drop the data the run
+                // is anchored to; require an explicit --force.
+                if !force {
+                    if let Some(anchor) = db.state_iteration()? {
+                        if cutoff <= anchor {
+                            anyhow::bail!(
+                                "refusing to prune iteration < {cutoff}: the state anchor \
+                                 is iteration {anchor} (pass --force to override)"
+                            );
+                        }
+                    }
+                }
+            }
             if dry_run {
                 let (runs, notes, scores) = db.count_older_than(cutoff)?;
                 if json {

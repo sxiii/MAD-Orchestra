@@ -140,8 +140,10 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   listing (chronological by default); `--json` emits a machine-readable array,
   or `{"total": N, "items": [...]}` with `--total` for paging consumers;
   `--markdown` renders a review-friendly digest grouped by iteration;
-  `--out <file>` writes the `--markdown` digest or the `--json` output to a
-  file instead of stdout (creating missing parent dirs).
+  `--stats` summarizes instead of listing (per-recipient note counts and
+  newest note's iteration); `--out <file>` writes the `--markdown` digest or
+  the `--json` output to a file instead of stdout (creating missing parent
+  dirs).
 - **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
   by `--role`, `--iteration`, `--failed`, `--since`, `--until` (inclusive
   upper bound), `--search` (summary/error
@@ -168,7 +170,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   bash/zsh/fish completion script.
 - **Dry run** — `mad-orchestra run --dry-run` prints the resolved chain,
   agents, variants, and node assignments without touching the engine or
-  database; useful for CI and config debugging.
+  database; useful for CI and config debugging. `run --print-config` dumps
+  the fully resolved config (env/CLI overrides applied, `api_key` redacted)
+  as TOML for debugging env/monorepo setups.
 - **DB maintenance** — `mad-orchestra db vacuum` reclaims free pages (reports
   file size before/after); `mad-orchestra db integrity-check` runs SQLite's
   `PRAGMA integrity_check` and exits non-zero if the database is unhealthy;
@@ -181,7 +185,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   machine-readable bundle summary for cron jobs); `mad-orchestra db prune`
   caps db growth with either `--older-than <n>` (drop iterations `< n`) or
   `--keep-latest <n>` (keep only the newest `n` iterations present)
-  (`--dry-run` reports what it would drop without deleting; `--json` emits a
+  (`--dry-run` reports what it would drop without deleting; a prune reaching
+  the iteration recorded in `state` is refused unless `--force` is given;
+  `--json` emits a
   machine-readable `{"older_than", "keep_latest", "cutoff", "dry_run",
   "pruned": {...}}` object for cron/automation). `[maintenance] auto_vacuum_mb = <n>` additionally vacuums
   automatically after `run` when the db file grew past the threshold.
@@ -405,7 +411,7 @@ The non-obvious cases:
 | `doctor --engine-timeout` | the value is outside 1..=3600 (parse error) |
 | `db integrity-check` | `PRAGMA integrity_check` reports problems |
 | `db maintain` | the integrity check fails (bundle aborts before vacuum) |
-| `db prune` | the required `--older-than`/`--keep-latest` is missing or the action flags conflict |
+| `db prune` | the required `--older-than`/`--keep-latest` is missing, the action flags conflict, or the cutoff reaches the `state` iteration anchor without `--force` |
 | `serve` | the requested address/port cannot be bound, a `--token-file` is missing/empty, or `--port-file`/`--pid-file` is unwritable |
 | `export` | `--generated-at` is not RFC 3339 UTC, the iteration window is inverted, or section/range flags conflict |
 | `run` | the config or engine setup fails before any stage runs (stage failures themselves are recorded in the db and the run still exits 0 — even with `--stop-on-error`, which only halts the chain early) |

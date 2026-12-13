@@ -63,6 +63,59 @@ fn notes_cmd(dir: &std::path::Path, extra: &[&str]) -> String {
 }
 
 #[test]
+fn notes_stats_counts_per_recipient() {
+    let dir = scaffold();
+    // More notes to developer in iteration 2 so counts are not uniform.
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    db.insert_notes(
+        2,
+        "manager",
+        &[Note {
+            to: "developer".into(),
+            body: "again".into(),
+        }],
+    )
+    .unwrap();
+    drop(db);
+
+    let stdout = notes_cmd(dir.path(), &["--stats"]);
+    assert!(
+        stdout.contains("developer: 2 notes (newest iter 2)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("manager: 1 notes (newest iter 2)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("team: 1 notes (newest iter 1)"), "{stdout}");
+    // Most-notes-first ordering: developer before manager before team.
+    let pos = |s: &str| stdout.find(s).unwrap();
+    assert!(pos("developer:") < pos("manager:"));
+    assert!(pos("manager:") < pos("team:"));
+
+    // Filters narrow the stats too (author-only notes: two to developer,
+    // one broadcast; nothing authored *to* manager is in this set).
+    let stdout = notes_cmd(dir.path(), &["--stats", "--from", "manager"]);
+    assert!(
+        stdout.contains("developer: 2 notes (newest iter 2)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("team: 1 notes (newest iter 1)"), "{stdout}");
+    assert!(!stdout.contains("manager:"), "{stdout}");
+}
+
+#[test]
+fn notes_stats_conflicts_with_json() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["notes", "--stats", "--json", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra notes");
+    assert!(!out.status.success(), "expected a conflict failure");
+}
+
+#[test]
 fn notes_until_bounds_iteration_window() {
     let dir = scaffold();
 

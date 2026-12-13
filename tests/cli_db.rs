@@ -449,6 +449,55 @@ fn maintain_json_reports_machine_readable_bundle() {
 }
 
 #[test]
+fn prune_below_state_anchor_requires_force() {
+    let dir = scaffold();
+    // Anchor the pipeline at iteration 2, keep an iteration-3 row behind it.
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let ok = AgentResult {
+        summary: "s".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(3, 0, "manager", None, Ok(&ok), None).unwrap();
+    db.set_state("iteration", "2").unwrap();
+    drop(db);
+
+    // Pruning below the anchor is refused with a hint...
+    let out = db_cmd_extra(dir.path(), "prune", &["--older-than", "2"]);
+    assert!(!out.status.success(), "expected the anchor guard to refuse");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("state anchor"), "{stderr}");
+    assert!(stderr.contains("--force"), "{stderr}");
+
+    // ...and --force overrides it.
+    let out = db_cmd_extra(dir.path(), "prune", &["--older-than", "2", "--force"]);
+    assert!(
+        out.status.success(),
+        "forced prune failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    assert_eq!(db.all_runs().unwrap().len(), 1, "only iter 3 survives");
+
+    // A prune strictly above the anchor is allowed without --force.
+    let out = db_cmd_extra(dir.path(), "prune", &["--older-than", "4"]);
+    assert!(
+        out.status.success(),
+        "prune above the anchor failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    assert_eq!(db.all_runs().unwrap().len(), 0);
+
+    // --force is rejected for non-prune actions.
+    let out = db_cmd_extra(dir.path(), "vacuum", &["--force"]);
+    assert!(!out.status.success());
+}
+
+#[test]
 fn unknown_action_is_rejected() {
     let dir = scaffold();
     let out = db_cmd(dir.path(), "defragment");

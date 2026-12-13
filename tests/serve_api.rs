@@ -218,6 +218,10 @@ fn serve_serves_health_runs_notes_scores_over_http() {
         .unwrap();
     assert_eq!(body["status"], "ok");
 
+    // HEAD /health is a body-less liveness probe.
+    let head = client.head(format!("{base}/health")).send().unwrap();
+    assert!(head.status().is_success());
+
     // /runs?role=manager returns just the manager run.
     let body: serde_json::Value = client
         .get(format!("{base}/runs?role=manager"))

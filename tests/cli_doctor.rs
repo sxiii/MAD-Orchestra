@@ -1,0 +1,144 @@
+//! CLI tests: `mad-orchestra doctor` as a subprocess — check-list exit codes,
+//! the `--json` report shape, and `--strict` CI gating. All tests run with
+//! `--no-engine` (or a port nothing listens on), so no engine is needed.
+
+use std::{path::Path, process::Command};
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+}
+
+/// A fully healthy project: valid config + a manager agent with a non-blank
+/// AGENT.md and one non-blank variant. No db yet (that's fine per doctor).
+fn healthy_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    write_base_config(
+        dir.path(),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\"]\niterations = 1\n",
+    );
+    write_agent(dir.path(), "manager", "Runs the chain.", "Default variant.");
+    dir
+}
+
+fn write_base_config(dir: &Path, chain_extra: &str) {
+    std::fs::write(dir.join("project.toml"), chain_extra).unwrap();
+}
+
+fn write_agent(dir: &Path, role: &str, agent_md: &str, variant: &str) {
+    let agent_dir = dir.join("agents").join(role);
+    std::fs::create_dir_all(agent_dir.join("variants")).unwrap();
+    std::fs::write(agent_dir.join("AGENT.md"), agent_md).unwrap();
+    std::fs::write(agent_dir.join("variants").join("default.md"), variant).unwrap();
+}
+
+fn doctor_output(dir: &Path, extra: &[&str]) -> std::process::Output {
+    let mut cmd = bin();
+    cmd.args(["doctor", "--no-engine"]);
+    for a in extra {
+        cmd.arg(a);
+    }
+    cmd.arg("--project").arg(dir.join("project.toml"));
+    cmd.output().expect("running mad-orchestra doctor")
+}
+
+#[test]
+fn healthy_project_passes_and_skips_engine() {
+    let dir = healthy_project();
+    let out = doctor_output(dir.path(), &[]);
+    assert!(
+        out.status.success(),
+        "doctor failed on a healthy project: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("all checks passed"), "{stdout}");
+    assert!(stdout.contains("engine check skipped"), "{stdout}");
+    assert!(!stdout.contains("unreachable"), "{stdout}");
+    assert!(!stdout.contains("FAIL"), "{stdout}");
+}
+
+#[test]
+fn json_report_shape_matches_cli_contract() {
+    // manager exists but a ghost chain stage does not → exactly one warning.
+    let dir = tempfile::tempdir().unwrap();
+    write_base_config(
+        dir.path(),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\", \"ghost\"]\niterations = 1\n",
+    );
+    write_agent(dir.path(), "manager", "Runs the chain.", "Default variant.");
+
+    let out = doctor_output(dir.path(), &["--json"]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+
+    assert_eq!(v["problems"], 0);
+    assert_eq!(v["warnings"], 1);
+    assert_eq!(v["strict"], false);
+    let checks = v["checks"].as_array().unwrap();
+    // The ghost role is flagged as a warning carrying an actionable hint.
+    assert!(checks.iter().any(|c| {
+        c["severity"] == "warn"
+            && c["message"].as_str().unwrap().contains("ghost")
+            && c["fix"].as_str().is_some_and(|f| f.contains("ghost"))
+    }));
+    // Engine probe was skipped, not attempted.
+    assert!(checks.iter().any(|c| c["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("engine check skipped")));
+}
+
+#[test]
+fn strict_fails_on_warnings_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    write_base_config(
+        dir.path(),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\", \"ghost\"]\niterations = 1\n",
+    );
+    write_agent(dir.path(), "manager", "Runs the chain.", "Default variant.");
+
+    // Without --strict the warning passes...
+    assert!(doctor_output(dir.path(), &[]).status.success());
+    // ...with it, the same project fails CI-style.
+    let out = doctor_output(dir.path(), &["--strict"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("problem"), "{stderr}");
+    // --strict also reports the gated mode in the JSON report.
+    let out = doctor_output(dir.path(), &["--strict", "--json"]);
+    let v: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(out.stdout).expect("valid JSON")).unwrap();
+    assert_eq!(v["strict"], true);
+}
+
+#[test]
+fn broken_config_fails_with_error_check() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("project.toml"), "not = valid = toml").unwrap();
+    let out = doctor_output(dir.path(), &[]);
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("FAIL"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error"), "{stderr}");
+}
+
+#[test]
+fn engine_probe_warns_when_unreachable_without_no_engine() {
+    // Port 1 has nothing listening, so the probe fails fast with ECONNREFUSED.
+    // Engine trouble is a warning, never a hard failure.
+    let dir = healthy_project();
+    let out = bin()
+        .args(["doctor", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "engine trouble must not fail doctor");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("unreachable"), "{stdout}");
+    assert!(stdout.contains("all checks passed"), "{stdout}");
+}

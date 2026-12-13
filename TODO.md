@@ -392,6 +392,11 @@ are listed at the bottom.
   `resolve_shutdown_timeout_defaults_and_bounds` + subprocess tests
   `serve_shutdown_timeout_flag_accepted`,
   `serve_rejects_oversized_shutdown_timeout` (2026-12-13)
+- [x] Subprocess-level tests for the `doctor` CLI (`--json` report shape,
+  `--strict` non-zero exit on warnings, `--no-engine` probe skip, unreachable
+  engine warns but passes, broken config FAILs) — `tests/cli_doctor.rs`;
+  the `validate` half was already covered by `tests/cli_validate.rs`
+  (2026-12-13)
 
 ## Deferred (by design)
 
@@ -490,9 +495,7 @@ are listed at the bottom.
 - [ ] `serve --probe-engine` — optional startup reachability probe of the
   `[model] base_url`, logged as a warning when unreachable (surfaces a
   misconfigured engine before the first run)
-- [ ] Subprocess-level tests for the `doctor`/`validate` CLI (`--json`
-  report shape, `--strict` non-zero exit on warnings) — only unit-level
-  coverage exists today
+
 - [ ] `notes --markdown` — render the note listing as a Markdown digest for
   review-friendly sharing alongside the text/JSON outputs
 - [ ] `db backup` pre-hook — optionally run `PRAGMA wal_checkpoint(TRUNCATE)`
@@ -523,3 +526,10 @@ are listed at the bottom.
 - [ ] `doctor` check: warn when two variants of the same role have
   byte-identical content (likely copy-paste; the variants stop being a real
   choice)
+
+- [ ] `--project` also accepts a workspace directory (auto-resolve
+  `project.toml` inside it) — CLI ergonomics for monorepo-style layouts
+- [ ] `doctor --engine-timeout <secs>` — configurable engine probe timeout
+  (currently a fixed 2s constant in `check_engine_reachability`)
+- [ ] `export --include-state` — add the per-iteration `state` rows to the
+  dump (today only runs/notes/scores/token_totals are exported)

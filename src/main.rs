@@ -283,6 +283,11 @@ enum Command {
         /// which also matches summaries).
         #[arg(long, value_name = "SUBSTR")]
         failed_with_reason: Option<String>,
+        /// Keep only failed runs whose error-kind slug is this one
+        /// (`timeout`, `output`, or `engine`) — pairs with the per-run
+        /// `error_kind` field so CI can pull one failure mode directly.
+        #[arg(long, value_name = "SLUG")]
+        error_kind: Option<String>,
         /// Keep only runs whose total token usage (prompt + completion)
         /// exceeds this bound (SQL-side, strictly greater).
         #[arg(long, value_name = "N")]
@@ -415,6 +420,11 @@ enum Command {
         /// with `--tokens-only`, `--notes-only`, and `--scores-only`.
         #[arg(long, conflicts_with_all = ["tokens_only", "notes_only", "scores_only"])]
         runs_only: bool,
+        /// Keep only failed runs in the `runs` section (terminal failures;
+        /// notes/scores/token totals are untouched) — CLI parity for the
+        /// triage query CI does with jq today.
+        #[arg(long)]
+        failed_only: bool,
         /// Dump just the `scores` section (drops runs and notes); conflicts
         /// with `--tokens-only`, `--notes-only`, and `--runs-only`.
         #[arg(long, conflicts_with_all = ["tokens_only", "notes_only", "runs_only"])]
@@ -761,6 +771,7 @@ async fn run(cli: Cli) -> Result<()> {
             sort,
             search,
             failed_with_reason,
+            error_kind,
             tokens_gt,
             tokens_lt,
             limit,
@@ -782,6 +793,7 @@ async fn run(cli: Cli) -> Result<()> {
                 sort,
                 search: search.as_deref(),
                 failed_with_reason: failed_with_reason.as_deref(),
+                error_kind: error_kind.as_deref(),
                 tokens_gt,
                 tokens_lt,
                 limit,
@@ -839,6 +851,7 @@ async fn run(cli: Cli) -> Result<()> {
             tokens_only,
             notes_only,
             runs_only,
+            failed_only,
             scores_only,
             schema_only,
             include_state,
@@ -856,6 +869,7 @@ async fn run(cli: Cli) -> Result<()> {
             tokens_only,
             notes_only,
             runs_only,
+            failed_only,
             scores_only,
             schema_only,
             include_state,
@@ -1935,6 +1949,7 @@ struct RunsArgs<'a> {
     sort: RunSort,
     search: Option<&'a str>,
     failed_with_reason: Option<&'a str>,
+    error_kind: Option<&'a str>,
     tokens_gt: Option<u64>,
     tokens_lt: Option<u64>,
     limit: Option<usize>,
@@ -1950,6 +1965,12 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
     use mad_orchestra::db::RunFilter;
 
     ensure_iteration_window(args.since, args.until)?;
+    if let Some(kind) = args.error_kind {
+        anyhow::ensure!(
+            matches!(kind, "timeout" | "output" | "engine"),
+            "--error-kind must be one of timeout/output/engine, got `{kind}`"
+        );
+    }
     let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
     let filter = RunFilter {
         role: args.role,
@@ -1960,6 +1981,7 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
         until: args.until,
         search: args.search,
         failed_with_reason: args.failed_with_reason,
+        error_kind: args.error_kind,
         tokens_gt: args.tokens_gt,
         tokens_lt: args.tokens_lt,
         limit: args.limit,
@@ -2379,6 +2401,7 @@ struct ExportArgs<'a> {
     tokens_only: bool,
     notes_only: bool,
     runs_only: bool,
+    failed_only: bool,
     scores_only: bool,
     schema_only: bool,
     include_state: bool,
@@ -2467,6 +2490,14 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
         if let Some(obj) = value.as_object_mut() {
             for key in drop {
                 obj.remove(*key);
+            }
+        }
+    }
+    if args.failed_only {
+        // Triage dump: keep only terminal failures in the runs section.
+        if let Some(obj) = value.as_object_mut() {
+            if let Some(runs) = obj.get_mut("runs").and_then(|r| r.as_array_mut()) {
+                runs.retain(|r| r.get("ok").and_then(|ok| ok.as_bool()) == Some(false));
             }
         }
     }

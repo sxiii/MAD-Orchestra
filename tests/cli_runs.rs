@@ -97,6 +97,37 @@ fn runs_json_carries_error_kind_slug() {
 }
 
 #[test]
+fn runs_error_kind_filter_pulls_one_failure_mode() {
+    let dir = scaffold();
+
+    // The scaffold's only failure ("boom") carries the `engine` slug.
+    let stdout = runs_cmd(dir.path(), &["--json", "--error-kind", "engine"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = runs.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["role"], "developer");
+    assert_eq!(arr[0]["error_kind"], "engine");
+
+    // Other slugs match nothing in this db.
+    for slug in ["timeout", "output"] {
+        let stdout = runs_cmd(dir.path(), &["--json", "--error-kind", slug]);
+        let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert!(runs.as_array().unwrap().is_empty(), "{slug} matched");
+    }
+
+    // An unknown slug is rejected up front with a clear message.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["runs", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--error-kind", "nonsense"])
+        .output()
+        .expect("running mad-orchestra runs");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("timeout/output/engine"), "{stderr}");
+}
+
+#[test]
 fn runs_respects_filters() {
     let dir = scaffold();
 

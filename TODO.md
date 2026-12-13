@@ -6,6 +6,18 @@ are listed at the bottom.
 
 ## Done (2026-12-13)
 
+- [x] API `GET /runs/{id}` — single run by primary key (same field shape as
+      the listing plus `error_kind`), 404 with a JSON error body on miss;
+      `Db::run_by_id`; test `serve_run_detail_and_error_kind_filter`
+- [x] `runs --error-kind <slug>` filter — SQL-side failure-mode filter
+      (`RunFilter::error_kind`, precedence baked in to mirror
+      `run_error_kind`); `/runs?error_kind=` API parity; CLI rejects unknown
+      slugs up front; tests `query_runs_error_kind`,
+      `runs_error_kind_filter_pulls_one_failure_mode`, serve_api parity
+- [x] `export --failed-only` — keeps only terminal-failure runs in the
+      runs section (other sections untouched); test
+      `export_failed_only_keeps_just_failed_runs`
+
 - [x] `run --max-runtime <mins>` — wall-clock budget aborts the chain at
       iteration/stage boundaries (current stage finishes, committed state
       kept); `Pipeline::with_max_runtime` + `max_runtime_abort` report flag;
@@ -783,12 +795,6 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] API `GET /runs/{id}` — single run by primary key (404 on miss) so UI
-      detail views don't filter-and-hope
-- [ ] `runs --error-kind <slug>` filter — pair with the per-run `error_kind`
-      field so CI can pull one failure mode without jq
-- [ ] `export --failed-only` — dump just the failed runs (CLI parity for the
-      triage query CI does with jq today)
 - [ ] UI: `error_kind` badge on failed runs in the runs browser
 
 - [ ] UI: search input in the notes browser backed by `?search=`, with the
@@ -916,3 +922,10 @@ are listed at the bottom.
 - [ ] `doctor` check: warn when the workspace db directory contains more than
       one `orchestra.db*` family (two projects sharing a dir would silently
       cross-contaminate state)
+
+- [ ] `serve` `/health` should also report `pid` and `started_at` so uptime
+      probes don't need to read the pid file separately
+- [ ] `export --runs-fields <csv>` — trim per-run fields in the runs section
+      (smaller CI archives, e.g. `id,iteration,role,ok`)
+- [ ] `db backup --compress` — gzip the backup file so rotated backups of
+      large dbs stay cheap on disk

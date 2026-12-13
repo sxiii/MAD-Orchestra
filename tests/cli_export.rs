@@ -74,6 +74,43 @@ fn export_compact_is_single_line() {
 }
 
 #[test]
+fn export_failed_only_keeps_just_failed_runs() {
+    let dir = scaffold();
+    // The scaffold only seeds a note; add one ok and one failed run.
+    {
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let ok = mad_orchestra::types::AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+        db.insert_run(1, 1, "developer", None, Err("boom"), None)
+            .unwrap();
+    }
+    let stdout = export_cmd(dir.path(), &["--failed-only"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let runs = v["runs"].as_array().unwrap();
+    assert!(!runs.is_empty());
+    for r in runs {
+        assert_eq!(r["ok"], false, "only failed runs remain");
+    }
+    // Other sections are untouched.
+    assert!(v["notes"].is_array());
+    assert!(v["scores"].is_array());
+    // The full dump still has both outcomes.
+    let full: serde_json::Value = serde_json::from_str(&export_cmd(dir.path(), &[])).unwrap();
+    assert!(full["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["ok"] == true));
+}
+
+#[test]
 fn export_tokens_only_drops_bodies() {
     let dir = scaffold();
     let stdout = export_cmd(dir.path(), &["--tokens-only"]);

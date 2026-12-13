@@ -228,6 +228,9 @@ pub struct RunQuery {
     /// Case-insensitive substring of the run error message only (mirrors
     /// the CLI `runs --failed-with-reason`).
     pub failed_with_reason: Option<String>,
+    /// Failure-mode slug filter (`timeout`/`output`/`engine`; mirrors the
+    /// CLI `runs --error-kind`). An unknown slug matches nothing.
+    pub error_kind: Option<String>,
     /// Keep only runs whose total token usage exceeds this bound (strictly
     /// greater; mirrors the CLI `runs --tokens-gt`).
     pub tokens_gt: Option<u64>,
@@ -335,6 +338,7 @@ pub fn router_with_body_limit(state: Arc<ApiState>, max_body_bytes: Option<usize
     let mut app = Router::new()
         .route("/health", get(health).head(health_head))
         .route("/runs", get(runs).head(list_head))
+        .route("/runs/{id}", get(run_detail))
         .route("/notes", get(notes).head(list_head))
         .route("/scores", get(scores).head(list_head))
         .route("/export", get(export))
@@ -645,6 +649,7 @@ async fn runs(
         until: q.until,
         search: q.search.as_deref(),
         failed_with_reason: q.failed_with_reason.as_deref(),
+        error_kind: q.error_kind.as_deref(),
         tokens_gt: q.tokens_gt,
         tokens_lt: q.tokens_lt,
     };
@@ -668,6 +673,42 @@ async fn runs(
         }
     }
     Json(body)
+}
+
+/// `GET /runs/{id}` — a single run by primary key with the same field shape
+/// as the `/runs` listing (plus `error_kind`), so UI detail views don't
+/// filter-and-hope. 404 when the id does not exist.
+async fn run_detail(
+    State(state): State<std::sync::Arc<ApiState>>,
+    Path(id): Path<i64>,
+) -> axum::response::Response {
+    let run = match state.db.lock().unwrap().run_by_id(id) {
+        Ok(Some(run)) => run,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": format!("run {id} not found")})),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "id": run.id, "iteration": run.iteration, "stage": run.stage,
+            "role": run.role, "variant": run.variant, "ok": run.ok,
+            "summary": run.summary, "error": run.error,
+            "error_kind": crate::db::run_error_kind(run.ok, run.error.as_deref()),
+        })),
+    )
+        .into_response()
 }
 
 async fn notes(

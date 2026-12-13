@@ -212,6 +212,10 @@ pub struct RunFilter<'a> {
     /// Keep only runs whose total token usage is below this bound
     /// (strictly less).
     pub tokens_lt: Option<u64>,
+    /// Keep only runs whose [`run_error_kind`] slug is one of
+    /// `timeout`/`output`/`engine` (failure modes only; SQL-side, so
+    /// `--limit` applies after the filter).
+    pub error_kind: Option<&'a str>,
 }
 
 /// WHERE-clause builder shared by [`Db::query_runs`] and
@@ -271,6 +275,22 @@ fn run_conds(filter: &RunFilter<'_>) -> (Vec<String>, Vec<String>) {
     if let Some(lt) = filter.tokens_lt {
         conds.push(format!("{token_sum} < CAST(? AS INTEGER)"));
         params.push(lt.to_string());
+    }
+    // Failure-mode slug filter, mirroring `run_error_kind` exactly: LIKE is
+    // ASCII-case-insensitive in SQLite, matching the Rust `to_ascii_lowercase`
+    // check, and the precedence (timeout > output > engine) is baked in.
+    if let Some(kind) = filter.error_kind {
+        let timeout = "(error LIKE '%timeout%' OR error LIKE '%timed out%')";
+        let output = "error LIKE '%bad agent output%'";
+        let cond = match kind {
+            "timeout" => format!("(ok = 0 AND {timeout})"),
+            "output" => format!("(ok = 0 AND NOT {timeout} AND {output})"),
+            "engine" => format!("(ok = 0 AND NOT {timeout} AND NOT {output})"),
+            // Unknown slug: match nothing rather than error, so API callers
+            // get an empty list; the CLI validates up front.
+            _ => "1=0".to_string(),
+        };
+        conds.push(cond);
     }
     (conds, params)
 }
@@ -817,6 +837,34 @@ impl Db {
             .filter_map(Result::ok)
             .collect();
         Ok(rows)
+    }
+
+    /// Single run by primary key — `None` when the id does not exist.
+    pub fn run_by_id(&self, id: i64) -> Result<Option<Run>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, iteration, stage, role, variant, ok, summary, error,
+                                prompt_tokens, completion_tokens
+                         FROM runs WHERE id = ?",
+            )
+            .context("preparing run_by_id")?;
+        stmt.query_row([id], |r| {
+            Ok(Run {
+                id: r.get(0)?,
+                iteration: r.get(1)?,
+                stage: r.get(2)?,
+                role: r.get(3)?,
+                variant: r.get(4)?,
+                ok: r.get::<_, bool>(5)?,
+                summary: r.get(6)?,
+                error: r.get(7)?,
+                prompt_tokens: r.get(8)?,
+                completion_tokens: r.get(9)?,
+            })
+        })
+        .optional()
+        .context("querying run_by_id")
     }
 
     /// Filtered score listing (read-only). Newest first, same pagination
@@ -2546,6 +2594,53 @@ mod tests {
             })
             .unwrap();
         assert!(wild.is_empty());
+    }
+
+    #[test]
+    fn query_runs_error_kind() {
+        let db = Db::open_memory().unwrap();
+        db.insert_run(1, 0, "manager", None, Ok(&run_result("ok")), None)
+            .unwrap();
+        db.insert_run(1, 1, "developer", None, Err("engine unreachable"), None)
+            .unwrap();
+        db.insert_run(1, 2, "tester", None, Err("bad agent output"), None)
+            .unwrap();
+        db.insert_run(1, 3, "deployer", None, Err("request timed out"), None)
+            .unwrap();
+
+        let hits = |kind: &str| {
+            db.query_runs(&RunFilter {
+                error_kind: Some(kind),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        // SQL-side classification mirrors `run_error_kind` exactly.
+        let timeout = hits("timeout");
+        assert_eq!(timeout.len(), 1);
+        assert_eq!(timeout[0].role, "deployer");
+        let output = hits("output");
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0].role, "tester");
+        let engine = hits("engine");
+        assert_eq!(engine.len(), 1);
+        assert_eq!(engine[0].role, "developer");
+        // Successes never match any failure-mode slug.
+        let all_kinds: usize = ["timeout", "output", "engine"]
+            .iter()
+            .map(|k| hits(k).len())
+            .sum();
+        assert_eq!(all_kinds, 3);
+        // An unknown slug matches nothing rather than erroring.
+        assert!(hits("nonsense").is_empty());
+        // count_runs agrees with the listing (shared WHERE builder).
+        let count = db
+            .count_runs(&RunFilter {
+                error_kind: Some("engine"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]

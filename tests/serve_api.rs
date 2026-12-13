@@ -175,6 +175,83 @@ fn serve_serves_built_site_at_root() {
 }
 
 #[test]
+fn serve_run_detail_and_error_kind_filter() {
+    let dir = tempfile::tempdir().unwrap();
+    seeded_db(dir.path());
+    let project = dir.path().join("project.toml");
+    let addr = format!("127.0.0.1:{}", free_port());
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let base = format!("http://{addr}");
+    rt.spawn(async move {
+        api::serve(&project, &addr, None, None, None, None, None)
+            .await
+            .expect("api::serve");
+    });
+
+    let client = reqwest::blocking::Client::new();
+    for _ in 0..200 {
+        if client
+            .get(format!("{base}/health"))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    // GET /runs/1 — the seeded ok run, same field shape as the listing.
+    let res = client.get(format!("{base}/runs/1")).send().unwrap();
+    assert_eq!(res.status(), 200);
+    let body: serde_json::Value = res.json().unwrap();
+    assert_eq!(body["id"], 1);
+    assert_eq!(body["role"], "manager");
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["error_kind"], serde_json::Value::Null);
+
+    // GET /runs/2 — the seeded failure carries the engine slug.
+    let body: serde_json::Value = client
+        .get(format!("{base}/runs/2"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["role"], "developer");
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["error_kind"], "engine");
+
+    // Unknown ids 404 with a JSON error body.
+    let res = client.get(format!("{base}/runs/99")).send().unwrap();
+    assert_eq!(res.status(), 404);
+    let body: serde_json::Value = res.json().unwrap();
+    assert!(body["error"].as_str().unwrap().contains("99"));
+
+    // ?error_kind= parity with the CLI filter.
+    let body: serde_json::Value = client
+        .get(format!("{base}/runs?error_kind=engine"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let runs = body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["role"], "developer");
+
+    // An unknown slug matches nothing (no error).
+    let body: serde_json::Value = client
+        .get(format!("{base}/runs?error_kind=nonsense"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert!(body["runs"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn serve_serves_health_runs_notes_scores_over_http() {
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());

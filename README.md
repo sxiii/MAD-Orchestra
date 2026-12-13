@@ -26,12 +26,12 @@ OpenAI-compatible endpoint) — resetting the context between every agent run.
   parser fallback; configurable retries; optional SSE streaming; remote
   engine nodes; env overrides (`MAD_BASE_URL` / `MAD_API_KEY` /
   `MAD_NODE_<NAME>_URL`).
-- **HTTP API + embedded UI** — read-only endpoints (`/runs`, `/notes`,
-  `/scores`, `/export`), a control API (`POST /api/run`, config/agents
+- **HTTP API + embedded UI** — read-only endpoints (`/runs`, `/runs/{id}`,
+  `/notes`, `/scores`, `/export`), a control API (`POST /api/run`, config/agents
   editors, db maintenance, token-gated), and a Leptos control-center UI.
 - **CLI inspection** — `show`, `runs`, `notes`, `scores` (filters, sorting,
-  `--json` / `--markdown` / `--stats`), `export` (section/range filters,
-  reproducible stamps), `db` maintenance (`vacuum` / `prune` / `stats` /
+  `--json` / `--markdown` / `--stats`), `export` (section/range/failed-only
+  filters, reproducible stamps), `db` maintenance (`vacuum` / `prune` / `stats` /
   `maintain`), `doctor` / `validate` preflight checks.
 - **Ops-friendly** — `--dry-run`, `--print-config`, `--quiet`, `--json-logs`,
   `run --json-summary <file|->` CI artifacts (stdout with `-`),

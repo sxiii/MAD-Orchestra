@@ -206,6 +206,24 @@ pub fn doctor_with_engine_timeout(
         );
     }
 
+    if let Some(root) = &cfg.root {
+        if !workspace.exists() {
+            checks.push(
+                Check::warn(format!(
+                    "[root] = \"{}\" points at {} which does not exist — db \
+                     and workspace lookups would silently create it \
+                     somewhere surprising",
+                    root.display(),
+                    workspace.display()
+                ))
+                .with_fix(format!(
+                    "fix the [root] path, or create the directory {}",
+                    workspace.display()
+                )),
+            );
+        }
+    }
+
     let db_path = workspace.join("orchestra.db");
     if db_path.exists() {
         match crate::Db::open(&db_path) {
@@ -379,6 +397,18 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
                  to 1, so engine errors would never be retried",
             )
             .with_fix("set [retry] attempts to the intended value (e.g. attempts = 2)"),
+        );
+    }
+    if cfg.context.note_ttl_iterations == Some(0) {
+        checks.push(
+            Check::warn(
+                "[context] note_ttl_iterations = 0 — every note goes stale \
+                 immediately, so prompts would silently drop all notes",
+            )
+            .with_fix(
+                "remove the `[context] note_ttl_iterations` line to keep all \
+                 notes, or set it to the intended TTL",
+            ),
         );
     }
     if let Some(n) = cfg.warn_large_iterations() {
@@ -1093,6 +1123,101 @@ stages = ["manager"]
             !checks
                 .iter()
                 .any(|c| c.message.contains("empty prompt variant files")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn note_ttl_zero_warns_with_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        std::fs::write(
+            dir.path().join("project.toml"),
+            format!(
+                "{}\n[context]\nnote_ttl_iterations = 0\n",
+                std::fs::read_to_string(dir.path().join("project.toml")).unwrap()
+            ),
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let c = checks
+            .iter()
+            .find(|c| c.message.contains("note_ttl_iterations = 0"))
+            .expect("note-ttl warning");
+        assert_eq!(c.severity, Severity::Warn);
+        assert!(
+            c.fix
+                .as_deref()
+                .is_some_and(|f| f.contains("note_ttl_iterations")),
+            "{c:?}"
+        );
+        // And `validate` shares the same lint check.
+        let v = validate(&dir.path().join("project.toml")).unwrap();
+        assert!(v
+            .iter()
+            .any(|c| c.message.contains("note_ttl_iterations = 0")));
+    }
+
+    #[test]
+    fn note_ttl_positive_is_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        std::fs::write(
+            dir.path().join("project.toml"),
+            format!(
+                "{}\n[context]\nnote_ttl_iterations = 4\n",
+                std::fs::read_to_string(dir.path().join("project.toml")).unwrap()
+            ),
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.message.contains("note_ttl")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn missing_root_dir_warns_with_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        // Point [root] at a directory that doesn't exist (top-level key, so
+        // it must go before any table header).
+        let cfg = std::fs::read_to_string(dir.path().join("project.toml")).unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            format!("root = \"missing-workspace\"\n{cfg}"),
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let c = checks
+            .iter()
+            .find(|c| c.message.contains("[root]"))
+            .expect("missing-root warning");
+        assert_eq!(c.severity, Severity::Warn);
+        assert!(
+            c.fix
+                .as_deref()
+                .is_some_and(|f| f.contains("missing-workspace")),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn existing_root_dir_is_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let cfg = std::fs::read_to_string(dir.path().join("project.toml")).unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            format!("root = \"ws\"\n{cfg}"),
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.message.contains("[root]")),
             "{checks:?}"
         );
     }

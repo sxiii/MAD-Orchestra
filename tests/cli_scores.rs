@@ -307,3 +307,43 @@ fn scores_stats_honors_filters_and_conflicts_with_total() {
         "--stats should conflict with --total"
     );
 }
+
+#[test]
+fn scores_markdown_renders_iteration_sections() {
+    let dir = scaffold();
+    // Default sort is id (newest first), so iteration 2 comes before 1.
+    let stdout = scores_cmd(dir.path(), &["--markdown"]);
+    assert!(stdout.starts_with("# Scores\n"), "{stdout}");
+    let i2 = stdout.find("## Iteration 2").expect("iteration 2 section");
+    let i1 = stdout.find("## Iteration 1").expect("iteration 1 section");
+    assert!(i2 < i1, "newest iteration first: {stdout}");
+    let section = &stdout[i2..i1];
+    assert!(
+        section.contains("**manager**: 0.90"),
+        "score rendered as a bullet: {section}"
+    );
+}
+
+#[test]
+fn scores_markdown_empty_lists_a_placeholder() {
+    let dir = scaffold();
+    let stdout = scores_cmd(dir.path(), &["--markdown", "--role", "ghost"]);
+    assert!(
+        stdout.contains("_No scores match the filters._"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn scores_markdown_conflicts_with_json_and_stats() {
+    let dir = scaffold();
+    for extra in [["--markdown", "--json"], ["--markdown", "--stats"]] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+            .args(["scores", "--project"])
+            .arg(dir.path().join("project.toml"))
+            .args(extra)
+            .output()
+            .expect("running mad-orchestra scores");
+        assert!(!out.status.success(), "{extra:?} should conflict");
+    }
+}

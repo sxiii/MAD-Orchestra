@@ -550,6 +550,22 @@ are listed at the bottom.
   `distinct_and_blank_variants_are_not_reported_as_duplicates`,
   `duplicate_variants_of_role_outside_chain_are_not_reported` (2026-12-13)
 
+- [x] `doctor` check: warn when `[context] note_ttl_iterations` is 0 — every
+  note goes stale immediately, so prompts would silently drop all notes
+  (likely typo, like the `[retry] attempts` guard); warning carries a fix
+  hint, shared with `validate` via `lint_checks`; unit tests
+  `note_ttl_zero_warns_with_hint` / `note_ttl_positive_is_silent` (2026-12-13)
+- [x] `doctor` check: warn when the config pins a `root` path that doesn't
+  exist (db/workspace lookups would silently create it somewhere
+  surprising); warning carries a fix hint; unit tests
+  `missing_root_dir_warns_with_hint` / `existing_root_dir_is_silent` (2026-12-13)
+- [x] `scores --markdown` — Markdown digest of the score listing, mirroring
+  `notes --markdown` (heading, `## Iteration N` sections, one bullet per
+  score); conflicts with `--json`/`--stats`; pure `scores_markdown` helper;
+  CLI tests `scores_markdown_renders_iteration_sections` /
+  `scores_markdown_empty_lists_a_placeholder` /
+  `scores_markdown_conflicts_with_json_and_stats` (2026-12-13)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -669,8 +685,6 @@ are listed at the bottom.
 - [ ] `export --include-state` — add the per-iteration `state` rows to the
   dump (today only runs/notes/scores/token_totals are exported)
 
-- [ ] `doctor` check: warn when the config pins a `root` path that doesn't
-  exist (db/workspace lookups would silently create dirs somewhere surprising)
 - [ ] `notes --since-unread`-style marker — track the newest note id in state
   so callers can poll only new notes without remembering the last id
 - [ ] `run --print-notes` — print the notes that would be injected per stage
@@ -685,13 +699,18 @@ are listed at the bottom.
   scores/token sections) next to the JSON dump
 - [ ] `db backup --verify` — run `integrity_check` against the written copy
   and fail on a corrupt backup
-- [ ] `scores --markdown` — Markdown digest of the score listing, mirroring
-  `notes --markdown` (iteration sections, one bullet per score)
-- [ ] API `/scores?stats=true` — machine-readable per-role score digest on
-  the HTTP API, parity with the new CLI `scores --stats`
-- [ ] `doctor` check: warn when `[context] note_ttl_iterations` is 0 — every
-  note goes stale immediately, so prompts would silently drop all notes
-  (likely typo, like the `[retry] attempts` guard)
 - [ ] `runs --stats` — per-role run digest (run count, failures, total
   tokens, newest iteration), completing the `--stats` family with
   `notes`/`scores`
+
+- [ ] `runs --markdown` — Markdown digest of the runs listing, mirroring the
+  notes/scores digests (iteration sections, one bullet per run with status)
+- [ ] `export --state-only` — cheap dump of just the per-iteration `state`
+  rows (pairs with the planned `--include-state`)
+- [ ] `doctor` check: warn when the db's max stored iteration is below
+  `chain.iterations` while STATE.md claims a later iteration (crashed-run
+  residue that `run --resume` would misjudge)
+- [ ] API `/scores?stats=true` — machine-readable per-role score digest on
+  the HTTP API, parity with the CLI `scores --stats`
+- [ ] `serve --reload-token` — re-read `--token-file` on SIGHUP so the
+  control token can be rotated without restarting an active serve

@@ -290,6 +290,10 @@ enum Command {
         /// match count for paging consumers.
         #[arg(long)]
         total: bool,
+        /// Markdown digest (iteration sections, one bullet per score,
+        /// mirroring `notes --markdown`).
+        #[arg(long, conflicts_with_all = ["json", "stats"])]
+        markdown: bool,
         /// Per-role digest: latest/best/average score and the iteration
         /// count (ignores `--limit`/`--offset`, mirrors `notes --stats`).
         #[arg(long, conflicts_with = "total")]
@@ -643,6 +647,7 @@ async fn run(cli: Cli) -> Result<()> {
             offset,
             json,
             total,
+            markdown,
             stats,
         } => cmd_scores(
             &project,
@@ -657,6 +662,7 @@ async fn run(cli: Cli) -> Result<()> {
                 offset,
                 json,
                 total,
+                markdown,
                 stats,
             },
         ),
@@ -1621,6 +1627,7 @@ struct ScoresArgs<'a> {
     offset: Option<usize>,
     json: bool,
     total: bool,
+    markdown: bool,
     stats: bool,
 }
 
@@ -1690,6 +1697,10 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
         }
         return Ok(());
     }
+    if args.markdown {
+        print!("{}", scores_markdown(&scores));
+        return Ok(());
+    }
     for s in &scores {
         println!(
             "  #{} iter{} {} score: {:.2}",
@@ -1700,6 +1711,27 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
         println!("no scores match the filters");
     }
     Ok(())
+}
+
+/// Markdown digest for `scores --markdown`: a heading, then one
+/// `## Iteration N` section per iteration (in the order the scores were
+/// given) with one bullet per score. Mirrors [`notes_markdown`].
+fn scores_markdown(scores: &[mad_orchestra::db::Score]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("# Scores\n\n");
+    if scores.is_empty() {
+        out.push_str("_No scores match the filters._\n");
+        return out;
+    }
+    let mut current: Option<u32> = None;
+    for s in scores {
+        if current != Some(s.iteration) {
+            let _ = writeln!(out, "## Iteration {}\n", s.iteration);
+            current = Some(s.iteration);
+        }
+        let _ = writeln!(out, "- `#{}` **{}**: {:.2}", s.id, s.role, s.score);
+    }
+    out
 }
 
 /// Per-role score digest for `scores --stats`: `(role, latest score, best

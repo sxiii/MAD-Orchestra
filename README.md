@@ -161,6 +161,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   pagination); `--sort id|iteration|score` reorders the listing (newest
   first by default); `--json` emits a machine-readable array, or
   `{"total": N, "items": [...]}` with `--total` for paging consumers;
+  `--markdown` renders a review-friendly digest grouped by iteration;
   `--stats` summarizes per role instead (latest/best/average score and the
   count; `--stats --json` emits a machine-readable
   `{"stats": [{"role", "latest_score", "best_score", "average_score", "count"}]}`

@@ -160,7 +160,11 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   (with `--offset` for
   pagination); `--sort id|iteration|score` reorders the listing (newest
   first by default); `--json` emits a machine-readable array, or
-  `{"total": N, "items": [...]}` with `--total` for paging consumers.
+  `{"total": N, "items": [...]}` with `--total` for paging consumers;
+  `--stats` summarizes per role instead (latest/best/average score and the
+  count; `--stats --json` emits a machine-readable
+  `{"stats": [{"role", "latest_score", "best_score", "average_score", "count"}]}`
+  object; conflicts with `--total`).
 - **Run/score overview** — `mad-orchestra show` prints runs, notes, and
   scores, narrowed by `--role`/`--iteration`/`--since`/`--until` when given;
   scores show a trend

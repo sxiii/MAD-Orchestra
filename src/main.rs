@@ -290,6 +290,10 @@ enum Command {
         /// match count for paging consumers.
         #[arg(long)]
         total: bool,
+        /// Per-role digest: latest/best/average score and the iteration
+        /// count (ignores `--limit`/`--offset`, mirrors `notes --stats`).
+        #[arg(long, conflicts_with = "total")]
+        stats: bool,
     },
     /// Dump runs, notes, and scores as JSON (for external tooling).
     Export {
@@ -639,6 +643,7 @@ async fn run(cli: Cli) -> Result<()> {
             offset,
             json,
             total,
+            stats,
         } => cmd_scores(
             &project,
             &ScoresArgs {
@@ -652,6 +657,7 @@ async fn run(cli: Cli) -> Result<()> {
                 offset,
                 json,
                 total,
+                stats,
             },
         ),
         Command::Export {
@@ -1615,6 +1621,7 @@ struct ScoresArgs<'a> {
     offset: Option<usize>,
     json: bool,
     total: bool,
+    stats: bool,
 }
 
 fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
@@ -1630,6 +1637,34 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
         limit: args.limit,
         offset: args.offset,
     };
+    if args.stats {
+        // Stats cover every matching score, so ignore pagination.
+        let all = db.query_scores(&ScoreFilter {
+            limit: None,
+            offset: None,
+            ..filter
+        })?;
+        let stats = scores_stats(&all);
+        if args.json {
+            // Machine-readable shape for automation: per-role entries in
+            // the same order as the text output.
+            let value = serde_json::json!({
+                "stats": stats.iter().map(|(role, latest, best, avg, count)| serde_json::json!({
+                    "role": role, "latest_score": latest, "best_score": best,
+                    "average_score": avg, "count": count,
+                })).collect::<Vec<_>>(),
+            });
+            println!("{}", serde_json::to_string_pretty(&value)?);
+            return Ok(());
+        }
+        if stats.is_empty() {
+            println!("no scores match the filters");
+        }
+        for (role, latest, best, avg, count) in stats {
+            println!("  {role}: latest {latest:.2} best {best:.2} avg {avg:.2} ({count} scores)");
+        }
+        return Ok(());
+    }
     let mut scores = db.query_scores(&filter)?;
     match args.sort {
         ScoreSort::Id => {}
@@ -1665,6 +1700,38 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
         println!("no scores match the filters");
     }
     Ok(())
+}
+
+/// Per-role score digest for `scores --stats`: `(role, latest score, best
+/// score, average score, count)`, most-scored role first then alphabetical;
+/// "latest" is the score of the highest iteration (ties broken by the
+/// newest id).
+fn scores_stats(scores: &[mad_orchestra::db::Score]) -> Vec<(String, f64, f64, f64, u64)> {
+    use std::collections::BTreeMap;
+    // Per role: (sum, best, latest, count, newest (iteration, id)).
+    type Acc = (f64, f64, f64, u64, (u32, i64));
+    let mut map: BTreeMap<String, Acc> = BTreeMap::new();
+    for s in scores {
+        let entry = map
+            .entry(s.role.clone())
+            .or_insert((0.0, 0.0, 0.0, 0, (0, 0)));
+        entry.0 += s.score; // sum
+        entry.1 = entry.1.max(s.score); // best
+        entry.3 += 1; // count
+        if (s.iteration, s.id) >= entry.4 {
+            entry.4 = (s.iteration, s.id); // newest position
+            entry.2 = s.score; // latest score
+        }
+    }
+    let mut out: Vec<(String, f64, f64, f64, u64)> = map
+        .into_iter()
+        .map(|(role, (sum, best, latest, count, _))| {
+            let avg = if count > 0 { sum / count as f64 } else { 0.0 };
+            (role, latest, best, avg, count)
+        })
+        .collect();
+    out.sort_by(|a, b| b.4.cmp(&a.4).then(a.0.cmp(&b.0)));
+    out
 }
 
 /// Argument bundle for [`cmd_export`] (kept in a struct to stay under the

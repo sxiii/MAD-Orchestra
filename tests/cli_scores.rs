@@ -236,3 +236,74 @@ fn scores_search_filters_by_role_substring() {
     assert_eq!(body["total"], 2);
     assert_eq!(body["items"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn scores_stats_reports_per_role_digest() {
+    let dir = scaffold();
+
+    // Text output: most-scored role first, then alphabetical.
+    let stdout = scores_cmd(dir.path(), &["--stats"]);
+    let manager = stdout
+        .lines()
+        .find(|l| l.contains("manager:"))
+        .expect("manager stats line");
+    assert!(
+        manager.contains("latest 0.90")
+            && manager.contains("best 0.90")
+            && manager.contains("avg 0.70"),
+        "{manager}"
+    );
+    assert!(manager.contains("(2 scores)"), "{manager}");
+    let developer = stdout
+        .lines()
+        .find(|l| l.contains("developer:"))
+        .expect("developer stats line");
+    assert!(
+        developer.contains("latest 0.70") && developer.contains("(1 scores)"),
+        "{developer}"
+    );
+    assert!(
+        stdout.find("manager:").unwrap() < stdout.find("developer:").unwrap(),
+        "most-scored role first: {stdout}"
+    );
+}
+
+#[test]
+fn scores_stats_json_reports_machine_readable_digest() {
+    let dir = scaffold();
+    let stdout = scores_cmd(dir.path(), &["--stats", "--json"]);
+    let body: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    let stats = body["stats"].as_array().expect("stats array");
+    assert_eq!(stats.len(), 2);
+    assert_eq!(stats[0]["role"], "manager");
+    assert!((stats[0]["latest_score"].as_f64().unwrap() - 0.9).abs() < 1e-9);
+    assert!((stats[0]["best_score"].as_f64().unwrap() - 0.9).abs() < 1e-9);
+    assert!((stats[0]["average_score"].as_f64().unwrap() - 0.7).abs() < 1e-9);
+    assert_eq!(stats[0]["count"], 2);
+    assert_eq!(stats[1]["role"], "developer");
+    assert_eq!(stats[1]["count"], 1);
+}
+
+#[test]
+fn scores_stats_honors_filters_and_conflicts_with_total() {
+    let dir = scaffold();
+
+    // --role narrows the digest to one role.
+    let stdout = scores_cmd(dir.path(), &["--stats", "--json", "--role", "developer"]);
+    let body: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let stats = body["stats"].as_array().unwrap();
+    assert_eq!(stats.len(), 1);
+    assert_eq!(stats[0]["role"], "developer");
+
+    // --stats replaces pagination/total shape; --total is rejected with it.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["scores", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--stats", "--total"])
+        .output()
+        .expect("running mad-orchestra scores");
+    assert!(
+        !out.status.success(),
+        "--stats should conflict with --total"
+    );
+}

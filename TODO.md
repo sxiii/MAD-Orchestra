@@ -530,6 +530,25 @@ are listed at the bottom.
   a project.toml dumps to an identical body (fixed point, so the dump always
   re-parses); test `print_config_round_trips_through_parse_validated`
   (2026-12-13)
+- [x] `scores --stats` — per-role digest (latest/best/average score + count,
+  most-scored role first; pagination ignored; `--stats --json` emits
+  `{"stats": [{"role", "latest_score", "best_score", "average_score",
+  "count"}]}`; conflicts with `--total`) via pure `scores_stats` helper;
+  CLI tests `scores_stats_reports_per_role_digest` /
+  `scores_stats_json_reports_machine_readable_digest` /
+  `scores_stats_honors_filters_and_conflicts_with_total` (2026-12-13)
+- [x] `doctor` check: warn when `[retry] attempts` is below 1 — the pipeline
+  clamps to 1 (`.max(1)`), so a 0 is a typo that silently disables engine
+  retries; warning carries a fix hint, shared with `validate` via
+  `lint_checks`; unit tests `retry_zero_attempts_warns_with_hint` /
+  `retry_attempts_positive_is_silent` (2026-12-13)
+- [x] `doctor` check: warn when two variants of the same role have
+  byte-identical content (likely copy-paste; the variants stop being a real
+  choice) — `duplicate_variant_files` in doctor.rs (chain roles only,
+  blank files left to the blank check), warning carries a fix hint; unit
+  tests `duplicate_variant_files_warn_with_hint`,
+  `distinct_and_blank_variants_are_not_reported_as_duplicates`,
+  `duplicate_variants_of_role_outside_chain_are_not_reported` (2026-12-13)
 
 ## Deferred (by design)
 
@@ -542,11 +561,6 @@ are listed at the bottom.
 
 - [ ] `show --stats` — reuse the per-recipient note summary in the `show`
   overview digest
-- [ ] `scores --stats` — per-role digest (latest/best/average score and the
-  iteration count), mirroring `notes --stats`
-- [ ] `doctor` check: warn when `[retry] attempts` is below 1 (engine calls
-  would never retry; likely typo)
-
 - [ ] UI: search input in the notes browser backed by `?search=`, with the
       needle preserved across Prev/Next pagination
 - [ ] UI: search input in the runs browser backed by the new `/runs?search=`,
@@ -651,9 +665,6 @@ are listed at the bottom.
   field, mirroring `--to` (needs a check whether notes carry a source)
 - [ ] Integration test: `run --stop-on-error` actually halts the chain
   after a failing stage (only unit-level coverage today)
-- [ ] `doctor` check: warn when two variants of the same role have
-  byte-identical content (likely copy-paste; the variants stop being a real
-  choice)
 
 - [ ] `export --include-state` — add the per-iteration `state` rows to the
   dump (today only runs/notes/scores/token_totals are exported)
@@ -674,3 +685,13 @@ are listed at the bottom.
   scores/token sections) next to the JSON dump
 - [ ] `db backup --verify` — run `integrity_check` against the written copy
   and fail on a corrupt backup
+- [ ] `scores --markdown` — Markdown digest of the score listing, mirroring
+  `notes --markdown` (iteration sections, one bullet per score)
+- [ ] API `/scores?stats=true` — machine-readable per-role score digest on
+  the HTTP API, parity with the new CLI `scores --stats`
+- [ ] `doctor` check: warn when `[context] note_ttl_iterations` is 0 — every
+  note goes stale immediately, so prompts would silently drop all notes
+  (likely typo, like the `[retry] attempts` guard)
+- [ ] `runs --stats` — per-role run digest (run count, failures, total
+  tokens, newest iteration), completing the `--stats` family with
+  `notes`/`scores`

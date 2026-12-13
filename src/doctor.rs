@@ -156,6 +156,20 @@ pub fn doctor_with_engine_timeout(
                     ),
                 );
             }
+            let dupes = duplicate_variant_files(&cfg, &agents_dir);
+            if !dupes.is_empty() {
+                checks.push(
+                    Check::warn(format!(
+                        "byte-identical variant files (a real choice needs \
+                         distinct prompts): {}",
+                        dupes.join(", ")
+                    ))
+                    .with_fix(
+                        "differentiate or remove the identical variant files \
+                         listed above",
+                    ),
+                );
+            }
             let blank = chain_roles_with_blank_agent_md(&cfg, &agents_dir);
             if !blank.is_empty() {
                 checks.push(
@@ -358,6 +372,15 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
             ),
         );
     }
+    if cfg.retry.attempts < 1 {
+        checks.push(
+            Check::warn(
+                "[retry] attempts = 0 — usually a typo; the pipeline clamps it \
+                 to 1, so engine errors would never be retried",
+            )
+            .with_fix("set [retry] attempts to the intended value (e.g. attempts = 2)"),
+        );
+    }
     if let Some(n) = cfg.warn_large_iterations() {
         checks.push(
             Check::warn(format!(
@@ -483,6 +506,52 @@ fn blank_variant_files(cfg: &ProjectConfig, agents_dir: &Path) -> Vec<String> {
                     if !out.contains(&label) {
                         out.push(label);
                     }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Chain roles' variant `.md` files whose content is byte-identical to
+/// another variant of the same role — a likely copy-paste where the
+/// "choice" stops being a real one. Chain roles only (roles outside the
+/// chain never run); blank files are covered by
+/// [`blank_variant_files`], and only non-empty content is compared. Labels
+/// are `role/variants/<name>.md == <name>.md`.
+fn duplicate_variant_files(cfg: &ProjectConfig, agents_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for stage in cfg.chain.stages() {
+        for role in stage.roles() {
+            let dir = agents_dir.join(&role).join("variants");
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut files: Vec<_> = rd
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension() == Some("md".as_ref()))
+                .collect();
+            files.sort(); // stable, alphabetical output
+                          // Group file contents; keep each file name against every match.
+            let mut seen: Vec<(Vec<u8>, String)> = Vec::new();
+            for path in &files {
+                let Ok(content) = std::fs::read(path) else {
+                    continue; // unreadable → reported by the load path
+                };
+                if content.iter().all(|b| b.is_ascii_whitespace()) {
+                    continue; // blank → reported by `blank_variant_files`
+                }
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let dup = seen
+                    .iter()
+                    .find(|(c, _)| *c == content)
+                    .map(|(_, first)| format!("{role}/variants/{name} == {first}.md"));
+                if let Some(label) = dup {
+                    out.push(label);
+                }
+                if !seen.iter().any(|(c, _)| *c == content) {
+                    seen.push((content, name.to_string()));
                 }
             }
         }
@@ -1024,6 +1093,127 @@ stages = ["manager"]
             !checks
                 .iter()
                 .any(|c| c.message.contains("empty prompt variant files")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn retry_zero_attempts_warns_with_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        // RetryConfig rejects nothing at parse time; attempts = 0 is a typo
+        // the pipeline clamps to 1, so doctor flags it.
+        std::fs::write(
+            dir.path().join("project.toml"),
+            format!(
+                "{}\n[retry]\nattempts = 0\n",
+                std::fs::read_to_string(dir.path().join("project.toml")).unwrap()
+            ),
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let c = checks
+            .iter()
+            .find(|c| c.message.contains("[retry] attempts = 0"))
+            .expect("retry-attempts warning");
+        assert_eq!(c.severity, Severity::Warn);
+        assert!(
+            c.fix.as_deref().is_some_and(|f| f.contains("attempts")),
+            "{c:?}"
+        );
+        assert!(!checks.iter().any(|c| c.severity == Severity::Error));
+    }
+
+    #[test]
+    fn retry_attempts_positive_is_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("[retry] attempts")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn duplicate_variant_files_warn_with_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        std::fs::write(
+            dir.path().join("agents/manager/variants/friendly.md"),
+            "Be kind and helpful.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("agents/manager/variants/copy.md"),
+            "Be kind and helpful.\n", // byte-identical
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let c = checks
+            .iter()
+            .find(|c| c.message.contains("byte-identical variant files"))
+            .expect("duplicate-variants warning");
+        assert_eq!(c.severity, Severity::Warn);
+        assert!(c.message.contains("manager/variants/"), "{c:?}");
+        assert!(c.fix.is_some(), "{c:?}");
+        assert!(!checks.iter().any(|c| c.severity == Severity::Error));
+    }
+
+    #[test]
+    fn distinct_and_blank_variants_are_not_reported_as_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        // Distinct non-blank content: silent about duplicates.
+        std::fs::write(
+            dir.path().join("agents/manager/variants/friendly.md"),
+            "Be kind.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("agents/manager/variants/task_driven.md"),
+            "Focus on tasks.\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("byte-identical variant files")),
+            "{checks:?}"
+        );
+        // Two blank variants are the blank check's job, not the duplicate's.
+        std::fs::write(dir.path().join("agents/manager/variants/a.md"), "  \n").unwrap();
+        std::fs::write(dir.path().join("agents/manager/variants/b.md"), "\n\n").unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("byte-identical variant files")),
+            "{checks:?}"
+        );
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.message.contains("empty prompt variant files")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn duplicate_variants_of_role_outside_chain_are_not_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        std::fs::create_dir_all(dir.path().join("agents/ghost/variants")).unwrap();
+        std::fs::write(dir.path().join("agents/ghost/variants/a.md"), "Same.\n").unwrap();
+        std::fs::write(dir.path().join("agents/ghost/variants/b.md"), "Same.\n").unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("byte-identical variant files")),
             "{checks:?}"
         );
     }

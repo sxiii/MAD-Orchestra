@@ -1,0 +1,15 @@
+# Incident profile fragment
+[agents.manager]
+variant = "recovery"
+
+[agents.developer]
+variant = "hotfix"
+
+[agents.tester]
+variant = "regression"
+
+[agents.deployer]
+variant = "rollback"
+
+[agents.verifyer]
+variant = "acceptance"

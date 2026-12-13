@@ -1,0 +1,15 @@
+# CI profile fragment
+[agents.manager]
+variant = "strict-gate"
+
+[agents.developer]
+variant = "minimal-diff"
+
+[agents.tester]
+variant = "regression"
+
+[agents.verifyer]
+variant = "release-gate"
+
+[agents.scorer]
+variant = "strict"

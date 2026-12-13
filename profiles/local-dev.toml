@@ -1,0 +1,18 @@
+# Local development profile fragment
+[agents.manager]
+variant = "task-driven"
+
+[agents.developer]
+variant = "minimal-diff"
+
+[agents.tester]
+variant = "unit-first"
+
+[agents.verifyer]
+variant = "acceptance"
+
+[agents.scorer]
+variant = "loose"
+
+[agents.critic]
+variant = "design-review"

@@ -1,0 +1,21 @@
+# Release profile fragment
+[agents.manager]
+variant = "strict-gate"
+
+[agents.developer]
+variant = "refactor-safe"
+
+[agents.tester]
+variant = "regression"
+
+[agents.deployer]
+variant = "production-gated"
+
+[agents.verifyer]
+variant = "release-gate"
+
+[agents.scorer]
+variant = "strict"
+
+[agents.critic]
+variant = "pre-release"

@@ -133,6 +133,7 @@ enum Command {
         /// Write the pipeline report (iterations run, stage ok/failed/skipped
         /// counts, per-stage benchmark rows) as JSON to this file after the
         /// run — a CI artifact (missing parent directories are created).
+        /// `-` writes it to stdout instead, so it can pipe into `jq`.
         #[arg(long, value_name = "FILE")]
         json_summary: Option<PathBuf>,
     },
@@ -582,6 +583,10 @@ enum Command {
         /// misconfigured engine before the first run.
         #[arg(long)]
         probe_engine: bool,
+        /// TCP budget in seconds for the `--probe-engine` startup probe
+        /// (default 2, max 3600) — raise it for slow or remote engines.
+        #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=mad_orchestra::doctor::MAX_ENGINE_TIMEOUT_SECS))]
+        probe_engine_timeout: Option<u64>,
     },
     /// Print a shell completion script (install it per your shell's docs).
     Completions {
@@ -898,6 +903,7 @@ async fn run(cli: Cli) -> Result<()> {
             cors,
             max_body_bytes,
             probe_engine,
+            probe_engine_timeout,
             ..
         } => {
             mad_orchestra::api::serve_opts(mad_orchestra::api::ServeOpts {
@@ -911,6 +917,7 @@ async fn run(cli: Cli) -> Result<()> {
                 cors_origin: cors.as_deref(),
                 max_body_bytes,
                 probe_engine,
+                probe_engine_timeout_secs: probe_engine_timeout,
             })
             .await
         }
@@ -1054,26 +1061,41 @@ async fn cmd_run(
     .with_stop_on_error(stop_on_error)
     .with_git_snapshot(cfg.snapshot.git && !no_snapshot);
     let report = pipeline.run().await?;
-    println!(
+    // `--json-summary -` puts the JSON on stdout; the human-readable lines go
+    // to stderr so the stream stays pipeable into `jq`.
+    let summary_to_stdout = json_summary == Some(std::path::Path::new("-"));
+    let summary_line = |line: String| {
+        if summary_to_stdout {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+    };
+    summary_line(format!(
         "done: {} iterations, {} ok, {} failed, {} skipped",
         report.iterations_run, report.stages_ok, report.stages_failed, report.stages_skipped
-    );
+    ));
     if benchmark {
         for b in &report.benchmarks {
             let rate = b
                 .tok_per_sec()
                 .map(|t| format!(", {t:.1} tok/s"))
                 .unwrap_or_default();
-            println!(
+            summary_line(format!(
                 "bench: iter{} {} {}ms{rate}",
                 b.iteration, b.role, b.duration_ms
-            );
+            ));
         }
     }
     // CI artifact: dump the report as JSON before the exit-code gate, so the
-    // artifact exists even when stages failed.
+    // artifact exists even when stages failed. `-` targets stdout (pipes into
+    // `jq` without a temp artifact).
     if let Some(path) = json_summary {
-        write_json_summary(&report, path)?;
+        if summary_to_stdout {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            write_json_summary(&report, path)?;
+        }
     }
     if let Some(mb) = cfg.maintenance.auto_vacuum_mb {
         if mad_orchestra::db::auto_vacuum_if_larger(&db_path, mb.saturating_mul(1024 * 1024))? {

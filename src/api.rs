@@ -1488,6 +1488,21 @@ pub fn resolve_shutdown_timeout(secs: Option<u64>) -> Result<std::time::Duration
     Ok(std::time::Duration::from_secs(secs))
 }
 
+/// Resolve the `--probe-engine-timeout` option: `None` falls back to the
+/// default engine probe budget; values above
+/// [`crate::doctor::MAX_ENGINE_TIMEOUT_SECS`] are rejected so a typo can't
+/// stall startup on a dead engine.
+pub fn resolve_probe_engine_timeout(secs: Option<u64>) -> Result<std::time::Duration> {
+    let secs = secs.unwrap_or(crate::doctor::DEFAULT_ENGINE_TIMEOUT.as_secs());
+    if secs == 0 || secs > crate::doctor::MAX_ENGINE_TIMEOUT_SECS {
+        anyhow::bail!(
+            "--probe-engine-timeout must be between 1 and {} seconds, got {secs}",
+            crate::doctor::MAX_ENGINE_TIMEOUT_SECS
+        );
+    }
+    Ok(std::time::Duration::from_secs(secs))
+}
+
 /// Bind and serve until the process is signalled. `project` is the
 /// project.toml path; the db is resolved from it (best-effort: a broken
 /// config still serves, falling back to the db next to the project file).
@@ -1519,6 +1534,7 @@ pub async fn serve(
         cors_origin: None,
         max_body_bytes: None,
         probe_engine: false,
+        probe_engine_timeout_secs: None,
     })
     .await
 }
@@ -1549,6 +1565,9 @@ pub struct ServeOpts<'a> {
     /// outcome (`--probe-engine`); surfaces a misconfigured engine before
     /// the first run instead of failing inside the first stage.
     pub probe_engine: bool,
+    /// TCP budget in seconds for the `--probe-engine` startup probe
+    /// (`--probe-engine-timeout`); `None` falls back to the default 2s.
+    pub probe_engine_timeout_secs: Option<u64>,
 }
 
 /// [`serve`] with the full option surface, incl. the `--cors` override.
@@ -1605,15 +1624,14 @@ pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
     if opts.probe_engine {
         // Startup reachability probe (same TCP check as `doctor`); the
         // outcome is logged only — serving continues either way.
+        let probe_timeout = resolve_probe_engine_timeout(opts.probe_engine_timeout_secs)?;
         match model_base_url.as_deref() {
-            Some(url) => {
-                match probe_engine_reachability(url, crate::doctor::DEFAULT_ENGINE_TIMEOUT) {
-                    Ok(addr) => tracing::info!("engine {addr} reachable (--probe-engine)"),
-                    Err(e) => {
-                        tracing::warn!("engine unreachable at startup (--probe-engine): {e:#}")
-                    }
+            Some(url) => match probe_engine_reachability(url, probe_timeout) {
+                Ok(addr) => tracing::info!("engine {addr} reachable (--probe-engine)"),
+                Err(e) => {
+                    tracing::warn!("engine unreachable at startup (--probe-engine): {e:#}")
                 }
-            }
+            },
             None => tracing::warn!("--probe-engine: config unavailable, engine not probed"),
         }
     }
@@ -1789,6 +1807,35 @@ mod tests {
 
         // Unparseable base_url fails fast without a probe.
         assert!(probe_engine_reachability("not-a-url", std::time::Duration::from_secs(2)).is_err());
+    }
+
+    #[test]
+    fn resolve_probe_engine_timeout_defaults_and_bounds() {
+        // No flag → the default engine probe budget.
+        assert_eq!(
+            resolve_probe_engine_timeout(None).unwrap(),
+            crate::doctor::DEFAULT_ENGINE_TIMEOUT
+        );
+        // Explicit values pass through (1s is the minimum useful budget).
+        assert_eq!(
+            resolve_probe_engine_timeout(Some(1)).unwrap(),
+            std::time::Duration::from_secs(1)
+        );
+        assert_eq!(
+            resolve_probe_engine_timeout(Some(30)).unwrap(),
+            std::time::Duration::from_secs(30)
+        );
+        // The max is accepted; 0 and beyond-the-max are rejected.
+        assert!(resolve_probe_engine_timeout(Some(crate::doctor::MAX_ENGINE_TIMEOUT_SECS)).is_ok());
+        for bad in [0, crate::doctor::MAX_ENGINE_TIMEOUT_SECS + 1] {
+            let err = resolve_probe_engine_timeout(Some(bad))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("probe-engine-timeout"),
+                "error should name the flag: {err}"
+            );
+        }
     }
 
     #[test]

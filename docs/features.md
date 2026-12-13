@@ -35,7 +35,15 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   still wins. Handy for CI.
 - **Run controls** — `run --max-iterations <n>` caps the iteration count,
   `run --stop-on-error` halts on the first failed stage (debugging),
-  `run --benchmark` prints per-stage latency and tokens/sec, and
+  `run --exit-code-on-failure` exits 2 when the report recorded failed
+  stages (CI gating, after everything is committed/printed),
+  `run --no-snapshot` disables `[snapshot]` git commits for one run,
+  `run --benchmark` prints per-stage latency and tokens/sec,
+  `run --json-summary <file>` writes the pipeline report
+  (iterations run, stage ok/failed/skipped counts, per-stage benchmark rows)
+  as pretty JSON after the run — a CI artifact; missing parent directories
+  are created, and `-` writes it to stdout instead (the `done:`/bench lines
+  move to stderr so the JSON stays pipeable into `jq`), and
   `run --json-logs` switches logs to structured JSON. A SIGINT during `run`
   is graceful: the current stage finishes and all committed state is kept.
 - **Iteration snapshots** — `[snapshot] git = true` commits PLAN.md/STATE.md
@@ -49,7 +57,7 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?since=`, `?until=`, `?search=`, `?limit=`,
   `?offset=`, `?total=`; `/notes` accepts `?to=`, `?from=`, `?iteration=`,
   `?since=`, `?until=`, `?search=`, `?limit=`, `?offset=`, `?total=`; `/scores` accepts `?role=`,
-  `?iteration=`, `?since=`, `?until=`, `?search=`, `?limit=`, `?offset=` (same filter semantics as the
+  `?iteration=`, `?since=`, `?until=`, `?search=`, `?min=`, `?max=`, `?limit=`, `?offset=` (same filter semantics as the
   `runs`/`notes` CLI commands; `?total=true` adds the unpaginated match
   count as a `total` field, like the CLI `--total`; `/runs`, `/notes`, and
   `/scores` also answer `HEAD` as body-less liveness probes);
@@ -104,7 +112,11 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   active run (default 30, max 3600; 0 exits without waiting).
   `serve --max-body-bytes <n>` rejects request bodies larger than n bytes
   with 413 before handlers see them (bounds memory use of the JSON write
-  endpoints on exposed binds).
+  endpoints on exposed binds). `serve --probe-engine` TCP-probes the
+  `[model] base_url` after startup (the same check as `doctor`) and logs the
+  outcome — a misconfigured engine surfaces before the first run instead of
+  failing inside the first stage; `serve --probe-engine-timeout <secs>`
+  raises that probe budget (default 2, max 3600) for slow or remote engines.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration), a `schema_version` stamp from the db's `schema_meta` table, a
@@ -164,7 +176,9 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   object; conflicts with `--total`/`--markdown`).
 - **Score browsing** — `mad-orchestra scores` lists DB scores read-only,
   filterable by `--role`, `--iteration`, `--since`/`--until` (iteration
-  window), `--search` (case-insensitive role-name substring), and `--limit`
+  window), `--search` (case-insensitive role-name substring), `--min <n>`/
+  `--max <n>` (inclusive SQL-side value bounds; pair them for a range; an
+  inverted range matches nothing), and `--limit`
   (with `--offset` for
   pagination); `--sort id|iteration|score` reorders the listing (newest
   first by default); `--json` emits a machine-readable array, or

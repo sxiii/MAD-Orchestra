@@ -1929,6 +1929,7 @@ struct RunsArgs<'a> {
 fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
     use mad_orchestra::db::RunFilter;
 
+    ensure_iteration_window(args.since, args.until)?;
     let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
     let filter = RunFilter {
         role: args.role,
@@ -2049,6 +2050,7 @@ struct NotesArgs<'a> {
 fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
     use mad_orchestra::db::NoteFilter;
 
+    ensure_iteration_window(args.since, args.until)?;
     if args.out.is_some() && !args.json && !args.markdown {
         anyhow::bail!("--out requires --json or --markdown");
     }
@@ -2217,6 +2219,7 @@ struct ScoresArgs<'a> {
 fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
     use mad_orchestra::db::ScoreFilter;
 
+    ensure_iteration_window(args.since, args.until)?;
     let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
     let filter = ScoreFilter {
         role: args.role,
@@ -2363,12 +2366,7 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
         );
     }
     // An inverted iteration window would silently dump nothing.
-    if let (Some(since), Some(until)) = (args.since, args.until) {
-        anyhow::ensure!(
-            since <= until,
-            "--since ({since}) must be <= --until ({until})"
-        );
-    }
+    ensure_iteration_window(args.since, args.until)?;
     let project = args.project;
     // The data dump works even when project.toml is missing or invalid —
     // only the `pipeline` section is then omitted (with a warning below).
@@ -2851,6 +2849,7 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
                 println!("analyze complete (planner statistics refreshed)");
             }
             let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+            let (wal_bytes, shm_bytes) = sidecar_file_bytes(&db_path);
             let pages = db.page_info()?;
             if json {
                 let mut tables = serde_json::Map::new();
@@ -2865,6 +2864,8 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
                         "vacuum_before_bytes": before,
                         "vacuum_after_bytes": after,
                         "db_file_bytes": size,
+                        "wal_file_bytes": wal_bytes,
+                        "shm_file_bytes": shm_bytes,
                         "page_size": pages.page_size,
                         "page_count": pages.page_count,
                         "freelist_count": pages.freelist_count,
@@ -2887,6 +2888,7 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
         }
         DbAction::Stats => {
             let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+            let (wal_bytes, shm_bytes) = sidecar_file_bytes(&db_path);
             let pages = db.page_info()?;
             if json {
                 let mut tables = serde_json::Map::new();
@@ -2898,6 +2900,8 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
                     serde_json::to_string(&serde_json::json!({
                         "db_path": db_path.display().to_string(),
                         "db_file_bytes": size,
+                        "wal_file_bytes": wal_bytes,
+                        "shm_file_bytes": shm_bytes,
                         "page_size": pages.page_size,
                         "page_count": pages.page_count,
                         "freelist_count": pages.freelist_count,
@@ -2920,6 +2924,37 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Reject an inverted iteration window (`--since > --until`) up front: the
+/// filter would silently match nothing, which reads like a data bug rather
+/// than a typo. Shared by the `runs`/`notes`/`scores`/`show` listings and
+/// `export` (which has had the check since its inverted-dump lint).
+fn ensure_iteration_window(since: Option<u32>, until: Option<u32>) -> Result<()> {
+    if let (Some(since), Some(until)) = (since, until) {
+        anyhow::ensure!(
+            since <= until,
+            "--since ({since}) must be <= --until ({until})"
+        );
+    }
+    Ok(())
+}
+
+/// Sizes of the SQLite sidecar files (`<db>-wal` and `<db>-shm`) next to the
+/// db file, as `null` when the file does not exist. `db stats --json` reports
+/// them so a WAL-starvation check has a data source without stat'ing the
+/// directory.
+fn sidecar_file_bytes(db_path: &std::path::Path) -> (Option<u64>, Option<u64>) {
+    // The suffix is appended to the full file name (`orchestra.db-wal`),
+    // since `with_extension` would mangle extension-less paths.
+    let named = |suffix: &str| {
+        let mut name = db_path.as_os_str().to_os_string();
+        name.push(suffix);
+        std::fs::metadata(std::path::Path::new(&name))
+            .ok()
+            .map(|m| m.len())
+    };
+    (named("-wal"), named("-shm"))
 }
 
 /// Format a byte count for human output (B/KiB/MiB/GiB).

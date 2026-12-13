@@ -252,6 +252,26 @@ fn serve_serves_health_runs_notes_scores_over_http() {
     assert_eq!(runs[0]["role"], "developer");
     assert_eq!(runs[0]["error"], "boom");
 
+    // /runs?ever_failed=true (CLI `runs --ever-failed` parity) keeps the
+    // failed run here; without it the unfiltered listing has both runs.
+    let body: serde_json::Value = client
+        .get(format!("{base}/runs?ever_failed=true"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let runs = body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["role"], "developer");
+    // ever_failed=false is the same as not sending the param.
+    let body: serde_json::Value = client
+        .get(format!("{base}/runs?ever_failed=false"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["runs"].as_array().unwrap().len(), 2);
+
     // /runs?search= is a case-insensitive summary/error substring filter.
     let body: serde_json::Value = client
         .get(format!("{base}/runs?search=BOOM"))

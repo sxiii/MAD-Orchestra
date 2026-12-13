@@ -6,6 +6,23 @@ are listed at the bottom.
 
 ## Done (2026-12-13)
 
+## Done (2026-12-13)
+
+- [x] API `GET /runs?ever_failed=` parity — `RunQuery` gained `ever_failed`
+      (mirrors the CLI `runs --ever-failed`), wired into the runs handler
+      with an integration test (`?ever_failed=false` == unfiltered).
+- [x] `db stats --json` (and `db maintain --json`) include `wal_file_bytes`
+      / `shm_file_bytes` (`null` when the sidecar file is absent) — the
+      WAL-starvation doctor check gets a stable data source.
+- [x] Inverted-window lint: `runs`/`notes`/`scores` error on `--since >
+      --until` instead of silently matching nothing (shared
+      `ensure_iteration_window` helper; `export` now uses it too); CLI tests
+      updated to expect the error. `show` and the HTTP API stay lenient.
+- [x] completions test: `bash_and_zsh_cover_every_current_flag` probes every
+      subcommand's `--help` and asserts each flag appears in the generated
+      bash/zsh scripts.
+
+
 - [x] `run --json-summary -` — `-` writes the report JSON to stdout instead
       of a file (pipes into `jq` without a temp artifact); the human-readable
       `done:`/bench lines move to stderr so stdout stays pure JSON; e2e test
@@ -857,19 +874,21 @@ are listed at the bottom.
 - [ ] `doctor --json` per-check `id` field (stable slugs like `db.schema`,
   `engine.reachability`) so CI dashboards can track individual checks
   across versions instead of matching on message text
-- [ ] API `GET /runs?ever_failed=` parity — the CLI `runs --ever-failed`
-  flag exists but `RunQuery` has no counterpart
 - [ ] UI: score-range inputs in the scores panel backed by the new
   `/scores?min=&max=` params (parity with the runs/notes search inputs)
 - [ ] `serve` request logging: include the `?token=` presence (not value) in
   the access-log line so EventSource auth failures are debuggable
 - [ ] `run --iterations-file <path>` — read `chain.iterations` override from a
   file (env-var/file parity for CI matrix jobs that generate configs)
-- [ ] `db stats --json` should include the `-wal`/`-shm` file sizes so the
-  WAL-starvation doctor check has a data source without stat'ing the dir
-- [ ] completions test: assert every current flag name appears in the generated
-  bash/zsh scripts (catches flags added without completion coverage)
-- [ ] `export --since-until-check` lint: error when `--since > --until` in
-  export/runs/notes/scores instead of silently returning an empty dump
 - [ ] `run --dry-run --json` should include the resolved `[retry]` backoff so
   CI logs show the effective retry budget next to the model settings
+
+- [ ] `doctor` WAL-starvation check: warn when `-wal` (via `db stats`'s new
+      `wal_file_bytes`) is much larger than the main db file
+- [ ] `runs --failed-with-reason <substring>`: filter by error-message
+      substring server-side (complements `--search`, which also matches
+      summaries)
+- [ ] `export --pretty` for the HTTP API (`/export?pretty=true`) to match the
+      CLI's indented dump
+- [ ] UI: show a per-stage duration sparkline on the dashboard from the SSE
+      event stream (stage start/finish deltas)

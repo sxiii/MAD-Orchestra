@@ -54,7 +54,7 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   as drafts for human review (never auto-added to the chain).
 - **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores`, and
   `/export` over Axum, with every request logged (method, path, status).
-  `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?since=`, `?until=`, `?search=`, `?limit=`,
+  `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?ever_failed=`, `?since=`, `?until=`, `?search=`, `?limit=`,
   `?offset=`, `?total=`; `/notes` accepts `?to=`, `?from=`, `?iteration=`,
   `?since=`, `?until=`, `?search=`, `?limit=`, `?offset=`, `?total=`; `/scores` accepts `?role=`,
   `?iteration=`, `?since=`, `?until=`, `?search=`, `?min=`, `?max=`, `?limit=`, `?offset=` (same filter semantics as the
@@ -215,7 +215,9 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   `PRAGMA integrity_check` and exits non-zero if the database is unhealthy;
   `mad-orchestra db stats` prints the db file size, per-table row counts, and
   page metrics (`page_count`, free/reclaimable pages — tells you whether a
-  `vacuum` would help; `--json` emits a machine-readable object);
+  `vacuum` would help; `--json` emits a machine-readable object, including
+  `wal_file_bytes`/`shm_file_bytes` for the `-wal`/`-shm` sidecars so a
+  WAL-starvation check has a data source);
   `mad-orchestra db analyze` refreshes SQLite's query-planner statistics;
   `mad-orchestra db maintain` bundles the full cleanup (integrity check,
   vacuum, analyze) and finishes with a stats summary (`--json` emits a

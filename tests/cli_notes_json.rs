@@ -157,10 +157,16 @@ fn notes_until_bounds_iteration_window() {
     assert_eq!(notes.as_array().unwrap().len(), 1);
     assert_eq!(notes[0]["body"], "done");
 
-    // An inverted window matches nothing but still succeeds.
-    let stdout = notes_cmd(dir.path(), &["--json", "--since", "2", "--until", "1"]);
-    let notes: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(notes.as_array().unwrap().len(), 0);
+    // An inverted window is rejected up front (--since must be <= --until).
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["notes", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--json", "--since", "2", "--until", "1"])
+        .output()
+        .expect("running mad-orchestra notes");
+    assert!(!out.status.success(), "inverted window should fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--since"), "{stderr}");
 }
 
 #[test]

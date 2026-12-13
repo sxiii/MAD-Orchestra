@@ -195,6 +195,11 @@ fn stats_json_reports_machine_readable_output() {
     assert_eq!(value["tables"]["notes"].as_i64().unwrap(), 0);
     assert_eq!(value["tables"]["schema_meta"].as_i64().unwrap(), 1);
     assert!(value["db_path"].as_str().unwrap().contains("orchestra.db"));
+    // WAL sidecar sizes: the keys are always present (null when the
+    // sidecar file does not exist), so a WAL-starvation check has a
+    // stable data source.
+    assert!(value.get("wal_file_bytes").is_some(), "{value}");
+    assert!(value.get("shm_file_bytes").is_some(), "{value}");
     assert!(value["page_size"].as_i64().unwrap() > 0);
     assert!(value["page_count"].as_i64().unwrap() >= 1);
     assert_eq!(value["freelist_count"].as_i64().unwrap(), 0);

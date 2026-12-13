@@ -169,9 +169,17 @@ fn runs_until_bounds_iteration_window() {
     assert_eq!(runs.as_array().unwrap().len(), 1);
     assert_eq!(runs[0]["id"], 3);
 
-    // An inverted window matches nothing but still succeeds.
-    let stdout = runs_cmd(dir.path(), &["--since", "2", "--until", "1"]);
-    assert!(stdout.contains("no runs match the filters"));
+    // An inverted window is rejected up front (--since must be <= --until)
+    // instead of silently matching nothing.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["runs", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--since", "2", "--until", "1"])
+        .output()
+        .expect("running mad-orchestra runs");
+    assert!(!out.status.success(), "inverted window should fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--since"), "{stderr}");
 
     // --total honors the window too.
     let stdout = runs_cmd(dir.path(), &["--json", "--total", "--until", "1"]);

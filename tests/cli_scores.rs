@@ -111,10 +111,16 @@ fn scores_since_until_window_filters() {
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["id"], 1);
 
-    // An inverted window simply matches nothing.
-    let stdout = scores_cmd(dir.path(), &["--json", "--since", "2", "--until", "1"]);
-    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert!(scores.as_array().unwrap().is_empty());
+    // An inverted window is rejected up front (--since must be <= --until).
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["scores", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--json", "--since", "2", "--until", "1"])
+        .output()
+        .expect("running mad-orchestra scores");
+    assert!(!out.status.success(), "inverted window should fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--since"), "{stderr}");
 
     // --total counts the windowed matches, ignoring pagination.
     let stdout = scores_cmd(dir.path(), &["--json", "--total", "--until", "1"]);

@@ -196,6 +196,10 @@ pub struct RunQuery {
     pub iteration: Option<u32>,
     /// `true` keeps failed runs only, `false` keeps ok runs only.
     pub failed: Option<bool>,
+    /// `true` additionally keeps runs that *ever* failed: terminal failures
+    /// plus successes that followed an earlier failure of the same
+    /// (iteration, role) — mirrors the CLI `runs --ever-failed`.
+    pub ever_failed: Option<bool>,
     /// Keep only the newest N matches.
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
@@ -593,6 +597,7 @@ async fn runs(
         role: q.role.as_deref(),
         iteration: q.iteration,
         failed: q.failed,
+        ever_failed: q.ever_failed.unwrap_or(false),
         limit: q.limit,
         offset: q.offset,
         since: q.since,
@@ -600,7 +605,6 @@ async fn runs(
         search: q.search.as_deref(),
         tokens_gt: q.tokens_gt,
         tokens_lt: q.tokens_lt,
-        ..Default::default()
     };
     let runs = state
         .db

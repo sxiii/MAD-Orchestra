@@ -6,6 +6,21 @@ are listed at the bottom.
 
 ## Done (2026-12-13)
 
+- [x] `export --notes-fields <csv>` — per-note field projection (same
+      validation/ordered-dedupe rules as `--runs-fields`); shared
+      `parse_field_projection` helper; tests `export_notes_fields_*` +
+      `parse_notes_fields_validates_orders_and_dedupes`
+- [x] `/health` carries `schema_version` (best-effort read from the served
+      db, null on failure) so remote probes can spot a db/schema mismatch
+      without `/export?schema-only`; test asserts the stamp
+- [x] `run --variant <role>=<variant>` — repeatable one-off variant
+      override (applies to run and dry-run; malformed specs rejected up
+      front); tests `variant_override_*`
+- [x] Zero-resolved-iteration guard — `run` fails fast when
+      `--max-iterations`/`--iterations-file` resolve the chain to 0
+      iterations instead of silently no-oping with exit ok; test
+      `zero_resolved_iterations_is_rejected_up_front`
+
 - [x] `serve` `/health` now reports `pid` and `started_at` (RFC 3339 UTC
       bind stamp; null for in-process states) so uptime probes don't need
       the pid file; test `health_reports_version_and_run_state`
@@ -818,8 +833,6 @@ are listed at the bottom.
 - [ ] API `GET /api/config/schema` — JSON schema of project.toml so the UI
       config editor can validate client-side
 
-- [ ] `run --variant <role>=<variant>` — one-off CLI override of a role's
-      selected variant, for quick experiments without editing project.toml
 - [ ] `run --only-iteration <n>` — re-run a single iteration for debugging
       without rewinding the chain
 
@@ -865,7 +878,6 @@ are listed at the bottom.
 - [ ] `doctor` disk-space check — warn when the db directory has less free
       space than a rough run-size estimate (WAL growth headroom)
 
-
 - [ ] UI: "export" download button — fetch `/export` and save the JSON dump
   from the browser
 - [ ] `run --label <text>` — tag every run of one invocation with a label,
@@ -902,7 +914,6 @@ are listed at the bottom.
 - [ ] `export --markdown` — human-readable full-export digest (runs/notes/
   scores/token sections) next to the JSON dump
 
-
 - [ ] `doctor` check: warn when the db's max stored iteration is below
   `chain.iterations` while STATE.md claims a later iteration (crashed-run
   residue that `run --resume` would misjudge)
@@ -914,7 +925,6 @@ are listed at the bottom.
 - [ ] `run --stop-on-error` with parallel stage groups: clarify/test the
   semantics when one group member fails; e2e test with a failing concurrent
   role
-
 
 - [ ] `serve --socket <path>` — listen on a Unix domain socket instead of
   TCP (local-only deployments need no port and get filesystem-perm access
@@ -935,11 +945,4 @@ are listed at the bottom.
 
 - [ ] `db backup --compress` — gzip the backup file so rotated backups of
       large dbs stay cheap on disk
-- [ ] `export --notes-fields <csv>` — the same field projection as
-      `--runs-fields` applied to the notes section
 
-- [ ] `doctor` check: warn when an `--iterations-file`-style override (or
-      `chain.iterations`) resolves to 0 — the run would no-op and exit ok
-
-- [ ] `/health` should also carry `schema_version` so remote probes can spot
-      a db/schema mismatch without a separate `/export?schema-only` call

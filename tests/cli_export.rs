@@ -965,3 +965,43 @@ fn export_runs_fields_rejects_unknown_field() {
     assert!(stderr.contains("nosuchfield"), "{stderr}");
     assert!(stderr.contains("prompt_tokens"), "{stderr}");
 }
+
+#[test]
+fn export_notes_fields_projects_each_note() {
+    let dir = scaffold();
+    let stdout = export_cmd(dir.path(), &["--notes-fields", "id,from_role,to_role"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let notes = v["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1);
+    let mut keys: Vec<&str> = notes[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["from_role", "id", "to_role"]);
+    assert_eq!(notes[0]["from_role"], "manager");
+    // Other sections are untouched.
+    assert!(v["runs"].is_array());
+    assert!(v["scores"].is_array());
+}
+
+#[test]
+fn export_notes_fields_rejects_unknown_field() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args([
+            "export",
+            "--project",
+            dir.path().join("project.toml").to_str().unwrap(),
+            "--notes-fields",
+            "id,nosuchfield",
+        ])
+        .output()
+        .expect("running mad-orchestra export");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("nosuchfield"), "{stderr}");
+    assert!(stderr.contains("from_role"), "{stderr}");
+}

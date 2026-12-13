@@ -46,3 +46,21 @@ fn missing_iterations_file_names_the_path() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("nope.txt"), "{stderr}");
 }
+
+#[test]
+fn zero_resolved_iterations_is_rejected_up_front() {
+    // `--max-iterations 0` would no-op and exit ok; fail fast instead.
+    let dir = tempfile::tempdir().unwrap();
+    let project = scaffold(dir.path());
+    let out = run_with(&project, &["--max-iterations", "0"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("iteration count is 0"), "{stderr}");
+    // A 0 written into the iterations file is rejected the same way.
+    let iters = dir.path().join("iters.txt");
+    std::fs::write(&iters, "0\n").unwrap();
+    let out = run_with(&project, &["--iterations-file", iters.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("iteration count is 0"), "{stderr}");
+}

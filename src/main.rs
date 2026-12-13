@@ -117,6 +117,11 @@ enum Command {
         /// Halt the pipeline on the first failed stage (debugging aid).
         #[arg(long)]
         stop_on_error: bool,
+        /// One-off variant override `role=variant` (repeatable): selects a
+        /// different variant file for that role without editing project.toml
+        /// (quick experiments; errors when the role or variant is unknown).
+        #[arg(long, value_name = "ROLE=VARIANT")]
+        variant: Vec<String>,
         /// Abort the chain once total wall-clock exceeds this budget in
         /// minutes (CI guard; the current stage finishes and committed
         /// state is kept).
@@ -435,6 +440,12 @@ enum Command {
         /// fields are rejected up front, other sections are untouched.
         #[arg(long, value_name = "CSV")]
         runs_fields: Option<String>,
+        /// Comma-separated list of note fields to keep in the `notes` section
+        /// (e.g. `id,iteration,from_role,to_role`) — the same projection as
+        /// `--runs-fields` applied to notes; unknown fields are rejected up
+        /// front, other sections are untouched.
+        #[arg(long, value_name = "CSV")]
+        notes_fields: Option<String>,
         /// Dump just the `scores` section (drops runs and notes); conflicts
         /// with `--tokens-only`, `--notes-only`, and `--runs-only`.
         #[arg(long, conflicts_with_all = ["tokens_only", "notes_only", "runs_only"])]
@@ -680,6 +691,7 @@ async fn run(cli: Cli) -> Result<()> {
             max_iterations,
             iterations_file,
             stop_on_error,
+            variant,
             max_runtime,
             exit_code_on_failure,
             no_snapshot,
@@ -689,7 +701,7 @@ async fn run(cli: Cli) -> Result<()> {
             ..
         } => {
             if dry_run {
-                cmd_dry_run(&project, base_url.as_deref(), json)
+                cmd_dry_run(&project, base_url.as_deref(), &variant, json)
             } else if print_config {
                 cmd_print_config(&project, base_url.as_deref())
             } else {
@@ -702,6 +714,7 @@ async fn run(cli: Cli) -> Result<()> {
                     max_iterations,
                     iterations_file.as_deref(),
                     stop_on_error,
+                    &variant,
                     max_runtime,
                     exit_code_on_failure,
                     no_snapshot,
@@ -865,6 +878,7 @@ async fn run(cli: Cli) -> Result<()> {
             runs_only,
             failed_only,
             runs_fields,
+            notes_fields,
             scores_only,
             schema_only,
             include_state,
@@ -884,6 +898,7 @@ async fn run(cli: Cli) -> Result<()> {
             runs_only,
             failed_only,
             runs_fields: runs_fields.as_deref(),
+            notes_fields: notes_fields.as_deref(),
             scores_only,
             schema_only,
             include_state,
@@ -1049,6 +1064,25 @@ fn load_iterations_file(path: &Path) -> Result<u32> {
     })
 }
 
+/// Apply one `run --variant ROLE=VARIANT` spec: set the selected variant for
+/// that role in `cfg` (creating the agent selection when absent). Malformed
+/// specs and empty parts are rejected up front; an unknown role/variant
+/// surfaces later via `AgentStore::load` (missing variant file).
+fn apply_variant_override(
+    cfg: &mut mad_orchestra::config::ProjectConfig,
+    spec: &str,
+) -> Result<()> {
+    let (role, variant) = spec
+        .split_once('=')
+        .with_context(|| format!("--variant expects ROLE=VARIANT, got `{spec}`"))?;
+    anyhow::ensure!(
+        !role.is_empty() && !variant.is_empty(),
+        "--variant expects ROLE=VARIANT with both parts non-empty, got `{spec}`"
+    );
+    cfg.agents.entry(role.to_string()).or_default().variant = Some(variant.to_string());
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn cmd_run(
     project: &Path,
@@ -1056,6 +1090,7 @@ async fn cmd_run(
     max_iterations: Option<u32>,
     iterations_file: Option<&Path>,
     stop_on_error: bool,
+    variant_overrides: &[String],
     max_runtime_mins: Option<u64>,
     exit_code_on_failure: bool,
     no_snapshot: bool,
@@ -1077,6 +1112,13 @@ async fn cmd_run(
             path.display()
         );
     }
+    // One-off `--variant role=variant` overrides (repeatable): swap the
+    // selected variant per role before the agent store resolves variants, so
+    // experiments don't need a project.toml edit. Unknown roles/variants
+    // fail via `AgentStore::load` (missing variant file) below.
+    for spec in variant_overrides {
+        apply_variant_override(&mut cfg, spec)?;
+    }
     for role in cfg.unused_agents() {
         tracing::warn!("[agents] entry `{role}` is not used by any chain stage (dead config)");
     }
@@ -1086,6 +1128,18 @@ async fn cmd_run(
     if let Some(n) = cfg.warn_large_iterations() {
         tracing::warn!("chain.iterations = {n} — unusually large, check for typos");
     }
+    // A resolved 0 would silently no-op (and exit ok, misleading CI); fail
+    // fast before any workspace/db work so `--iterations-file`/
+    // `--max-iterations` typos surface immediately.
+    let iterations = max_iterations
+        .unwrap_or(cfg.chain.iterations)
+        .min(cfg.chain.iterations);
+    anyhow::ensure!(
+        iterations >= 1,
+        "resolved iteration count is 0 — the run would do nothing and exit \
+         ok (check `chain.iterations`, `--iterations-file`, and \
+         `--max-iterations`)"
+    );
     for line in cfg.active_env_overrides().describe() {
         tracing::info!("{line}");
     }
@@ -1111,9 +1165,6 @@ async fn cmd_run(
             }
         });
     }
-    let iterations = max_iterations
-        .unwrap_or(cfg.chain.iterations)
-        .min(cfg.chain.iterations);
     let pipeline = Pipeline::new(
         &db,
         &engines,
@@ -1211,8 +1262,17 @@ fn write_json_summary(report: &mad_orchestra::pipeline::PipelineReport, path: &P
 
 /// Print the resolved chain, agents, variants, and node assignments without
 /// touching the engine or database. Useful for CI and debugging config.
-fn cmd_dry_run(project: &Path, base_url_override: Option<&str>, json: bool) -> Result<()> {
-    let cfg = load_cfg_with_overrides(project, base_url_override)?;
+fn cmd_dry_run(
+    project: &Path,
+    base_url_override: Option<&str>,
+    variant_overrides: &[String],
+    json: bool,
+) -> Result<()> {
+    let mut cfg = load_cfg_with_overrides(project, base_url_override)?;
+    // `--variant` overrides apply here too, so the dry-run plan reflects them.
+    for spec in variant_overrides {
+        apply_variant_override(&mut cfg, spec)?;
+    }
 
     if json {
         let value = dry_run_plan_json(project, &cfg)?;
@@ -2442,6 +2502,7 @@ struct ExportArgs<'a> {
     runs_only: bool,
     failed_only: bool,
     runs_fields: Option<&'a str>,
+    notes_fields: Option<&'a str>,
     scores_only: bool,
     schema_only: bool,
     include_state: bool,
@@ -2464,28 +2525,39 @@ const RUN_FIELDS: &[&str] = &[
     "completion_tokens",
 ];
 
-/// Parse `export --runs-fields <csv>`: trim/split on commas, reject empty
-/// entries and unknown fields (with the valid set named), dedupe while
-/// keeping the requested order.
-fn parse_runs_fields(csv: &str) -> Result<Vec<String>> {
+/// The fields a serialized [`mad_orchestra::db::StoredNote`] carries — the
+/// valid targets of `export --notes-fields`.
+const NOTE_FIELDS: &[&str] = &["id", "iteration", "from_role", "to_role", "body"];
+
+/// Parse a field-projection CSV (shared by `--runs-fields`/`--notes-fields`):
+/// trim/split on commas, reject empty entries and unknown fields (with the
+/// valid set named), dedupe while keeping the requested order.
+fn parse_field_projection(csv: &str, valid: &[&str], flag: &str) -> Result<Vec<String>> {
     let mut fields: Vec<String> = Vec::new();
     for part in csv.split(',') {
         let f = part.trim();
-        anyhow::ensure!(!f.is_empty(), "--runs-fields has an empty entry in `{csv}`");
+        anyhow::ensure!(!f.is_empty(), "{flag} has an empty entry in `{csv}`");
         anyhow::ensure!(
-            RUN_FIELDS.contains(&f),
-            "--runs-fields: unknown field `{f}` (valid: {})",
-            RUN_FIELDS.join(", ")
+            valid.contains(&f),
+            "{flag}: unknown field `{f}` (valid: {})",
+            valid.join(", ")
         );
         if !fields.iter().any(|x| x == f) {
             fields.push(f.to_string());
         }
     }
-    anyhow::ensure!(
-        !fields.is_empty(),
-        "--runs-fields must name at least one field"
-    );
+    anyhow::ensure!(!fields.is_empty(), "{flag} must name at least one field");
     Ok(fields)
+}
+
+/// Parse `export --runs-fields <csv>`.
+fn parse_runs_fields(csv: &str) -> Result<Vec<String>> {
+    parse_field_projection(csv, RUN_FIELDS, "--runs-fields")
+}
+
+/// Parse `export --notes-fields <csv>`.
+fn parse_notes_fields(csv: &str) -> Result<Vec<String>> {
+    parse_field_projection(csv, NOTE_FIELDS, "--notes-fields")
 }
 
 /// The `state` key/value pairs of a db as a JSON object (sorted keys).
@@ -2596,6 +2668,27 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
                             })
                             .collect();
                         *run = serde_json::Value::Object(kept);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(csv) = args.notes_fields {
+        // Field projection: trim each note object to the requested fields
+        // (validated + ordered by the parse, so every key exists).
+        let fields = parse_notes_fields(csv)?;
+        if let Some(obj) = value.as_object_mut() {
+            if let Some(notes) = obj.get_mut("notes").and_then(|n| n.as_array_mut()) {
+                for note in notes.iter_mut() {
+                    if let Some(map) = note.as_object() {
+                        let kept: serde_json::Map<String, serde_json::Value> = fields
+                            .iter()
+                            .filter_map(|f| {
+                                map.get_key_value(f.as_str())
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                            })
+                            .collect();
+                        *note = serde_json::Value::Object(kept);
                     }
                 }
             }
@@ -3159,7 +3252,8 @@ fn cmd_reset(project: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        load_iterations_file, parse_runs_fields, stage_failure_exit_code, write_json_summary,
+        apply_variant_override, load_iterations_file, parse_notes_fields, parse_runs_fields,
+        stage_failure_exit_code, write_json_summary,
     };
     use mad_orchestra::pipeline::PipelineReport;
 
@@ -3178,6 +3272,44 @@ mod tests {
         // Empty entries and an empty list are rejected.
         assert!(parse_runs_fields("id,,").is_err());
         assert!(parse_runs_fields("").is_err());
+    }
+
+    #[test]
+    fn parse_notes_fields_validates_orders_and_dedupes() {
+        assert_eq!(
+            parse_notes_fields("id, from_role ,id,to_role").unwrap(),
+            vec!["id", "from_role", "to_role"]
+        );
+        let err = parse_notes_fields("id,nosuch").unwrap_err().to_string();
+        assert!(err.contains("nosuch"), "{err}");
+        // The valid note set is named in the error.
+        assert!(err.contains("from_role"), "{err}");
+        assert!(parse_notes_fields("body,,").is_err());
+        assert!(parse_notes_fields("").is_err());
+    }
+
+    #[test]
+    fn variant_override_parses_and_sets_selection() {
+        let cfg = mad_orchestra::config::ProjectConfig::parse_validated(
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\niterations = 1\n\
+             [agents.manager]\nvariant = \"default\"\n",
+        )
+        .unwrap();
+        let mut cfg = cfg;
+        // An existing selection is replaced.
+        apply_variant_override(&mut cfg, "manager=task-driven").unwrap();
+        assert_eq!(
+            cfg.agents["manager"].variant.as_deref(),
+            Some("task-driven")
+        );
+        // A role without a selection gets one created.
+        apply_variant_override(&mut cfg, "tester=strict").unwrap();
+        assert_eq!(cfg.agents["tester"].variant.as_deref(), Some("strict"));
+        // Malformed specs are rejected up front.
+        for bad in ["manager", "=x", "manager=", ""] {
+            assert!(apply_variant_override(&mut cfg, bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

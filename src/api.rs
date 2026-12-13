@@ -499,12 +499,16 @@ async fn health(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
         .started_at
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| crate::timestamp::unix_secs_to_rfc3339_utc(d.as_secs() as i64));
+    // Best-effort schema stamp so remote probes can spot a db/schema mismatch
+    // without a separate `/export?schema-only` call (`null` on read failure).
+    let schema_version = state.db.lock().ok().and_then(|db| db.schema_version().ok());
     Json(serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "running": state.runner.status().running,
         "db_file_bytes": db_file_bytes,
         "wal_file_bytes": wal_file_bytes,
+        "schema_version": schema_version,
         "pid": std::process::id(),
         "started_at": started_at,
     }))
@@ -2638,6 +2642,8 @@ mod tests {
         assert_eq!(body["running"], false);
         // No workspace behind the in-memory db, so the size probe is 0.
         assert_eq!(body["db_file_bytes"], 0);
+        // The schema stamp rides along for remote db/schema mismatch probes.
+        assert_eq!(body["schema_version"], crate::db::SCHEMA_VERSION);
         // Uptime info: the pid is this test process; an in-process state
         // has no serve bind time, so `started_at` stays null.
         assert_eq!(body["pid"], std::process::id() as u64);

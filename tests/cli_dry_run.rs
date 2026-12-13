@@ -10,6 +10,52 @@ fn dry_run_cmd(dir: &std::path::Path) -> std::process::Output {
 }
 
 #[test]
+fn variant_override_swaps_selected_variant_in_dry_run() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\"]\niterations = 1\n\
+         [agents.manager]\nvariant = \"task-driven\"\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args([
+            "run",
+            "--dry-run",
+            "--project",
+            dir.path().join("project.toml").to_str().unwrap(),
+            "--variant",
+            "manager=strict",
+        ])
+        .output()
+        .expect("running mad-orchestra run --dry-run --variant");
+    assert!(
+        out.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("variant=strict"), "{stdout}");
+    assert!(!stdout.contains("variant=task-driven"), "{stdout}");
+    // A malformed spec fails fast with the expected shape.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args([
+            "run",
+            "--dry-run",
+            "--project",
+            dir.path().join("project.toml").to_str().unwrap(),
+            "--variant",
+            "manager",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("ROLE=VARIANT"), "{stderr}");
+}
+
+#[test]
 fn print_config_dump_resolved_toml_with_redacted_secrets() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(

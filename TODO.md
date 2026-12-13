@@ -403,6 +403,13 @@ are listed at the bottom.
   `--project` arg (unit test `resolve_project_path_accepts_file_or_directory`,
   CLI tests `project_flag_accepts_workspace_directory` /
   `project_directory_without_config_fails_cleanly`) (2026-12-13)
+- [x] `doctor --engine-timeout <secs>` — configurable engine probe timeout
+      (was a fixed 2s constant in `check_engine_reachability`); clap range
+      1..=3600 validated at parse; new `doctor_with_engine_timeout` +
+      `DEFAULT_ENGINE_TIMEOUT` (old `doctor` delegates); unit test
+      `custom_engine_timeout_is_honored` and CLI tests
+      `engine_timeout_flag_accepted_and_probed` /
+      `engine_timeout_rejects_out_of_range_values` (2026-12-13)
 
 ## Deferred (by design)
 
@@ -533,11 +540,13 @@ are listed at the bottom.
   byte-identical content (likely copy-paste; the variants stop being a real
   choice)
 
-- [ ] `--project` also accepts a workspace directory (auto-resolve
-  `project.toml` inside it) — CLI ergonomics for monorepo-style layouts
-- [ ] `doctor --engine-timeout <secs>` — configurable engine probe timeout
-  (currently a fixed 2s constant in `check_engine_reachability`)
 - [ ] `export --include-state` — add the per-iteration `state` rows to the
   dump (today only runs/notes/scores/token_totals are exported)
 - [ ] `mad-orchestra validate --json` should report the resolved project path
   (file vs directory input) so CI logs show what was actually checked
+- [ ] `doctor` warning when `[model] model` is empty or an obvious placeholder
+  (the engine would reject every run at the first stage)
+- [ ] `serve` warning when `--site <dir>` points at a missing/empty directory
+  (it silently falls back to the embedded page)
+- [ ] README exit-code table — one place documenting which commands exit
+  non-zero and when (`--strict` gating, doctor errors, db corruption)

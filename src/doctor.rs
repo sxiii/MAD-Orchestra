@@ -59,10 +59,25 @@ impl Check {
     }
 }
 
-/// Run all preflight checks against `project` (a project.toml path).
+/// Default TCP-probe timeout for the engine reachability check.
+pub const DEFAULT_ENGINE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Run all preflight checks against `project` (a project.toml path), using
+/// the default engine probe timeout.
 /// Returns the check list; never fails unless the project path itself is
 /// unreadable — per-item problems are reported as Error checks.
 pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
+    doctor_with_engine_timeout(project, check_engine, DEFAULT_ENGINE_TIMEOUT)
+}
+
+/// Like [`doctor`], but with a configurable engine reachability probe
+/// timeout (`doctor --engine-timeout <secs>`); slower or remote engines may
+/// need more than the default 2s before the probe is called unreachable.
+pub fn doctor_with_engine_timeout(
+    project: &Path,
+    check_engine: bool,
+    engine_timeout: Duration,
+) -> Result<Vec<Check>> {
     let mut checks = Vec::new();
 
     let cfg = match ProjectConfig::load(project) {
@@ -215,7 +230,7 @@ pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
     }
 
     if check_engine {
-        check_engine_reachability(&cfg.model.base_url, &mut checks);
+        check_engine_reachability(&cfg.model.base_url, engine_timeout, &mut checks);
     } else {
         checks.push(Check::ok("engine check skipped"));
     }
@@ -410,14 +425,14 @@ fn plain_http_remote(url: &str) -> Option<String> {
 }
 
 /// TCP-probe `host:port` from the base URL; unreachable is a warning.
-fn check_engine_reachability(base_url: &str, checks: &mut Vec<Check>) {
+fn check_engine_reachability(base_url: &str, timeout: Duration, checks: &mut Vec<Check>) {
     let Some(addr) = host_port_of(base_url) else {
         checks.push(Check::warn(format!(
             "cannot parse host:port from base_url `{base_url}`"
         )));
         return;
     };
-    match TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
+    match TcpStream::connect_timeout(&addr, timeout) {
         Ok(_) => checks.push(Check::ok(format!("engine {addr} reachable"))),
         Err(e) => checks.push(Check::warn(format!("engine {addr} unreachable: {e}"))),
     }
@@ -474,6 +489,40 @@ stages = ["manager"]
             !checks.iter().any(|c| c.severity == Severity::Error),
             "{checks:?}"
         );
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.severity == Severity::Warn && c.message.contains("127.0.0.1:1")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn custom_engine_timeout_is_honored() {
+        assert_eq!(DEFAULT_ENGINE_TIMEOUT, Duration::from_secs(2));
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        // A very small timeout against the (refusing) 127.0.0.1:1 still
+        // reports the engine as a warning, not an error.
+        let checks = doctor_with_engine_timeout(
+            &dir.path().join("project.toml"),
+            true,
+            Duration::from_millis(1),
+        )
+        .unwrap();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.severity == Severity::Warn && c.message.contains("127.0.0.1:1")),
+            "{checks:?}"
+        );
+        // A generous timeout changes nothing for an unreachable engine.
+        let checks = doctor_with_engine_timeout(
+            &dir.path().join("project.toml"),
+            true,
+            Duration::from_secs(30),
+        )
+        .unwrap();
         assert!(
             checks
                 .iter()

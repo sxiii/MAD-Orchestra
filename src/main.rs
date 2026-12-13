@@ -373,6 +373,10 @@ enum Command {
         /// Skip the engine reachability probe.
         #[arg(long)]
         no_engine: bool,
+        /// Engine reachability probe timeout in seconds (default 2, max
+        /// 3600) — raise it for slow or remote engines.
+        #[arg(long, value_name = "SECS", default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=3600))]
+        engine_timeout: u64,
         /// Emit a machine-readable JSON check report.
         #[arg(long)]
         json: bool,
@@ -616,9 +620,16 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Doctor {
             project,
             no_engine,
+            engine_timeout,
             json,
             strict,
-        } => cmd_doctor(&project, !no_engine, json, strict),
+        } => cmd_doctor(
+            &project,
+            !no_engine,
+            std::time::Duration::from_secs(engine_timeout),
+            json,
+            strict,
+        ),
         Command::Serve {
             project,
             addr,
@@ -1547,8 +1558,15 @@ fn pipeline_section(cfg: &mad_orchestra::config::ProjectConfig) -> serde_json::V
     })
 }
 
-fn cmd_doctor(project: &Path, check_engine: bool, json: bool, strict: bool) -> Result<()> {
-    let checks = mad_orchestra::doctor::doctor(project, check_engine)?;
+fn cmd_doctor(
+    project: &Path,
+    check_engine: bool,
+    engine_timeout: std::time::Duration,
+    json: bool,
+    strict: bool,
+) -> Result<()> {
+    let checks =
+        mad_orchestra::doctor::doctor_with_engine_timeout(project, check_engine, engine_timeout)?;
     report_checks(&checks, json, strict)
 }
 

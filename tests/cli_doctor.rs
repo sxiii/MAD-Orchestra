@@ -142,3 +142,38 @@ fn engine_probe_warns_when_unreachable_without_no_engine() {
     assert!(stdout.contains("unreachable"), "{stdout}");
     assert!(stdout.contains("all checks passed"), "{stdout}");
 }
+
+#[test]
+fn engine_timeout_flag_accepted_and_probed() {
+    // A valid custom timeout runs the probe as usual (port 1 refuses fast,
+    // so the timeout value doesn't change the outcome — just the budget).
+    let dir = healthy_project();
+    let out = bin()
+        .args(["doctor", "--engine-timeout", "5", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "custom engine timeout must not fail doctor: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("unreachable"), "{stdout}");
+}
+
+#[test]
+fn engine_timeout_rejects_out_of_range_values() {
+    let dir = healthy_project();
+    for bad in ["0", "3601", "abc"] {
+        let out = bin()
+            .args(["doctor", "--engine-timeout", bad, "--project"])
+            .arg(dir.path().join("project.toml"))
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "--engine-timeout {bad} must be rejected"
+        );
+    }
+}

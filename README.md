@@ -176,7 +176,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `mad-orchestra validate`
   (config-only) print actionable `hint:` fix suggestions per warning, and
   support `--json` (machine-readable report for CI dashboards) and
-  `--strict` (warnings fail the check — CI gating).
+  `--strict` (warnings fail the check — CI gating). `doctor
+  --engine-timeout <secs>` adjusts the engine probe budget (default 2,
+  max 3600) for slow or remote engines.
 
 ## Try it in 30 seconds (no GPU needed)
 

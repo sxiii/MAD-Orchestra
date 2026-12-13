@@ -177,3 +177,34 @@ fn engine_timeout_rejects_out_of_range_values() {
         );
     }
 }
+
+#[test]
+fn no_db_skips_database_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    write_base_config(
+        dir.path(),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\"]\niterations = 1\n\
+         [maintenance]\nauto_vacuum_mb = 256\n",
+    );
+    write_agent(dir.path(), "manager", "Runs the chain.", "Default variant.");
+
+    // Regular doctor runs the db checks: the not-yet-created note plus the
+    // auto-vacuum-without-db warning.
+    let out = doctor_output(dir.path(), &[]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("not yet created"), "{stdout}");
+    assert!(stdout.contains("auto_vacuum_mb"), "{stdout}");
+
+    // `--no-db` skips every db check, so neither is reported.
+    let out = doctor_output(dir.path(), &["--no-db"]);
+    assert!(
+        out.status.success(),
+        "doctor --no-db failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("db checks skipped"), "{stdout}");
+    assert!(!stdout.contains("auto_vacuum_mb"), "{stdout}");
+    assert!(!stdout.contains("orchestra.db"), "{stdout}");
+}

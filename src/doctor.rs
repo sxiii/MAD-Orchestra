@@ -82,6 +82,19 @@ pub fn doctor_with_engine_timeout(
     check_engine: bool,
     engine_timeout: Duration,
 ) -> Result<Vec<Check>> {
+    doctor_opts(project, check_engine, engine_timeout, false)
+}
+
+/// The full doctor surface: `skip_db` drops every db-related check (open/
+/// schema version, the auto-vacuum-without-db warning, db-dir writability,
+/// git-tracked db files) — for config-only CI machines that have no
+/// (`doctor --no-db`).
+pub fn doctor_opts(
+    project: &Path,
+    check_engine: bool,
+    engine_timeout: Duration,
+    skip_db: bool,
+) -> Result<Vec<Check>> {
     let mut checks = Vec::new();
 
     let cfg = match ProjectConfig::load(project) {
@@ -229,7 +242,9 @@ pub fn doctor_with_engine_timeout(
     }
 
     let db_path = workspace.join("orchestra.db");
-    if db_path.exists() {
+    if skip_db {
+        checks.push(Check::ok("db checks skipped (--no-db)"));
+    } else if db_path.exists() {
         match crate::Db::open(&db_path) {
             Ok(db) => {
                 checks.push(Check::ok(format!(
@@ -265,7 +280,7 @@ pub fn doctor_with_engine_timeout(
         )));
     }
 
-    if cfg.maintenance.auto_vacuum_mb.is_some() && !db_path.exists() {
+    if !skip_db && cfg.maintenance.auto_vacuum_mb.is_some() && !db_path.exists() {
         checks.push(
             Check::warn(format!(
                 "[maintenance] auto_vacuum_mb is set, but the database {} \
@@ -280,15 +295,21 @@ pub fn doctor_with_engine_timeout(
         );
     }
 
-    if let Some(check) = db_dir_writable_check(&db_path) {
-        checks.push(check);
+    if !skip_db {
+        if let Some(check) = db_dir_writable_check(&db_path) {
+            checks.push(check);
+        }
     }
 
     if let Some(check) = snapshot_git_check(&cfg, &workspace) {
         checks.push(check);
     }
 
-    let tracked = git_tracked_db_files(&workspace);
+    let tracked = if skip_db {
+        Vec::new()
+    } else {
+        git_tracked_db_files(&workspace)
+    };
     if !tracked.is_empty() {
         checks.push(
             Check::warn(format!(

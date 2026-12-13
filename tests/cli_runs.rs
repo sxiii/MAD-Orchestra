@@ -273,3 +273,46 @@ fn runs_search_filters_summaries_and_errors() {
     let stdout = runs_cmd(dir.path(), &["--search", "nope"]);
     assert!(stdout.contains("no runs match the filters"));
 }
+
+#[test]
+fn runs_token_bounds_filter() {
+    let dir = scaffold();
+    // Scaffolded totals: #1 = 15 (5+10), #2 and #3 = 0 (missing usage).
+
+    // --tokens-gt keeps runs strictly above the bound.
+    let stdout = runs_cmd(dir.path(), &["--json", "--tokens-gt", "10"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = runs.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], 1);
+
+    // The bound is strict: a run of exactly 15 is excluded by --tokens-gt 15.
+    let stdout = runs_cmd(dir.path(), &["--json", "--tokens-gt", "15"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(runs.as_array().unwrap().len(), 0);
+
+    // --tokens-lt keeps runs strictly below the bound.
+    let stdout = runs_cmd(dir.path(), &["--json", "--tokens-lt", "15"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = runs.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["id"], 3);
+    assert_eq!(arr[1]["id"], 2);
+
+    // Combined window, and --total counts the same filtered set.
+    let stdout = runs_cmd(
+        dir.path(),
+        &[
+            "--json",
+            "--tokens-gt",
+            "0",
+            "--tokens-lt",
+            "100",
+            "--total",
+        ],
+    );
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["total"], 1);
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    assert_eq!(v["items"][0]["id"], 1);
+}

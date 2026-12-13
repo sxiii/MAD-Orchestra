@@ -6,6 +6,26 @@ are listed at the bottom.
 
 ## Done (2026-12-13)
 
+- [x] `doctor --no-db` — skip the db checks (open/schema version,
+      auto-vacuum hint, db-dir writability, git-tracked db files) with a
+      `db checks skipped` line (`doctor_opts(..., skip_db)`); CLI test
+      `no_db_skips_database_checks` (2026-12-13)
+- [x] `runs --tokens-gt <n>`/`--tokens-lt <n>` — SQL-side bounds on the
+      per-run total token usage (prompt+completion, NULL = 0, strictly
+      greater/less; `RunFilter::tokens_gt/tokens_lt`, CAST-bound so the
+      comparison stays numeric); `/runs?tokens_gt=&tokens_lt=` API parity;
+      tests `query_runs_token_bounds` + `runs_token_bounds_filter`
+      (2026-12-13)
+- [x] `serve --max-body-bytes <n>` — reject request bodies larger than n
+      bytes with 413 before handlers see them (`router_with_body_limit` +
+      axum `DefaultBodyLimit`); e2e test
+      `serve_max_body_bytes_rejects_oversized_bodies` (2026-12-13)
+- [x] `notes --from <agent>` — verified already implemented (CLI `--from`,
+      API `?from_role=`, `NoteFilter::from` exact match on `from_role`);
+      existing coverage in `cli_notes_json.rs` (2026-12-13)
+
+## Done (2026-12-13)
+
 - [x] `run --exit-code-on-failure` — exit 2 when the report recorded failed
   stages (after everything is committed/printed); the default stays exit 0
 - [x] `run --no-snapshot` — one-off override disabling `[snapshot]` git
@@ -683,8 +703,6 @@ are listed at the bottom.
 ## New ideas (not committed)
 
 
-- [ ] `doctor --no-db` — skip the db checks (writability, tracked files,
-  auto-vacuum) for config-only CI machines without a db
 - [ ] UI: search input in the notes browser backed by `?search=`, with the
       needle preserved across Prev/Next pagination
 - [ ] UI: search input in the runs browser backed by the new `/runs?search=`,
@@ -735,9 +753,6 @@ are listed at the bottom.
       doesn't stall the whole chain
 - [ ] API `?sort=` param parity for `/runs`, `/notes`, `/scores` — same
       sort enums as the CLI `--sort` flags, for UI/API consumers
-- [ ] `serve --max-body-bytes <n>` — reject oversized request bodies (the
-      write endpoints — config editor, notes, run options — are the only
-      JSON-body routes; bounds memory on exposed binds)
 
 - [ ] `run --min-score <f>` — exit non-zero when the newest score for a
       role is below a threshold, as a CI quality gate on run artifacts
@@ -749,8 +764,6 @@ are listed at the bottom.
 
 - [ ] UI: "export" download button — fetch `/export` and save the JSON dump
   from the browser
-- [ ] `runs --tokens-gt <n>` — keep runs above a token-usage threshold
-  (SQL-side filter, unlike the client-side sorts) to spot outlier cost runs
 - [ ] `run --label <text>` — tag every run of one invocation with a label,
   plus a `runs --label` filter; cheap A/B bookkeeping across experiments
 
@@ -764,8 +777,6 @@ are listed at the bottom.
 - [ ] `serve --allowed-origin-check` style startup warning when the UI site
   is served but no token is set and the bind is non-loopback (surfaced more
   loudly than the current single warn line)
-- [ ] `runs --tokens-gt`/`--tokens-lt` SQL-side bounds on the token totals,
-  complementing `--sort tokens` for outlier hunting
 - [ ] `run --dump-prompts <dir>` — write each constructed agent prompt to a
   file before sending it (debugging prompt assembly without touching the
   engine; pairs with `run --dry-run` which shows resolution only)
@@ -776,8 +787,6 @@ are listed at the bottom.
   is an easy misconfiguration)
 - [ ] `serve` per-token request rate limit (`/api/*` write endpoints) to
   bound abuse on exposed binds
-- [ ] `notes --from <agent>` — filter the note listing by author/source
-  field, mirroring `--to` (needs a check whether notes carry a source)
 - [ ] Integration test: `run --stop-on-error` actually halts the chain
   after a failing stage (only unit-level coverage today)
 
@@ -810,3 +819,15 @@ are listed at the bottom.
   exceeds a budget (CI guard beyond `--stop-on-error`)
 - [ ] `doctor` check: warn when the db's `-wal` file is much larger than
   the main db (long-running WAL / checkpoint starvation hint)
+
+- [ ] `serve --socket <path>` — listen on a Unix domain socket instead of
+  TCP (local-only deployments need no port and get filesystem-perm access
+  control for free)
+- [ ] `scores --min <f>`/`--max <f>` — SQL-side value-range filters for
+  `scores`, mirroring the `runs --tokens-gt/--tokens-lt` pattern (plus
+  `/scores?min=&max=` parity)
+- [ ] `run --resume --dry-run` — preview which iterations/stages a resumed
+  run would execute (from `state.iteration`) without touching the engine
+- [ ] `doctor --json` per-check `id` field (stable slugs like `db.schema`,
+  `engine.reachability`) so CI dashboards can track individual checks
+  across versions instead of matching on message text

@@ -102,6 +102,9 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   scripts).
   `serve --shutdown-timeout <secs>` caps the SIGINT drain wait for an
   active run (default 30, max 3600; 0 exits without waiting).
+  `serve --max-body-bytes <n>` rejects request bodies larger than n bytes
+  with 413 before handlers see them (bounds memory use of the JSON write
+  endpoints on exposed binds).
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration), a `schema_version` stamp from the db's `schema_meta` table, a
@@ -147,7 +150,10 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   upper bound), `--search` (summary/error
   substring), and `--limit` (with
   `--offset` for pagination); `--ever-failed` also includes retries that
-  eventually succeeded; `--sort tokens|role` reorders the listing; `--json`
+  eventually succeeded; `--sort tokens|role` reorders the listing;
+  `--tokens-gt`/`--tokens-lt` bound the per-run total token usage
+  (prompt+completion, SQL-side, strictly greater/less — pair them for a
+  window); `--json`
   emits a machine-readable array (or `--total`-wrapped object); `--tokens`
   appends per-run prompt/completion usage plus a total line; `--markdown`
   renders a review-friendly digest grouped by iteration (conflicts with
@@ -220,4 +226,6 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   resolved `project` path so logs show exactly what was checked) and
   `--strict` (warnings fail the check — CI gating). `doctor
   --engine-timeout <secs>` adjusts the engine probe budget (default 2,
-  max 3600) for slow or remote engines.
+  max 3600) for slow or remote engines. `doctor --no-db` skips every
+  db-related check (open/schema version, auto-vacuum hint, db-dir
+  writability, git-tracked db files) for config-only CI machines.

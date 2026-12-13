@@ -207,6 +207,12 @@ pub struct RunQuery {
     pub until: Option<u32>,
     /// Case-insensitive substring of the run summary or error message.
     pub search: Option<String>,
+    /// Keep only runs whose total token usage exceeds this bound (strictly
+    /// greater; mirrors the CLI `runs --tokens-gt`).
+    pub tokens_gt: Option<u64>,
+    /// Keep only runs whose total token usage is below this bound (strictly
+    /// less; mirrors the CLI `runs --tokens-lt`).
+    pub tokens_lt: Option<u64>,
     /// `true` adds a `total` field: the unpaginated match count for paging
     /// consumers (same semantics as the CLI `runs --total`).
     pub total: Option<bool>,
@@ -267,6 +273,13 @@ pub struct ExportQuery {
 }
 
 pub fn router(state: Arc<ApiState>) -> Router {
+    router_with_body_limit(state, None)
+}
+
+/// [`router`] plus the optional global request-body cap (`serve
+/// --max-body-bytes`): request bodies larger than the limit are rejected
+/// with 413 before any handler sees them (bounds memory on exposed binds).
+pub fn router_with_body_limit(state: Arc<ApiState>, max_body_bytes: Option<usize>) -> Router {
     // Control API (write endpoints + run control), token-gated when configured.
     let api = Router::new()
         .route("/run", post(run_start).get(run_status))
@@ -304,12 +317,13 @@ pub fn router(state: Arc<ApiState>) -> Router {
     } else {
         app = app.route("/", get(index));
     }
-    app.layer(axum::middleware::from_fn(log_requests))
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            cors_headers,
-        ))
-        .with_state(state)
+    let mut app = app.layer(axum::middleware::from_fn(log_requests)).layer(
+        axum::middleware::from_fn_with_state(state.clone(), cors_headers),
+    );
+    if let Some(max) = max_body_bytes {
+        app = app.layer(axum::extract::DefaultBodyLimit::max(max));
+    }
+    app.with_state(state)
 }
 
 /// Opt-in CORS headers for `serve --cors <origin>`: every response carries
@@ -578,6 +592,8 @@ async fn runs(
         since: q.since,
         until: q.until,
         search: q.search.as_deref(),
+        tokens_gt: q.tokens_gt,
+        tokens_lt: q.tokens_lt,
         ..Default::default()
     };
     let runs = state
@@ -1493,6 +1509,7 @@ pub async fn serve(
         pid_file,
         shutdown_timeout_secs,
         cors_origin: None,
+        max_body_bytes: None,
     })
     .await
 }
@@ -1516,6 +1533,9 @@ pub struct ServeOpts<'a> {
     pub shutdown_timeout_secs: Option<u64>,
     /// Opt-in `Access-Control-Allow-Origin` value (`--cors`).
     pub cors_origin: Option<&'a str>,
+    /// Global request-body cap in bytes (`--max-body-bytes`); `None` leaves
+    /// bodies uncapped.
+    pub max_body_bytes: Option<usize>,
 }
 
 /// [`serve`] with the full option surface, incl. the `--cors` override.
@@ -1580,6 +1600,9 @@ pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
         .with_context(|| format!("binding {addr}"))?;
     let bound = listener.local_addr().context("reading bound address")?;
     tracing::info!("{}", bound_addr_message(addr, bound));
+    if let Some(max) = opts.max_body_bytes {
+        tracing::info!("request bodies capped at {max} bytes (--max-body-bytes)");
+    }
     if let Some(path) = port_file {
         write_port_file(path, bound)?;
         tracing::info!("wrote bound port {} to {}", bound.port(), path.display());
@@ -1589,7 +1612,7 @@ pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
         tracing::info!("wrote PID {} to {}", std::process::id(), path.display());
     }
     let shutdown_state = state.clone();
-    let served = axum::serve(listener, router(state))
+    let served = axum::serve(listener, router_with_body_limit(state, opts.max_body_bytes))
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
             // Graceful shutdown: ask an active run to stop after its current

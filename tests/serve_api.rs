@@ -1128,3 +1128,31 @@ fn serve_without_cors_sends_no_allow_origin() {
     child.kill().unwrap();
     let _ = child.wait();
 }
+
+/// `serve --max-body-bytes` rejects oversized request bodies with 413 while
+/// small ones still reach the handler.
+#[test]
+fn serve_max_body_bytes_rejects_oversized_bodies() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+    let (_child, base) = spawn_serve(dir.path(), &["--max-body-bytes", "16"]);
+
+    let client = reqwest::blocking::Client::new();
+    // Oversized body: rejected with 413 before the handler sees it.
+    let res = client
+        .put(format!("{base}/api/config"))
+        .body("this body is definitely larger than sixteen bytes")
+        .send()
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Small body (10 bytes): reaches the handler — invalid config answers
+    // 400, not 413.
+    let res = client
+        .put(format!("{base}/api/config"))
+        .body("chain = 5\n")
+        .send()
+        .unwrap();
+    assert_ne!(res.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+}

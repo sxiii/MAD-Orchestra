@@ -178,6 +178,12 @@ pub struct RunFilter<'a> {
     /// Case-insensitive substring of the run summary or error message
     /// (ASCII case-insensitivity; LIKE wildcards in the needle are escaped).
     pub search: Option<&'a str>,
+    /// Keep only runs whose total token usage (prompt + completion,
+    /// `NULL` counted as 0) exceeds this bound (strictly greater).
+    pub tokens_gt: Option<u64>,
+    /// Keep only runs whose total token usage is below this bound
+    /// (strictly less).
+    pub tokens_lt: Option<u64>,
 }
 
 /// WHERE-clause builder shared by [`Db::query_runs`] and
@@ -221,6 +227,17 @@ fn run_conds(filter: &RunFilter<'_>) -> (Vec<String>, Vec<String>) {
         conds.push("(summary LIKE ? ESCAPE '\\' OR error LIKE ? ESCAPE '\\')".to_string());
         params.push(pattern.clone());
         params.push(pattern);
+    }
+    let token_sum = "(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0))";
+    // CAST keeps the comparison numeric: filter params bind as TEXT and a
+    // bare text operand would lose to every number in SQLite ordering.
+    if let Some(gt) = filter.tokens_gt {
+        conds.push(format!("{token_sum} > CAST(? AS INTEGER)"));
+        params.push(gt.to_string());
+    }
+    if let Some(lt) = filter.tokens_lt {
+        conds.push(format!("{token_sum} < CAST(? AS INTEGER)"));
+        params.push(lt.to_string());
     }
     (conds, params)
 }
@@ -2556,6 +2573,61 @@ mod tests {
             })
             .unwrap();
         assert_eq!(skipped.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 1]);
+    }
+
+    #[test]
+    fn query_runs_token_bounds() {
+        let db = Db::open_memory().unwrap();
+        let ok = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        // Totals: 15, 0 (NULLs count as 0), 100.
+        db.insert_run(1, 0, "manager", None, Ok(&ok), Some((5, 10)))
+            .unwrap();
+        db.insert_run(1, 1, "developer", Some("strict"), Err("boom"), None)
+            .unwrap();
+        db.insert_run(2, 0, "manager", None, Ok(&ok), Some((60, 40)))
+            .unwrap();
+
+        // Strictly-greater keeps only runs above the bound.
+        let gt = db
+            .query_runs(&RunFilter {
+                tokens_gt: Some(15),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(gt.iter().map(|r| r.id).collect::<Vec<_>>(), [3]);
+        let gt_eq = db
+            .query_runs(&RunFilter {
+                tokens_gt: Some(100),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(gt_eq.is_empty(), "strictly greater, so 100 is excluded");
+
+        // Strictly-less keeps the zero-token and small runs.
+        let lt = db
+            .query_runs(&RunFilter {
+                tokens_lt: Some(100),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(lt.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 1]);
+
+        // Combined window, and counts agree with the listing.
+        let window = RunFilter {
+            tokens_gt: Some(5),
+            tokens_lt: Some(50),
+            ..Default::default()
+        };
+        let in_window = db.query_runs(&window).unwrap();
+        assert_eq!(in_window.iter().map(|r| r.id).collect::<Vec<_>>(), [1]);
+        assert_eq!(db.count_runs(&window).unwrap(), 1);
     }
 
     #[test]

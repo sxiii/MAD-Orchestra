@@ -267,6 +267,14 @@ enum Command {
         /// Case-insensitive substring of the run summary or error message.
         #[arg(long)]
         search: Option<String>,
+        /// Keep only runs whose total token usage (prompt + completion)
+        /// exceeds this bound (SQL-side, strictly greater).
+        #[arg(long, value_name = "N")]
+        tokens_gt: Option<u64>,
+        /// Keep only runs whose total token usage is below this bound
+        /// (SQL-side, strictly less); pairs with `--tokens-gt` for a range.
+        #[arg(long, value_name = "N")]
+        tokens_lt: Option<u64>,
         /// Keep only the newest N matches.
         #[arg(long)]
         limit: Option<usize>,
@@ -495,6 +503,11 @@ enum Command {
         /// Skip the engine reachability probe.
         #[arg(long)]
         no_engine: bool,
+        /// Skip the db checks (open/schema version, auto-vacuum hint,
+        /// db-dir writability, git-tracked db files) — for config-only CI
+        /// machines without a db.
+        #[arg(long)]
+        no_db: bool,
         /// Engine reachability probe timeout in seconds (default 2, max
         /// 3600) — raise it for slow or remote engines.
         #[arg(long, value_name = "SECS", default_value_t = mad_orchestra::doctor::DEFAULT_ENGINE_TIMEOUT.as_secs(), value_parser = clap::value_parser!(u64).range(1..=mad_orchestra::doctor::MAX_ENGINE_TIMEOUT_SECS))]
@@ -548,6 +561,10 @@ enum Command {
         /// the API without a proxy.
         #[arg(long, value_name = "ORIGIN")]
         cors: Option<String>,
+        /// Reject request bodies larger than this many bytes (413) — bounds
+        /// memory use of the JSON write endpoints on exposed binds.
+        #[arg(long, value_name = "BYTES")]
+        max_body_bytes: Option<usize>,
     },
     /// Print a shell completion script (install it per your shell's docs).
     Completions {
@@ -707,6 +724,8 @@ async fn run(cli: Cli) -> Result<()> {
             until,
             sort,
             search,
+            tokens_gt,
+            tokens_lt,
             limit,
             offset,
             json,
@@ -725,6 +744,8 @@ async fn run(cli: Cli) -> Result<()> {
                 until,
                 sort,
                 search: search.as_deref(),
+                tokens_gt,
+                tokens_lt,
                 limit,
                 offset,
                 json,
@@ -831,6 +852,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Doctor {
             project,
             no_engine,
+            no_db,
             engine_timeout,
             json,
             strict,
@@ -838,6 +860,7 @@ async fn run(cli: Cli) -> Result<()> {
             &project,
             !no_engine,
             std::time::Duration::from_secs(engine_timeout),
+            no_db,
             json,
             strict,
         ),
@@ -850,6 +873,7 @@ async fn run(cli: Cli) -> Result<()> {
             pid_file,
             shutdown_timeout,
             cors,
+            max_body_bytes,
             ..
         } => {
             mad_orchestra::api::serve_opts(mad_orchestra::api::ServeOpts {
@@ -861,6 +885,7 @@ async fn run(cli: Cli) -> Result<()> {
                 pid_file: pid_file.as_deref(),
                 shutdown_timeout_secs: shutdown_timeout,
                 cors_origin: cors.as_deref(),
+                max_body_bytes,
             })
             .await
         }
@@ -1823,6 +1848,8 @@ struct RunsArgs<'a> {
     until: Option<u32>,
     sort: RunSort,
     search: Option<&'a str>,
+    tokens_gt: Option<u64>,
+    tokens_lt: Option<u64>,
     limit: Option<usize>,
     offset: Option<usize>,
     json: bool,
@@ -1844,6 +1871,8 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
         since: args.since,
         until: args.until,
         search: args.search,
+        tokens_gt: args.tokens_gt,
+        tokens_lt: args.tokens_lt,
         limit: args.limit,
         offset: args.offset,
     };
@@ -2422,11 +2451,12 @@ fn cmd_doctor(
     project: &Path,
     check_engine: bool,
     engine_timeout: std::time::Duration,
+    skip_db: bool,
     json: bool,
     strict: bool,
 ) -> Result<()> {
     let checks =
-        mad_orchestra::doctor::doctor_with_engine_timeout(project, check_engine, engine_timeout)?;
+        mad_orchestra::doctor::doctor_opts(project, check_engine, engine_timeout, skip_db)?;
     report_checks(&checks, json, strict, project)
 }
 

@@ -187,6 +187,10 @@ enum Command {
         /// instead of the plain-text lines; conflicts with `--json`.
         #[arg(long, conflicts_with = "json")]
         markdown: bool,
+        /// Write the Markdown digest to this file (missing parent directories
+        /// are created) instead of stdout; requires `--markdown`.
+        #[arg(long, requires = "markdown")]
+        out: Option<PathBuf>,
     },
     /// List runs from the project database (read-only).
     Runs {
@@ -544,6 +548,7 @@ async fn run(cli: Cli) -> Result<()> {
             json,
             total,
             markdown,
+            out,
         } => cmd_notes(
             &project,
             &NotesArgs {
@@ -559,6 +564,7 @@ async fn run(cli: Cli) -> Result<()> {
                 json,
                 total,
                 markdown,
+                out,
             },
         ),
         Command::Runs {
@@ -1389,6 +1395,7 @@ struct NotesArgs<'a> {
     json: bool,
     total: bool,
     markdown: bool,
+    out: Option<PathBuf>,
 }
 
 fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
@@ -1429,8 +1436,14 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
         return Ok(());
     }
     if args.markdown {
-        print!("{}", notes_markdown(&notes));
-        return Ok(());
+        let text = notes_markdown(&notes);
+        return match args.out.as_deref() {
+            Some(path) => write_export_out(Some(path), &text),
+            None => {
+                print!("{text}");
+                Ok(())
+            }
+        };
     }
     for n in &notes {
         println!(

@@ -44,7 +44,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `run --json-logs` switches logs to structured JSON. A SIGINT during `run`
   is graceful: the current stage finishes and all committed state is kept.
 - **Iteration snapshots** — `[snapshot] git = true` commits PLAN.md/STATE.md
-  after each iteration when the workspace is a git repo (best-effort).
+  after each iteration when the workspace is a git repo (best-effort);
+  `doctor` warns when the flag is set but the workspace isn't a git repo
+  (snapshots would silently no-op).
 - **Role proposals** — agents can propose new roles, written to `proposals/`
   as drafts for human review (never auto-added to the chain).
 - **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores`, and
@@ -90,7 +92,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   reports version and run state. SIGINT during `serve` gracefully stops an
   active run and drains it before exiting. `/api/*` is gated by
   `MAD_UI_TOKEN` or `serve --token-file <path>` (the file wins; trimmed
-  contents, missing/empty file is an error), sent as a Bearer header or
+  contents, missing/empty file is an error; a world-readable token file
+  warns with a `chmod 600` hint), sent as a Bearer header or
   `?token=` for EventSource, compared in constant time) when set; a
   non-loopback bind without a token warns. `serve --json-logs` switches the
   control-plane logs (including the per-request log) to structured JSON,
@@ -134,7 +137,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   (with `--offset` for pagination); `--sort id|iteration|to` reorders the
   listing (chronological by default); `--json` emits a machine-readable array,
   or `{"total": N, "items": [...]}` with `--total` for paging consumers;
-  `--markdown` renders a review-friendly digest grouped by iteration.
+  `--markdown` renders a review-friendly digest grouped by iteration
+  (`--out <file>` writes it there instead of stdout, creating missing
+  parent dirs).
 - **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
   by `--role`, `--iteration`, `--failed`, `--since`, `--until` (inclusive
   upper bound), `--search` (summary/error

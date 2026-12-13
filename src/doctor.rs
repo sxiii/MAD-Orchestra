@@ -233,6 +233,10 @@ pub fn doctor_with_engine_timeout(
         checks.push(check);
     }
 
+    if let Some(check) = snapshot_git_check(&cfg, &workspace) {
+        checks.push(check);
+    }
+
     let tracked = git_tracked_db_files(&workspace);
     if !tracked.is_empty() {
         checks.push(
@@ -501,6 +505,29 @@ fn db_dir_writable_check(db_path: &Path) -> Option<Check> {
             )),
         ),
     }
+}
+
+/// Warn when `[snapshot] git = true` but the workspace is not a git repo:
+/// the pipeline's per-iteration snapshots only commit when the workspace
+/// has a `.git`, so they would silently no-op. Mirrors the repo-detection
+/// the pipeline itself uses (`workspace/.git` existing, file or directory —
+/// both a repo and a worktree marker).
+fn snapshot_git_check(cfg: &ProjectConfig, workspace: &Path) -> Option<Check> {
+    if !cfg.snapshot.git || workspace.join(".git").exists() {
+        return None;
+    }
+    Some(
+        Check::warn(format!(
+            "[snapshot] git = true but {} is not a git repository — iteration \
+             snapshots would be skipped",
+            workspace.display()
+        ))
+        .with_fix(format!(
+            "run `git init {}` (or in an ancestor directory), or set \
+             `[snapshot] git = false` in project.toml",
+            workspace.display()
+        )),
+    )
 }
 
 /// Workspace db files (`orchestra.db` plus its WAL/SHM sidecars) that git
@@ -1437,6 +1464,47 @@ stages = ["manager"]
         let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
         assert!(
             !checks.iter().any(|c| c.message.contains("tracked by git")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn snapshot_git_without_repo_warns_with_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        let project = dir.path().join("project.toml");
+        let toml = std::fs::read_to_string(&project).unwrap();
+        std::fs::write(&project, format!("{toml}\n[snapshot]\ngit = true\n")).unwrap();
+
+        // No .git in the workspace: warning with a `git init` fix hint.
+        let checks = doctor(&project, false).unwrap();
+        let warn = checks
+            .iter()
+            .find(|c| c.severity == Severity::Warn && c.message.contains("not a git repository"))
+            .expect("snapshot git without a repo should warn");
+        assert!(warn.fix.as_deref().unwrap_or("").contains("git init"));
+
+        // A .git directory (repo or worktree marker) makes it silent.
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let checks = doctor(&project, false).unwrap();
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("not a git repository")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn snapshot_git_disabled_is_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        // Default config (snapshot off) never warns about the missing repo.
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("not a git repository")),
             "{checks:?}"
         );
     }

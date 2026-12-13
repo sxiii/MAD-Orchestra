@@ -464,6 +464,22 @@ are listed at the bottom.
       repo; warning carries a `git rm --cached` + `.gitignore` fix hint);
       unit tests `git_tracked_db_files_warns` /
       `non_git_workspace_is_silent_about_tracked_db` (2026-12-13)
+- [x] `notes --markdown --out <file>` — write the Markdown digest to a file
+      (missing parent dirs created via `write_export_out`) instead of stdout;
+      `--out` requires `--markdown` (clap `requires`); CLI tests
+      `notes_markdown_out_writes_to_file` / `notes_out_requires_markdown`
+      (2026-12-13)
+- [x] `serve --token-file` warns when the token file is world-readable —
+      loose permissions leak the control token; pure `token_file_mode_warning`
+      (any "other" permission bit set; unix-only, best-effort) with a
+      `chmod 600` fix hint logged at startup; unit test
+      `world_readable_token_file_warns` (2026-12-13)
+- [x] `doctor` check: warn when `[snapshot] git = true` but the workspace is
+      not a git repo — per-iteration snapshots would silently no-op
+      (`snapshot_git_check`, mirrors the pipeline's `workspace/.git`
+      detection; warning carries a `git init` / `git = false` fix hint);
+      unit tests `snapshot_git_without_repo_warns_with_hint` /
+      `snapshot_git_disabled_is_silent` (2026-12-13)
 
 ## Deferred (by design)
 
@@ -480,14 +496,8 @@ are listed at the bottom.
       same pagination-needle pattern
 - [ ] `doctor` check for PLAN.md/STATE.md missing or untracked in a git
       workspace (snapshot mode would commit nothing silently)
-- [ ] `doctor` check: warn when `[snapshot] git = true` but the workspace is
-      not a git repo (snapshots would silently no-op)
 - [ ] API `GET /api/config/schema` — JSON schema of project.toml so the UI
       config editor can validate client-side
-- [ ] `notes --markdown --out <file>` — write the Markdown digest to a file
-      instead of stdout
-- [ ] `serve --token-file` should warn when the token file is world-readable
-      (loose permissions leak the control token)
 
 - [ ] `run --variant <role>=<variant>` — one-off CLI override of a role's
       selected variant, for quick experiments without editing project.toml
@@ -609,3 +619,17 @@ are listed at the bottom.
 - [ ] UI: keyboard shortcut hints (/? for a help overlay) in the dashboard
 - [ ] `serve` startup info line listing which read endpoints are enabled when
   `--read-only` lands, so operators see the mode without guessing
+
+- [ ] `show --markdown` — Markdown digest of the `show` overview, mirroring
+  `notes --markdown`
+- [ ] `export --markdown` — human-readable full-export digest (runs/notes/
+  scores/token sections) next to the JSON dump
+- [ ] `notes --json --out <file>` — file output for the JSON listing (same
+  `write_export_out` pattern as `--markdown --out`)
+- [ ] `serve --pid-file <path>` — write the process PID on startup and remove
+  it on shutdown (like `--port-file`, for init scripts)
+- [ ] `db backup --verify` — run `integrity_check` against the written copy
+  and fail on a corrupt backup
+- [ ] `doctor` check: warn when `[maintenance] auto_vacuum_mb` is set but the
+  db file doesn't exist yet (vacuum can't do anything; likely typo or stale
+  config)

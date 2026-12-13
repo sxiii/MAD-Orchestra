@@ -1277,6 +1277,32 @@ pub fn resolve_ui_token(token_file: Option<&std::path::Path>) -> Result<Option<S
         .filter(|v| !v.trim().is_empty()))
 }
 
+/// Advisory warning when a `--token-file` is world-readable: any local user
+/// could read the control token. Returns the fix hint when the file's mode
+/// has any "other" permission bit set; `None` when owner-only or when the
+/// mode can't be read (the file read in [`resolve_ui_token`] would fail
+/// loudly there anyway). Best-effort: advisory only, never an error.
+#[cfg(unix)]
+fn token_file_mode_warning(path: &std::path::Path) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = std::fs::metadata(path).ok()?.permissions().mode();
+    (mode & 0o007 != 0).then(|| {
+        format!(
+            "token file {} is world-readable (mode {:o}) — any local user can \
+             read the control token; tighten with `chmod 600 {}`",
+            path.display(),
+            mode & 0o777,
+            path.display()
+        )
+    })
+}
+
+/// Non-unix platforms have no permission bits to inspect — never warn.
+#[cfg(not(unix))]
+fn token_file_mode_warning(_path: &std::path::Path) -> Option<String> {
+    None
+}
+
 /// Default cap (seconds) for the SIGINT drain of an active run.
 pub const DEFAULT_SHUTDOWN_TIMEOUT_SECS: u64 = 30;
 
@@ -1338,6 +1364,9 @@ pub async fn serve(
         }
         if std::env::var("MAD_UI_TOKEN").is_ok_and(|v| !v.trim().is_empty()) {
             tracing::warn!("--token-file takes precedence over MAD_UI_TOKEN");
+        }
+        if let Some(msg) = token_file_mode_warning(path) {
+            tracing::warn!("{msg}");
         }
     }
     if token.is_none() && !is_loopback_addr(addr) {
@@ -2930,6 +2959,31 @@ iterations = 1
         )
         .await;
         assert_eq!(status, axum::http::StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn world_readable_token_file_warns() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("token");
+        std::fs::write(&file, "s3cret\n").unwrap();
+
+        // Owner-only mode: silent.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(super::token_file_mode_warning(&file).is_none());
+
+        // World-readable: warning naming the exact fix.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let msg = super::token_file_mode_warning(&file).expect("world-readable should warn");
+        assert!(msg.contains("chmod 600"), "{msg}");
+
+        // Other-readable-only bits also count (group-only is fine).
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(super::token_file_mode_warning(&file).is_none());
+
+        // Missing file: best-effort, no warning (the read fails loudly earlier).
+        assert!(super::token_file_mode_warning(&dir.path().join("nope")).is_none());
     }
 
     #[tokio::test]

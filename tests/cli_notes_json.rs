@@ -279,3 +279,43 @@ fn notes_markdown_conflicts_with_json() {
         .expect("running mad-orchestra notes");
     assert!(!out.status.success(), "--markdown and --json must conflict");
 }
+
+#[test]
+fn notes_markdown_out_writes_to_file() {
+    let dir = scaffold();
+    // The target lives in a not-yet-existing directory; the write creates it.
+    let target = dir.path().join("digests/nested/notes.md");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["notes", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--markdown", "--out"])
+        .arg(&target)
+        .output()
+        .expect("running mad-orchestra notes");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Nothing but the file write on stdout.
+    assert!(out.stdout.is_empty(), "stdout: {:?}", out.stdout);
+    let text = std::fs::read_to_string(&target).unwrap();
+    assert!(text.starts_with("# Notes\n"), "{text}");
+    assert!(text.contains("## Iteration 1"), "{text}");
+    assert!(text.contains("## Iteration 2"), "{text}");
+}
+
+#[test]
+fn notes_out_requires_markdown() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["notes", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--out", "notes.md"])
+        .output()
+        .expect("running mad-orchestra notes");
+    assert!(
+        !out.status.success(),
+        "--out without --markdown must be rejected"
+    );
+}

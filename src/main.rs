@@ -1494,6 +1494,12 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
     };
     match args.out {
         Some(path) => {
+            // Create missing parent directories so a dump path into a
+            // not-yet-existing dir doesn't fail with a raw io error.
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("creating export directory {}", parent.display()))?;
+            }
             std::fs::write(path, format!("{text}\n"))
                 .with_context(|| format!("writing export to {}", path.display()))?;
         }

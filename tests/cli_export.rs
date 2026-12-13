@@ -100,6 +100,16 @@ fn export_out_writes_file() {
 }
 
 #[test]
+fn export_out_creates_missing_parent_dirs() {
+    let dir = scaffold();
+    let dest = dir.path().join("dumps").join("nested").join("dump.json");
+    export_cmd(dir.path(), &["--out", dest.to_str().unwrap()]);
+    let text = std::fs::read_to_string(&dest).expect("export file written into new dirs");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("valid JSON output");
+    assert!(value["notes"].as_array().unwrap().len() == 1);
+}
+
+#[test]
 fn export_includes_token_totals() {
     let dir = scaffold();
     let db = Db::open(&dir.path().join("orchestra.db")).unwrap();

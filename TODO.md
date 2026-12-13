@@ -297,6 +297,10 @@ are listed at the bottom.
       validated with a pure `timestamp::is_rfc3339_utc` (fail-fast on bad
       shapes), plus `GET /export?generated_at=` API parity with a 400 on
       invalid input; timestamp/api/cli tests (2026-12-13)
+- [x] `export --out <file>` — create missing parent directories before
+      writing, so a dump path into a not-yet-existing dir doesn't fail with a
+      raw io error (test `export_out_creates_missing_parent_dirs`)
+      (2026-12-13)
 
 ## Done (2026-12-13)
 
@@ -462,11 +466,15 @@ are listed at the bottom.
 - [ ] `serve --probe-engine` — optional startup reachability probe of the
   `[model] base_url`, logged as a warning when unreachable (surfaces a
   misconfigured engine before the first run)
-- [ ] `export --out <file>` — create missing parent directories before
-  writing, so a dump path into a not-yet-existing dir doesn't fail with a
-  raw io error
 - [ ] Subprocess-level tests for the `doctor`/`validate` CLI (`--json`
   report shape, `--strict` non-zero exit on warnings) — only unit-level
   coverage exists today
 - [ ] `doctor` check: warn when an `AGENT.md` is empty or whitespace-only
   (the role would run with a blank description)
+- [ ] `notes --markdown` — render the note listing as a Markdown digest for
+  review-friendly sharing alongside the text/JSON outputs
+- [ ] `db backup` pre-hook — optionally run `PRAGMA wal_checkpoint(TRUNCATE)`
+  before copying so the backup includes committed WAL data
+- [ ] `serve --allowed-origin-check` style startup warning when the UI site
+  is served but no token is set and the bind is non-loopback (surfaced more
+  loudly than the current single warn line)

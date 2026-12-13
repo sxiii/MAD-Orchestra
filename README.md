@@ -100,7 +100,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `generated_at` UTC timestamp (RFC 3339, so repeated dumps can be told
   apart), and a self-describing `pipeline` section (resolved chain stages
   and iteration count) for external tooling; pretty by default (`--compact` for one
-  line), `--out <file>` writes to a file instead of stdout, `--role <role>`
+  line), `--out <file>` writes to a file instead of stdout (creating missing
+  parent directories), `--role <role>`
   narrows the dump to one agent role (its runs, authored notes, scores, and
   token totals), `--iteration <n>` narrows it to one iteration (conflicts
   with `--role`), and `--since <n>` dumps cumulatively from iteration `n`

@@ -217,6 +217,12 @@ fn serve_serves_health_runs_notes_scores_over_http() {
         .json()
         .unwrap();
     assert_eq!(body["status"], "ok");
+    // The db file exists behind the served workspace, so the health
+    // endpoint reports its size for growth monitoring.
+    assert!(
+        body["db_file_bytes"].as_u64().is_some_and(|n| n > 0),
+        "health should report db_file_bytes: {body}"
+    );
 
     // HEAD /health is a body-less liveness probe.
     let head = client.head(format!("{base}/health")).send().unwrap();

@@ -594,6 +594,25 @@ are listed at the bottom.
   `show_markdown_tokens_appends_usage_and_total` /
   `show_markdown_conflicts_with_json` (2026-12-13)
 
+- [x] `run --dry-run --json` — machine-readable resolved plan (model with
+  `api_key_set` boolean instead of the secret, env-override descriptions,
+  chain stages with per-role variant/node/temp/max_tokens, nodes, context
+  budget, retry, agents on disk, warnings) for CI/automation; `run --json`
+  without `--dry-run` is rejected; pure `dry_run_plan_json` helper; CLI
+  tests `dry_run_json_emits_resolved_plan_with_redacted_secrets` /
+  `dry_run_json_lists_agents_on_disk_and_warnings` /
+  `dry_run_json_requires_dry_run` (2026-12-13)
+- [x] `show --summary` — one-line per-section counts (runs ok/fail, notes,
+  scores) with the role/iteration/window filters applied, for a quick
+  health glance; conflicts with `--json`/`--markdown`; pure
+  `show_summary` helper; CLI tests `show_summary_counts_sections` /
+  `show_summary_honors_role_filter` /
+  `show_summary_conflicts_with_json_and_markdown` (2026-12-13)
+- [x] `/health` reports `db_file_bytes` — best-effort db file size (0 when
+  no workspace is known) so monitoring dashboards can watch db growth
+  without a separate stats call; api unit test + serve_api subprocess test
+  extended (2026-12-13)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -605,14 +624,10 @@ are listed at the bottom.
 
 - [ ] `show --stats` — reuse the per-recipient note summary in the `show`
   overview digest
-- [ ] `show --summary` — one-line per-section counts (runs ok/fail, notes,
-  scores) without listing rows, for a quick health glance
 - [ ] `run --exit-code-on-failure` — exit non-zero when any stage failed
   (CI gating; `run` currently exits 0 even on stage failures)
 - [ ] `doctor --no-db` — skip the db checks (writability, tracked files,
   auto-vacuum) for config-only CI machines without a db
-- [ ] `/health` reports `db_file_bytes` so monitoring dashboards can watch
-  db growth without a separate stats call
 - [ ] UI: search input in the notes browser backed by `?search=`, with the
       needle preserved across Prev/Next pagination
 - [ ] UI: search input in the runs browser backed by the new `/runs?search=`,
@@ -629,10 +644,8 @@ are listed at the bottom.
 
 - [ ] `POST /api/db/maintenance` prune with a `"dry_run": true` field (plus a
       UI preview button) — API/UI parity for the new CLI `--dry-run`
-- [ ] `run --dry-run --json` — machine-readable resolved plan (chain, agents,
-      variants, nodes) for CI/automation
-- [ ] `db prune` also clears stale per-iteration `state` rows belonging to
-      pruned iterations (currently only runs/notes/scores are dropped)
+- [ ] `db prune --force` below the anchor could reset the `state` table's
+      `iteration` key (the anchor survives prunes and guards the next one)
 - [ ] `db backup <path>` — consistent offline copy via the SQLite online
       backup API (rusqlite `backup`) for safe archiving before maintenance
 - [ ] `POST /api/run` with `"dry_run": true` — return the resolved plan as
@@ -718,8 +731,9 @@ are listed at the bottom.
 - [ ] Integration test: `run --stop-on-error` actually halts the chain
   after a failing stage (only unit-level coverage today)
 
-- [ ] `export --include-state` — add the per-iteration `state` rows to the
-  dump (today only runs/notes/scores/token_totals are exported)
+- [ ] `export --include-state` — add the `state` key/value pairs (pipeline
+  flags, iteration anchor) to the dump (today only runs/notes/scores/
+  token_totals are exported; the table is key/value, not per-iteration)
 
 - [ ] `notes --since-unread`-style marker — track the newest note id in state
   so callers can poll only new notes without remembering the last id
@@ -735,8 +749,8 @@ are listed at the bottom.
   and fail on a corrupt backup
 
 
-- [ ] `export --state-only` — cheap dump of just the per-iteration `state`
-  rows (pairs with the planned `--include-state`)
+- [ ] `export --state-only` — cheap dump of just the `state` key/value
+  pairs (pairs with the planned `--include-state`)
 - [ ] `doctor` check: warn when the db's max stored iteration is below
   `chain.iterations` while STATE.md claims a later iteration (crashed-run
   residue that `run --resume` would misjudge)

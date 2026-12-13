@@ -85,7 +85,8 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   valid), and `POST /api/notes` (manually inject a note to steer agents —
   lands on the current iteration). Run status and the SSE `done` event
   carry per-stage benchmarks (latency + tokens/sec when reported); `/health`
-  reports version and run state. SIGINT during `serve` gracefully stops an
+  reports version, run state, and `db_file_bytes` (best-effort db file size
+  for growth monitoring). SIGINT during `serve` gracefully stops an
   active run and drains it before exiting. `/api/*` is gated by
   `MAD_UI_TOKEN` or `serve --token-file <path>` (the file wins; trimmed
   contents, missing/empty file is an error; a world-readable token file
@@ -176,12 +177,17 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   (runs/notes/scores/token_totals) with the same shape as `export`;
   `show --markdown` renders the same overview as a Markdown digest
   (`## Runs`/`## Notes`/`## Scores` sections with the filtered entries as
-  bullets, conflicts with `--json`).
+  bullets, conflicts with `--json`); `show --summary` prints only
+  per-section counts (runs ok/fail, notes, scores) for a quick health
+  glance.
 - **Shell completions** — `mad-orchestra completions <shell>` prints a
   bash/zsh/fish completion script.
 - **Dry run** — `mad-orchestra run --dry-run` prints the resolved chain,
   agents, variants, and node assignments without touching the engine or
-  database; useful for CI and config debugging. `run --print-config` dumps
+  database; useful for CI and config debugging; `--json` emits the same
+  resolved plan as machine-readable JSON (model with `api_key_set` boolean
+  instead of the secret, chain with per-role resolution, nodes, context
+  budget, retry, agents on disk, and warnings). `run --print-config` dumps
   the fully resolved config (env/CLI overrides applied, `api_key` redacted)
   as TOML for debugging env/monorepo setups.
 - **DB maintenance** — `mad-orchestra db vacuum` reclaims free pages (reports

@@ -114,6 +114,10 @@ enum Command {
         /// Structured JSON log output instead of the human-readable format.
         #[arg(long)]
         json_logs: bool,
+        /// Emit the resolved dry-run plan as JSON (requires `--dry-run`)
+        /// instead of the human-readable dump — for CI/automation.
+        #[arg(long)]
+        json: bool,
     },
     /// Scaffold an agents/ directory and project.toml template.
     Init {
@@ -138,6 +142,11 @@ enum Command {
         /// conflicts with `--json`.
         #[arg(long, conflicts_with = "json")]
         markdown: bool,
+        /// Print only per-section counts (runs ok/fail, notes, scores)
+        /// instead of listing rows — a quick health glance; conflicts with
+        /// `--json`/`--markdown`.
+        #[arg(long, conflicts_with_all = ["json", "markdown"])]
+        summary: bool,
         /// Only runs/notes/scores of this role (notes: authored or addressed).
         #[arg(long)]
         role: Option<String>,
@@ -553,13 +562,17 @@ async fn run(cli: Cli) -> Result<()> {
             max_iterations,
             stop_on_error,
             benchmark,
+            json,
             ..
         } => {
             if dry_run {
-                cmd_dry_run(&project, base_url.as_deref())
+                cmd_dry_run(&project, base_url.as_deref(), json)
             } else if print_config {
                 cmd_print_config(&project, base_url.as_deref())
             } else {
+                if json {
+                    anyhow::bail!("--json requires --dry-run");
+                }
                 cmd_run(&project, base_url, max_iterations, stop_on_error, benchmark).await
             }
         }
@@ -569,6 +582,7 @@ async fn run(cli: Cli) -> Result<()> {
             tokens,
             json,
             markdown,
+            summary,
             role,
             iteration,
             since,
@@ -579,6 +593,7 @@ async fn run(cli: Cli) -> Result<()> {
                 tokens,
                 json,
                 markdown,
+                summary,
                 role: role.as_deref(),
                 iteration,
                 since,
@@ -937,14 +952,20 @@ async fn cmd_run(
 
 /// Print the resolved chain, agents, variants, and node assignments without
 /// touching the engine or database. Useful for CI and debugging config.
-fn cmd_dry_run(project: &Path, base_url_override: Option<&str>) -> Result<()> {
-    use mad_orchestra::config::{AgentStore, ProjectConfig};
+fn cmd_dry_run(project: &Path, base_url_override: Option<&str>, json: bool) -> Result<()> {
+    use mad_orchestra::config::ProjectConfig;
 
     let mut cfg = ProjectConfig::load(project)?;
     if let Some(url) = base_url_override {
         cfg.model.base_url = url.to_string();
     }
     cfg.validate()?;
+
+    if json {
+        let value = dry_run_plan_json(project, &cfg)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(());
+    }
 
     // --- model section ---
     println!("== model ==");
@@ -1050,6 +1071,7 @@ fn cmd_dry_run(project: &Path, base_url_override: Option<&str>) -> Result<()> {
     );
 
     // --- agent status ---
+    use mad_orchestra::config::AgentStore;
     let workspace = workspace_for(project)?;
     let agents_dir = workspace.join("agents");
     if agents_dir.is_dir() {
@@ -1097,6 +1119,105 @@ fn cmd_dry_run(project: &Path, base_url_override: Option<&str>) -> Result<()> {
 
     // Don't touch the DB or PLAN.md — dry-run is read-only.
     Ok(())
+}
+
+/// Machine-readable resolved plan for `run --dry-run --json`: model
+/// (secrets redacted to a boolean), env-override descriptions, the chain
+/// with per-role resolution, nodes, context budget, retry settings, the
+/// agents on disk, and lint warnings — the JSON twin of the text dump.
+fn dry_run_plan_json(
+    project: &Path,
+    cfg: &mad_orchestra::config::ProjectConfig,
+) -> Result<serde_json::Value> {
+    use mad_orchestra::config::{AgentStore, Stage};
+
+    let role_json = |role: &str| {
+        let sel = cfg.selection_of(role);
+        serde_json::json!({
+            "role": role,
+            "variant": sel.and_then(|s| s.variant.clone()),
+            "node": sel.and_then(|s| s.node.clone()),
+            "temperature": sel.and_then(|s| s.temperature),
+            "max_tokens": sel.and_then(|s| s.max_tokens),
+        })
+    };
+    let stages: Vec<serde_json::Value> = cfg
+        .chain
+        .stages()
+        .iter()
+        .enumerate()
+        .map(|(i, stage)| match stage {
+            Stage::One(role) => serde_json::json!({
+                "stage": i + 1,
+                "parallel": false,
+                "roles": [role_json(role)],
+            }),
+            Stage::Group(roles) => serde_json::json!({
+                "stage": i + 1,
+                "parallel": true,
+                "roles": roles.iter().map(|r| role_json(r)).collect::<Vec<_>>(),
+            }),
+        })
+        .collect();
+    let mut nodes = serde_json::Map::new();
+    for (name, node) in &cfg.nodes {
+        nodes.insert(
+            name.clone(),
+            serde_json::json!({
+                "url": node.base_url.clone().unwrap_or_else(|| {
+                    format!("(from ${})", mad_orchestra::config::env_node_url_var(name))
+                }),
+                "streaming": node.streaming,
+            }),
+        );
+    }
+    let mut agents_on_disk: Vec<serde_json::Value> = Vec::new();
+    let agents_dir = workspace_for(project)?.join("agents");
+    if agents_dir.is_dir() {
+        let store = AgentStore::load(&agents_dir, cfg)?;
+        for (name, desc) in store.roster() {
+            let variant = cfg.selection_of(&name).and_then(|s| s.variant.clone());
+            agents_on_disk.push(serde_json::json!({
+                "role": name, "variant": variant, "description": desc,
+            }));
+        }
+    }
+    let mut warnings: Vec<String> = Vec::new();
+    for role in cfg.unused_agents() {
+        warnings.push(format!("[agents] `{role}` is not used by any chain stage"));
+    }
+    for node in cfg.unused_nodes() {
+        warnings.push(format!("[nodes] `{node}` is not selected by any agent"));
+    }
+    if let Some(n) = cfg.warn_large_iterations() {
+        warnings.push(format!("chain.iterations = {n} (unusually large)"));
+    }
+    Ok(serde_json::json!({
+        "model": {
+            "base_url": cfg.model.base_url,
+            "model": cfg.model.model,
+            "temperature": cfg.model.temperature,
+            "max_tokens": cfg.model.max_tokens,
+            "streaming": cfg.model.streaming,
+            "api_key_set": cfg.model.api_key.is_some(),
+        },
+        "env_overrides": cfg.active_env_overrides().describe(),
+        "iterations": cfg.chain.iterations,
+        "stages": stages,
+        "nodes": nodes,
+        "context": {
+            "note_max_chars": cfg.context.note_max_chars,
+            "state_max_chars": cfg.context.state_max_chars,
+            "state_max_entries": cfg.context.state_max_entries,
+            "note_ttl_iterations": cfg.context.note_ttl_iterations,
+        },
+        "retry": {
+            "attempts": cfg.retry.attempts,
+            "delay_ms": cfg.retry.delay_ms,
+        },
+        "agents_on_disk": agents_on_disk,
+        "warnings": warnings,
+    }))
 }
 
 fn cmd_init(dir: &Path) -> Result<()> {
@@ -1173,6 +1294,7 @@ struct ShowArgs<'a> {
     tokens: bool,
     json: bool,
     markdown: bool,
+    summary: bool,
     role: Option<&'a str>,
     iteration: Option<u32>,
     since: Option<u32>,
@@ -1263,8 +1385,9 @@ fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
-    if args.markdown {
-        // Same filtering as the text overview, rendered as a digest.
+    if args.markdown || args.summary {
+        // Same filtering as the text overview, rendered as a digest or
+        // per-section counts.
         let mut runs = db.all_runs()?;
         if let Some(role) = args.role {
             runs.retain(|r| r.role == role);
@@ -1288,7 +1411,11 @@ fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
             .into_iter()
             .filter(|s| in_set(s.iteration, &s.role, &s.role))
             .collect();
-        print!("{}", show_markdown(&runs, &notes, &scores, args.tokens));
+        if args.summary {
+            print!("{}", show_summary(&runs, &notes, &scores));
+        } else {
+            print!("{}", show_markdown(&runs, &notes, &scores, args.tokens));
+        }
         return Ok(());
     }
     println!("== runs ==");
@@ -1514,6 +1641,23 @@ fn runs_stats(runs: &[mad_orchestra::db::Run]) -> Vec<(String, u64, u64, u64, u6
         .collect();
     out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     out
+}
+
+/// Count lines for `show --summary`: one line per section (runs with the
+/// failure count, notes, scores), no listing.
+fn show_summary(
+    runs: &[mad_orchestra::db::Run],
+    notes: &[mad_orchestra::db::StoredNote],
+    scores: &[mad_orchestra::db::Score],
+) -> String {
+    let failed = runs.iter().filter(|r| !r.ok).count();
+    format!(
+        "runs: {} ({} failed)\nnotes: {}\nscores: {}\n",
+        runs.len(),
+        failed,
+        notes.len(),
+        scores.len()
+    )
 }
 
 /// Markdown digest for `show --markdown`: one `## Runs`/`## Notes`/

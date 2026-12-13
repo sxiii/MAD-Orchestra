@@ -330,3 +330,136 @@ delay_ms = 250
         "dump is not a round-trip fixed point:\n--- first ---\n{first}\n--- second ---\n{second}"
     );
 }
+
+#[test]
+fn dry_run_json_emits_resolved_plan_with_redacted_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "qwen4-35b-a3b"
+api_key = "s3cret"
+
+[chain]
+stages = [["manager", "tester"], "developer"]
+iterations = 2
+
+[agents.manager]
+variant = "task-driven"
+temperature = 0.2
+"#,
+    )
+    .unwrap();
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--dry-run", "--json", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra run --dry-run --json");
+    assert!(
+        out.status.success(),
+        "dry-run --json failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    assert_eq!(value["model"]["base_url"], "http://127.0.0.1:8080/v1");
+    assert_eq!(value["model"]["api_key_set"], true);
+    assert_eq!(value["iterations"], 2);
+    // Stage 1 is a parallel group, stage 2 a single role.
+    assert_eq!(value["stages"][0]["parallel"], true);
+    assert_eq!(value["stages"][0]["roles"][0]["role"], "manager");
+    assert_eq!(value["stages"][0]["roles"][0]["variant"], "task-driven");
+    assert_eq!(value["stages"][0]["roles"][0]["temperature"], 0.2);
+    assert_eq!(value["stages"][0]["roles"][1]["role"], "tester");
+    assert_eq!(value["stages"][1]["parallel"], false);
+    assert_eq!(value["stages"][1]["roles"][0]["role"], "developer");
+    // Secrets are never dumped; no agents/ dir on disk here.
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("s3cret"));
+    assert_eq!(value["agents_on_disk"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn dry_run_json_lists_agents_on_disk_and_warnings() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents/manager/variants")).unwrap();
+    std::fs::write(
+        dir.path().join("agents/manager/AGENT.md"),
+        "# manager\nPlans the work.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("agents/manager/variants/task-driven.md"),
+        "Be terse.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "test"
+
+[chain]
+stages = ["manager"]
+iterations = 1
+
+[agents.manager]
+variant = "task-driven"
+
+[agents.scorer]
+variant = "strict"
+"#,
+    )
+    .unwrap();
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--dry-run", "--json", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra run --dry-run --json");
+    assert!(
+        out.status.success(),
+        "dry-run --json failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    let agents = value["agents_on_disk"].as_array().unwrap();
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0]["role"], "manager");
+    assert_eq!(agents[0]["variant"], "task-driven");
+    assert_eq!(agents[0]["description"], "# manager");
+    // The unused [agents.scorer] entry is surfaced as a warning.
+    let warnings = value["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().is_some_and(|s| s.contains("scorer"))),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn dry_run_json_requires_dry_run() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "test"
+
+[chain]
+stages = ["manager"]
+iterations = 1
+"#,
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--json", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra run --json");
+    assert!(!out.status.success(), "expected --json to be rejected");
+}

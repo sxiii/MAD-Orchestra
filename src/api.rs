@@ -358,10 +358,19 @@ async fn index() -> axum::response::Html<&'static str> {
 }
 
 async fn health(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
+    // Best-effort db file size so monitoring dashboards can watch db
+    // growth without a separate stats call (0 when no workspace is known).
+    let db_file_bytes = state
+        .workspace
+        .as_ref()
+        .and_then(|w| std::fs::metadata(w.join("orchestra.db")).ok())
+        .map(|m| m.len())
+        .unwrap_or(0);
     Json(serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "running": state.runner.status().running,
+        "db_file_bytes": db_file_bytes,
     }))
 }
 
@@ -2115,6 +2124,8 @@ mod tests {
         assert_eq!(body["status"], "ok");
         assert!(body["version"].as_str().is_some());
         assert_eq!(body["running"], false);
+        // No workspace behind the in-memory db, so the size probe is 0.
+        assert_eq!(body["db_file_bytes"], 0);
     }
 
     #[tokio::test]

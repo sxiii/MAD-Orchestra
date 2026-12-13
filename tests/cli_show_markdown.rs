@@ -121,3 +121,46 @@ fn show_markdown_conflicts_with_json() {
         .expect("running mad-orchestra show");
     assert!(!out.status.success(), "expected a conflict failure");
 }
+
+#[test]
+fn show_summary_counts_sections() {
+    let dir = scaffold();
+    // Add a failed run so the count line has a non-zero failure count.
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    db.insert_run(1, 1, "tester", None, Err("boom"), None)
+        .unwrap();
+    drop(db);
+    let stdout = show_cmd(dir.path(), &["--summary"]);
+    assert_eq!(
+        stdout, "runs: 2 (1 failed)\nnotes: 1\nscores: 1\n",
+        "{stdout}"
+    );
+}
+
+#[test]
+fn show_summary_honors_role_filter() {
+    let dir = scaffold();
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    db.insert_run(1, 1, "tester", None, Err("boom"), None)
+        .unwrap();
+    drop(db);
+    // The tester failure is filtered out; the scorer score drops too.
+    let stdout = show_cmd(dir.path(), &["--summary", "--role", "manager"]);
+    assert_eq!(
+        stdout, "runs: 1 (0 failed)\nnotes: 1\nscores: 0\n",
+        "{stdout}"
+    );
+}
+
+#[test]
+fn show_summary_conflicts_with_json_and_markdown() {
+    let dir = scaffold();
+    for flag in ["--json", "--markdown"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+            .args(["show", "--summary", flag, "--project"])
+            .arg(dir.path().join("project.toml"))
+            .output()
+            .expect("running mad-orchestra show");
+        assert!(!out.status.success(), "expected --summary {flag} conflict");
+    }
+}

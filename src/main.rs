@@ -140,6 +140,10 @@ enum Command {
         /// Cumulative window: notes from this iteration onward.
         #[arg(long)]
         since: Option<u32>,
+        /// Inclusive upper bound: notes up to this iteration. Pairs with
+        /// `--since` for a range window; an inverted window matches nothing.
+        #[arg(long)]
+        until: Option<u32>,
         /// Case-insensitive substring of the note body or recipient role.
         #[arg(long)]
         search: Option<String>,
@@ -183,6 +187,10 @@ enum Command {
         /// Cumulative window: runs from this iteration onward.
         #[arg(long)]
         since: Option<u32>,
+        /// Inclusive upper bound: runs up to this iteration. Pairs with
+        /// `--since` for a range window; an inverted window matches nothing.
+        #[arg(long)]
+        until: Option<u32>,
         /// Sort order for the listing (applied after `--limit`/`--offset`).
         #[arg(long, value_enum, default_value = "id")]
         sort: RunSort,
@@ -458,6 +466,7 @@ async fn run(cli: Cli) -> Result<()> {
             from,
             iteration,
             since,
+            until,
             search,
             sort,
             limit,
@@ -471,6 +480,7 @@ async fn run(cli: Cli) -> Result<()> {
                 from: from.as_deref(),
                 iteration,
                 since,
+                until,
                 search: search.as_deref(),
                 sort,
                 limit,
@@ -486,6 +496,7 @@ async fn run(cli: Cli) -> Result<()> {
             failed,
             ever_failed,
             since,
+            until,
             sort,
             search,
             limit,
@@ -501,6 +512,7 @@ async fn run(cli: Cli) -> Result<()> {
                 failed,
                 ever_failed,
                 since,
+                until,
                 sort,
                 search: search.as_deref(),
                 limit,
@@ -1147,6 +1159,7 @@ struct RunsArgs<'a> {
     failed: bool,
     ever_failed: bool,
     since: Option<u32>,
+    until: Option<u32>,
     sort: RunSort,
     search: Option<&'a str>,
     limit: Option<usize>,
@@ -1166,6 +1179,7 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
         failed: if args.failed { Some(true) } else { None },
         ever_failed: args.ever_failed,
         since: args.since,
+        until: args.until,
         search: args.search,
         limit: args.limit,
         offset: args.offset,
@@ -1226,6 +1240,7 @@ struct NotesArgs<'a> {
     from: Option<&'a str>,
     iteration: Option<u32>,
     since: Option<u32>,
+    until: Option<u32>,
     search: Option<&'a str>,
     sort: NoteSort,
     limit: Option<usize>,
@@ -1243,6 +1258,7 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
         from: args.from,
         iteration: args.iteration,
         since: args.since,
+        until: args.until,
         search: args.search,
         limit: args.limit,
         offset: args.offset,

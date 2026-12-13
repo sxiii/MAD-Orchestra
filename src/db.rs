@@ -74,6 +74,10 @@ pub struct NoteFilter<'a> {
     /// Cumulative window: keep notes from this iteration onward
     /// (`iteration >= since`).
     pub since: Option<u32>,
+    /// Inclusive upper bound: keep notes up to this iteration
+    /// (`iteration <= until`). An inverted window (`since > until`) simply
+    /// matches nothing.
+    pub until: Option<u32>,
     /// Keep only the newest N matches.
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
@@ -121,6 +125,10 @@ pub struct RunFilter<'a> {
     /// Cumulative window: keep runs from this iteration onward
     /// (`iteration >= since`).
     pub since: Option<u32>,
+    /// Inclusive upper bound: keep runs up to this iteration
+    /// (`iteration <= until`). An inverted window (`since > until`) simply
+    /// matches nothing.
+    pub until: Option<u32>,
     /// Keep only the newest N matches.
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
@@ -162,6 +170,10 @@ fn run_conds(filter: &RunFilter<'_>) -> (Vec<String>, Vec<String>) {
         conds.push("iteration >= ?".to_string());
         params.push(since.to_string());
     }
+    if let Some(until) = filter.until {
+        conds.push("iteration <= ?".to_string());
+        params.push(until.to_string());
+    }
     if let Some(search) = filter.search.filter(|s| !s.is_empty()) {
         let pattern = format!("%{}%", escape_like(search));
         conds.push("(summary LIKE ? ESCAPE '\\' OR error LIKE ? ESCAPE '\\')".to_string());
@@ -190,6 +202,10 @@ fn note_conds(filter: &NoteFilter<'_>) -> (Vec<String>, Vec<String>) {
     if let Some(since) = filter.since {
         conds.push("iteration >= ?".to_string());
         params.push(since.to_string());
+    }
+    if let Some(until) = filter.until {
+        conds.push("iteration <= ?".to_string());
+        params.push(until.to_string());
     }
     if let Some(search) = filter.search.filter(|s| !s.is_empty()) {
         let pattern = format!("%{}%", escape_like(search));
@@ -1029,6 +1045,53 @@ mod tests {
             .unwrap(),
             2
         );
+
+        // `until` is the inclusive upper bound: iterations 1 and 3 only.
+        let runs = db
+            .query_runs(&RunFilter {
+                until: Some(3),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(runs.iter().map(|r| r.iteration).collect::<Vec<_>>(), [3, 1]);
+        let notes = db
+            .query_notes(&NoteFilter {
+                until: Some(3),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            notes.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),
+            ["a"]
+        );
+        // The bounds combine: `since=3, until=3` is the single iteration 3.
+        assert_eq!(
+            db.count_runs(&RunFilter {
+                since: Some(3),
+                until: Some(3),
+                ..Default::default()
+            })
+            .unwrap(),
+            1
+        );
+        // An inverted window matches nothing (no error, just empty).
+        assert_eq!(
+            db.count_runs(&RunFilter {
+                since: Some(4),
+                until: Some(3),
+                ..Default::default()
+            })
+            .unwrap(),
+            0
+        );
+        assert!(db
+            .query_notes(&NoteFilter {
+                since: Some(4),
+                until: Some(3),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

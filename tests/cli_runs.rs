@@ -152,6 +152,34 @@ fn runs_since_and_total_and_sort() {
 }
 
 #[test]
+fn runs_until_bounds_iteration_window() {
+    let dir = scaffold();
+
+    // --until is the inclusive upper bound: iterations 1 only (ids 2, 1).
+    let stdout = runs_cmd(dir.path(), &["--json", "--until", "1"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = runs.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["id"], 2);
+    assert_eq!(arr[1]["id"], 1);
+
+    // --since and --until combine into a range window.
+    let stdout = runs_cmd(dir.path(), &["--json", "--since", "2", "--until", "2"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+    assert_eq!(runs[0]["id"], 3);
+
+    // An inverted window matches nothing but still succeeds.
+    let stdout = runs_cmd(dir.path(), &["--since", "2", "--until", "1"]);
+    assert!(stdout.contains("no runs match the filters"));
+
+    // --total honors the window too.
+    let stdout = runs_cmd(dir.path(), &["--json", "--total", "--until", "1"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["total"], 2);
+}
+
+#[test]
 fn runs_ever_failed_includes_recovered_retries() {
     let dir = scaffold();
     // Append a retry that succeeds after the developer failure (iter 1).

@@ -341,6 +341,10 @@ are listed at the bottom.
       windows rejected; `Db::export_json_range` backs it (`export_json_since`
       delegates), `GET /export?since=&until=` API parity with a 400 on an
       inverted window; db/cli/api tests (2026-12-13)
+- [x] `runs`/`notes` listings: `--until <n>` upper bound complementing
+      `--since`, plus the matching `?until=` API params (`RunFilter`/
+      `NoteFilter.until`, honored by `count_*`; inverted windows simply match
+      nothing); db/cli/api tests (2026-12-13)
 
 ## Deferred (by design)
 
@@ -418,7 +422,11 @@ are listed at the bottom.
       space than a rough run-size estimate (WAL growth headroom)
 
 
-- [ ] `runs`/`notes` listings: `--until <n>` upper bound complementing
-  `--since`, plus the matching `?until=` API params
 - [ ] UI: "export" download button — fetch `/export` and save the JSON dump
   from the browser
+- [ ] `scores` listing `--since/--until` window filters + `?since=&until=`
+  API params (`ScoreFilter` has no iteration window yet)
+- [ ] `show`/`show --json` `--since/--until` window filters for parity with
+  the `runs`/`notes` listings (currently only `--role`/`--iteration`)
+- [ ] `doctor` check: warn when `orchestra.db` (or its `-wal`/`-shm` files)
+  is tracked by git in the workspace — machine state shouldn't be committed

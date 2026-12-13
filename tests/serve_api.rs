@@ -313,6 +313,41 @@ fn serve_serves_health_runs_notes_scores_over_http() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0]["iteration"], 1);
 
+    // /runs?until=0 is the inclusive upper bound (only the iteration-0 run);
+    // an inverted ?since=&until= window matches nothing.
+    let body: serde_json::Value = client
+        .get(format!("{base}/runs?until=0"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let runs = body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["iteration"], 0);
+    let body: serde_json::Value = client
+        .get(format!("{base}/runs?since=1&until=0"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["runs"].as_array().unwrap().len(), 0);
+
+    // /notes?until= mirrors the bound (the seeded note is iteration 1).
+    let body: serde_json::Value = client
+        .get(format!("{base}/notes?until=0"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["notes"].as_array().unwrap().len(), 0);
+    let body: serde_json::Value = client
+        .get(format!("{base}/notes?until=1&total=true"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["total"], 1);
+
     // /export mirrors the CLI export JSON (runs/notes/scores/token_totals).
     let body: serde_json::Value = client
         .get(format!("{base}/export"))

@@ -46,9 +46,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   as drafts for human review (never auto-added to the chain).
 - **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores`, and
   `/export` over Axum, with every request logged (method, path, status).
-  `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?since=`, `?search=`, `?limit=`,
+  `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?since=`, `?until=`, `?search=`, `?limit=`,
   `?offset=`, `?total=`; `/notes` accepts `?to=`, `?from=`, `?iteration=`,
-  `?since=`, `?search=`, `?limit=`, `?offset=`, `?total=`; `/scores` accepts `?role=`,
+  `?since=`, `?until=`, `?search=`, `?limit=`, `?offset=`, `?total=`; `/scores` accepts `?role=`,
   `?iteration=`, `?limit=`, `?offset=` (same filter semantics as the
   `runs`/`notes` CLI commands; `?total=true` adds the unpaginated match
   count as a `total` field, like the CLI `--total`);
@@ -118,13 +118,15 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   not fatal: the data sections are still dumped, the `pipeline` section is
   omitted, and a warning goes to stderr.
 - **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
-  filterable by `--to`, `--from`, `--iteration`, `--since`, `--search`
+  filterable by `--to`, `--from`, `--iteration`, `--since`, `--until`
+  (inclusive upper bound), `--search`
   (case-insensitive body/recipient substring), and `--limit`
   (with `--offset` for pagination); `--sort id|iteration|to` reorders the
   listing (chronological by default); `--json` emits a machine-readable array,
   or `{"total": N, "items": [...]}` with `--total` for paging consumers.
 - **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
-  by `--role`, `--iteration`, `--failed`, `--since`, `--search` (summary/error
+  by `--role`, `--iteration`, `--failed`, `--since`, `--until` (inclusive
+  upper bound), `--search` (summary/error
   substring), and `--limit` (with
   `--offset` for pagination); `--ever-failed` also includes retries that
   eventually succeeded; `--sort tokens|role` reorders the listing; `--json`

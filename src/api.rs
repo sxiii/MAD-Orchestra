@@ -173,6 +173,9 @@ pub struct NoteQuery {
     pub offset: Option<usize>,
     /// Cumulative window: notes from this iteration onward.
     pub since: Option<u32>,
+    /// Inclusive upper bound: notes up to this iteration (pairs with `since`
+    /// for a range window; an inverted window matches nothing).
+    pub until: Option<u32>,
     /// Case-insensitive substring of the note body or recipient role.
     pub search: Option<String>,
     /// `true` adds a `total` field: the unpaginated match count for paging
@@ -195,6 +198,9 @@ pub struct RunQuery {
     pub offset: Option<usize>,
     /// Cumulative window: runs from this iteration onward.
     pub since: Option<u32>,
+    /// Inclusive upper bound: runs up to this iteration (pairs with `since`
+    /// for a range window; an inverted window matches nothing).
+    pub until: Option<u32>,
     /// Case-insensitive substring of the run summary or error message.
     pub search: Option<String>,
     /// `true` adds a `total` field: the unpaginated match count for paging
@@ -449,6 +455,7 @@ async fn runs(
         limit: q.limit,
         offset: q.offset,
         since: q.since,
+        until: q.until,
         search: q.search.as_deref(),
         ..Default::default()
     };
@@ -484,6 +491,7 @@ async fn notes(
         limit: q.limit,
         offset: q.offset,
         since: q.since,
+        until: q.until,
         search: q.search.as_deref(),
     };
     let notes = state

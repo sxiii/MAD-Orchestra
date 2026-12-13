@@ -63,6 +63,30 @@ fn notes_cmd(dir: &std::path::Path, extra: &[&str]) -> String {
 }
 
 #[test]
+fn notes_until_bounds_iteration_window() {
+    let dir = scaffold();
+
+    // --until is the inclusive upper bound: iteration 1 notes only.
+    let stdout = notes_cmd(dir.path(), &["--json", "--until", "1"]);
+    let notes: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = notes.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["iteration"], 1);
+    assert_eq!(arr[1]["iteration"], 1);
+
+    // --since and --until combine into a range window.
+    let stdout = notes_cmd(dir.path(), &["--json", "--since", "2", "--until", "2"]);
+    let notes: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(notes.as_array().unwrap().len(), 1);
+    assert_eq!(notes[0]["body"], "done");
+
+    // An inverted window matches nothing but still succeeds.
+    let stdout = notes_cmd(dir.path(), &["--json", "--since", "2", "--until", "1"]);
+    let notes: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(notes.as_array().unwrap().len(), 0);
+}
+
+#[test]
 fn notes_json_emits_all_notes() {
     let dir = scaffold();
     let stdout = notes_cmd(dir.path(), &["--json"]);

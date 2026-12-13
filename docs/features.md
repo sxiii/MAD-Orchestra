@@ -1,0 +1,208 @@
+# MAD-Orchestra — feature reference
+
+Detailed feature list; the short version lives in [README.md](../README.md).
+
+Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
+[exit-code table](cli.md).
+
+- **Deterministic chain scheduler** — the daemon owns the loop; agents (including
+  the "manager" role) are just stages in a configured pipeline.
+- **Stage groups** — list stages as `["scorer", "critic"]` to run them
+  concurrently against one shared context snapshot.
+- **Fresh context per run** — every agent prompt is rebuilt from the database:
+  role description, selected variant, team roster, notes for you, and pipeline
+  state — trimmed to a configurable context budget, with optional note TTL
+  (`[context] note_ttl_iterations`) so stale notes drop out of prompts.
+- **SQLite (WAL) as source of truth** — runs, notes, scores, and state in one
+  file, with schema versioning.
+- **Git-tracked Markdown** — `PLAN.md` (stages ticked off as they succeed) and
+  `STATE.md` (latest summaries + scores).
+- **Agent variants** — e.g. a "friendly" vs "task-driven" manager, chosen per project.
+- **Typed agent output** — JSON-schema structured output via rig-core, with a
+  tolerant parser fallback.
+- **Retries** — configurable attempts with exponential backoff on engine errors.
+- **Remote nodes** — `[nodes]` config lets stages target other machines'
+  MAD-Engine instances (`node = "box2"` per agent).
+- **SSE streaming** — optional `streaming = true` for long runs.
+- **Env overrides** — `MAD_BASE_URL` / `MAD_API_KEY` replace the `[model]`
+  `base_url` / `api_key` at load time (empty values ignored), and
+  `MAD_NODE_<NAME>_URL` replaces a `[nodes.<name>]` `base_url` (name
+  uppercased, `-`/`.` → `_`), so hosts and secrets stay out of `project.toml`;
+  `run --base-url` still wins. `doctor` and `validate` report which values
+  came from the environment.
+- **Quiet mode** — a global `--quiet` flag (any subcommand) suppresses
+  info-level log output (warnings and errors still print); explicit `RUST_LOG`
+  still wins. Handy for CI.
+- **Run controls** — `run --max-iterations <n>` caps the iteration count,
+  `run --stop-on-error` halts on the first failed stage (debugging),
+  `run --benchmark` prints per-stage latency and tokens/sec, and
+  `run --json-logs` switches logs to structured JSON. A SIGINT during `run`
+  is graceful: the current stage finishes and all committed state is kept.
+- **Iteration snapshots** — `[snapshot] git = true` commits PLAN.md/STATE.md
+  after each iteration when the workspace is a git repo (best-effort);
+  `doctor` warns when the flag is set but the workspace isn't a git repo
+  (snapshots would silently no-op).
+- **Role proposals** — agents can propose new roles, written to `proposals/`
+  as drafts for human review (never auto-added to the chain).
+- **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores`, and
+  `/export` over Axum, with every request logged (method, path, status).
+  `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?since=`, `?until=`, `?search=`, `?limit=`,
+  `?offset=`, `?total=`; `/notes` accepts `?to=`, `?from=`, `?iteration=`,
+  `?since=`, `?until=`, `?search=`, `?limit=`, `?offset=`, `?total=`; `/scores` accepts `?role=`,
+  `?iteration=`, `?since=`, `?until=`, `?search=`, `?limit=`, `?offset=` (same filter semantics as the
+  `runs`/`notes` CLI commands; `?total=true` adds the unpaginated match
+  count as a `total` field, like the CLI `--total`; `/runs`, `/notes`, and
+  `/scores` also answer `HEAD` as body-less liveness probes);
+  `/export` mirrors the CLI export JSON with `?role=`, `?iteration=`,
+  `?since=`, `?until=`, plus the section filters `?tokens_only=`, `?notes_only=`, and
+  `?runs_only=` (same precedence as the CLI flags). `GET /` serves a minimal
+  embedded UI (runs timeline, notes, scores) over the same endpoints.
+- **Control-center UI** — a Leptos (CSR, wasm) dark-theme app in `ui/`:
+  dashboard with live run status over the SSE stream, start/stop buttons,
+  and a start dialog with run options (`max_iterations`, `stop_on_error`,
+  `base_url` override),
+  pipeline/config editor, agents file editor (AGENT.md + variants), runs /
+  notes / scores browser, and db maintenance actions — all over the Control
+  API, a maintenance panel with preflight checks (`/api/doctor`), db stats,
+  PLAN/STATE viewer, and a confirm-gated project reset, paginated runs and
+  notes browsing with exact page counts (`?total=true`), an inline
+  score-trend sparkline, expandable per-run rows (full summary/error/
+  variant/tokens on click), and a note composer (`POST /api/notes`); the
+  SSE stream reconnects automatically (with `Last-Event-ID` replay of missed
+  events) so every run streams live. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served
+  via `serve --site ui/target/site` (a missing/unbuilt site dir warns at
+  startup instead of silently 404ing); the API keeps working alongside it.
+- **Control API** — `serve` also runs the pipeline in-process: `POST
+  /api/run` (start; `base_url`/`max_iterations`/`stop_on_error` options),
+  `POST /api/run/stop` (graceful), `GET /api/run` (status), `GET
+  /api/run/events` (SSE: `run`/`status`/`done` events), `GET/PUT /api/config`
+  (project.toml editor with validation), `GET/PUT/DELETE /api/agents[/{role}]`
+  (AGENT.md + variants), `POST /api/db/maintenance` (vacuum/analyze/integrity/
+  prune/maintain bundle), `GET /api/db/stats` (file size, page metrics, table
+  counts), `GET /api/doctor` (preflight checks as JSON, no engine probe),
+  `GET /api/files/{PLAN.md|STATE.md}` (allowlisted workspace files), and
+  `POST /api/reset` (confirm-gated, API-safe: wipes rows, keeps the db file
+  valid), and `POST /api/notes` (manually inject a note to steer agents —
+  lands on the current iteration). Run status and the SSE `done` event
+  carry per-stage benchmarks (latency + tokens/sec when reported); `/health`
+  reports version and run state. SIGINT during `serve` gracefully stops an
+  active run and drains it before exiting. `/api/*` is gated by
+  `MAD_UI_TOKEN` or `serve --token-file <path>` (the file wins; trimmed
+  contents, missing/empty file is an error; a world-readable token file
+  warns with a `chmod 600` hint), sent as a Bearer header or
+  `?token=` for EventSource, compared in constant time) when set; a
+  non-loopback bind without a token warns. `serve --json-logs` switches the
+  control-plane logs (including the per-request log) to structured JSON,
+  parity with `run --json-logs`. `serve --port-file <path>` writes the
+  actually-bound port to a file after binding — the robust way to discover
+  the kernel-assigned port for `--addr ...:0` automation — and removes it
+  again on shutdown, so a stale file never outlives the process.
+  `serve --pid-file <path>` does the same for the process PID (for init
+  scripts).
+  `serve --shutdown-timeout <secs>` caps the SIGINT drain wait for an
+  active run (default 30, max 3600; 0 exits without waiting).
+- **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
+  `token_totals` section (prompt/completion tokens summed per role and
+  iteration), a `schema_version` stamp from the db's `schema_meta` table, a
+  `generated_at` UTC timestamp (RFC 3339, so repeated dumps can be told
+  apart), and a self-describing `pipeline` section (resolved chain stages
+  and iteration count) for external tooling; pretty by default (`--compact` for one
+  line), `--out <file>` writes to a file instead of stdout (creating missing
+  parent directories), `--role <role>`
+  narrows the dump to one agent role (its runs, authored notes, scores, and
+  token totals), `--iteration <n>` narrows it to one iteration (conflicts
+  with `--role`), and `--since <n>` dumps cumulatively from iteration `n`
+  onward (`iteration >= n`; conflicts with `--role`/`--iteration`), and
+  `--until <n>` caps the dump at iteration `n` (`iteration <= n`; pairs
+  with `--since` for range dumps `--since a --until b`, conflicts with
+  `--role`/`--iteration`). A
+  `--tokens-only` skips the runs/notes/scores bodies and dumps just
+  `token_totals` (fast cost audit); `--notes-only` / `--runs-only` /
+  `--scores-only` keep just the notes, runs, or scores body section (all
+  conflict with each other and with `--tokens-only`); `--schema-only` is the
+  cheapest probe of all — just the `schema_version` stamp (and `generated_at`)
+  with no data reads at all, for db compatibility checks; `--generated-at
+  <RFC3339>` pins the `generated_at` stamp so repeated dumps are
+  byte-identical (reproducible/diffable exports, `GET /export?generated_at=`
+  on the API); a missing or invalid
+  `project.toml` is
+  not fatal: the data sections are still dumped, the `pipeline` section is
+  omitted, and a warning goes to stderr.
+- **Note browsing** — `mad-orchestra notes` lists DB notes read-only,
+  filterable by `--to`, `--from`, `--iteration`, `--since`, `--until`
+  (inclusive upper bound), `--search`
+  (case-insensitive body/recipient substring), and `--limit`
+  (with `--offset` for pagination); `--sort id|iteration|to` reorders the
+  listing (chronological by default); `--json` emits a machine-readable array,
+  or `{"total": N, "items": [...]}` with `--total` for paging consumers;
+  `--markdown` renders a review-friendly digest grouped by iteration;
+  `--stats` summarizes instead of listing (per-recipient note counts and
+  newest note's iteration; `--stats --json` emits a machine-readable
+  `{"stats": [{"to", "count", "newest_iteration"}]}` object); `--out <file>` writes the `--markdown` digest or
+  the `--json` output to a file instead of stdout (creating missing parent
+  dirs).
+- **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
+  by `--role`, `--iteration`, `--failed`, `--since`, `--until` (inclusive
+  upper bound), `--search` (summary/error
+  substring), and `--limit` (with
+  `--offset` for pagination); `--ever-failed` also includes retries that
+  eventually succeeded; `--sort tokens|role` reorders the listing; `--json`
+  emits a machine-readable array (or `--total`-wrapped object); `--tokens`
+  appends per-run prompt/completion usage plus a total line.
+- **Score browsing** — `mad-orchestra scores` lists DB scores read-only,
+  filterable by `--role`, `--iteration`, `--since`/`--until` (iteration
+  window), `--search` (case-insensitive role-name substring), and `--limit`
+  (with `--offset` for
+  pagination); `--sort id|iteration|score` reorders the listing (newest
+  first by default); `--json` emits a machine-readable array, or
+  `{"total": N, "items": [...]}` with `--total` for paging consumers;
+  `--markdown` renders a review-friendly digest grouped by iteration;
+  `--stats` summarizes per role instead (latest/best/average score and the
+  count; `--stats --json` emits a machine-readable
+  `{"stats": [{"role", "latest_score", "best_score", "average_score", "count"}]}`
+  object; conflicts with `--total`).
+- **Run/score overview** — `mad-orchestra show` prints runs, notes, and
+  scores, narrowed by `--role`/`--iteration`/`--since`/`--until` when given;
+  scores show a trend
+  delta vs the previous iteration (`+0.15 vs iter1`); `show --tokens`
+  appends per-run token usage and a total line (same as `runs --tokens`);
+  `show --json` emits the machine-readable overview
+  (runs/notes/scores/token_totals) with the same shape as `export`.
+- **Shell completions** — `mad-orchestra completions <shell>` prints a
+  bash/zsh/fish completion script.
+- **Dry run** — `mad-orchestra run --dry-run` prints the resolved chain,
+  agents, variants, and node assignments without touching the engine or
+  database; useful for CI and config debugging. `run --print-config` dumps
+  the fully resolved config (env/CLI overrides applied, `api_key` redacted)
+  as TOML for debugging env/monorepo setups.
+- **DB maintenance** — `mad-orchestra db vacuum` reclaims free pages (reports
+  file size before/after); `mad-orchestra db integrity-check` runs SQLite's
+  `PRAGMA integrity_check` and exits non-zero if the database is unhealthy;
+  `mad-orchestra db stats` prints the db file size, per-table row counts, and
+  page metrics (`page_count`, free/reclaimable pages — tells you whether a
+  `vacuum` would help; `--json` emits a machine-readable object);
+  `mad-orchestra db analyze` refreshes SQLite's query-planner statistics;
+  `mad-orchestra db maintain` bundles the full cleanup (integrity check,
+  vacuum, analyze) and finishes with a stats summary (`--json` emits a
+  machine-readable bundle summary for cron jobs); `mad-orchestra db prune`
+  caps db growth with either `--older-than <n>` (drop iterations `< n`) or
+  `--keep-latest <n>` (keep only the newest `n` iterations present)
+  (`--dry-run` reports what it would drop without deleting; a prune reaching
+  the iteration recorded in `state` is refused unless `--force` is given;
+  `--json` emits a
+  machine-readable `{"older_than", "keep_latest", "cutoff", "dry_run",
+  "state_iteration", "forced", "pruned": {...}}` object for cron/automation
+  (the anchor-guard inputs are reported so cron logs can explain the cutoff). `[maintenance] auto_vacuum_mb = <n>` additionally vacuums
+  automatically after `run` when the db file grew past the threshold.
+- **Preflight checks** — `mad-orchestra doctor` (config, agent files, engine
+  reachability, plain-HTTP-without-key warning, db schema-drift warning,
+  chain roles with an empty/missing `variants/` dir, empty/placeholder
+  `[model] model` warning, unwritable db directory warning, db files
+  tracked by git warning) and
+  `mad-orchestra validate`
+  (config-only) print actionable `hint:` fix suggestions per warning, and
+  support `--json` (machine-readable report for CI dashboards, carrying the
+  resolved `project` path so logs show exactly what was checked) and
+  `--strict` (warnings fail the check — CI gating). `doctor
+  --engine-timeout <secs>` adjusts the engine probe budget (default 2,
+  max 3600) for slow or remote engines.

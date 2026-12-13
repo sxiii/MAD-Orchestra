@@ -1,0 +1,123 @@
+//! CLI test: `mad-orchestra show --markdown` renders the overview as a
+//! Markdown digest with Runs/Notes/Scores sections.
+
+use mad_orchestra::{types::Note, Db};
+
+/// Scaffold a project directory with a minimal project.toml and a db
+/// holding one run, one note, and one score.
+fn scaffold() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "test"
+
+[chain]
+stages = ["manager"]
+iterations = 1
+"#,
+    )
+    .unwrap();
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let ok = mad_orchestra::types::AgentResult {
+        summary: "planned".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(1, 0, "manager", None, Ok(&ok), Some((10, 20)))
+        .unwrap();
+    db.insert_notes(
+        1,
+        "manager",
+        &[Note {
+            to: "developer".into(),
+            body: "go".into(),
+        }],
+    )
+    .unwrap();
+    db.insert_score(1, "scorer", 0.75).unwrap();
+    dir
+}
+
+fn show_cmd(dir: &std::path::Path, extra: &[&str]) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["show", "--project"])
+        .arg(dir.join("project.toml"))
+        .args(extra)
+        .output()
+        .expect("running mad-orchestra show");
+    assert!(
+        out.status.success(),
+        "show failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn show_markdown_renders_sections() {
+    let dir = scaffold();
+    let stdout = show_cmd(dir.path(), &["--markdown"]);
+    assert!(stdout.starts_with("# Overview\n"), "{stdout}");
+    assert!(stdout.contains("\n## Runs\n"), "{stdout}");
+    assert!(stdout.contains("\n## Notes\n"), "{stdout}");
+    assert!(stdout.contains("\n## Scores\n"), "{stdout}");
+    assert!(
+        stdout.contains("- `#1` **manager** [ok] — planned"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("- `#1` **manager** -> developer: go"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("- `#1` **scorer**: 0.75"), "{stdout}");
+    assert!(!stdout.contains("match the filters"), "{stdout}");
+}
+
+#[test]
+fn show_markdown_honors_role_filter_with_placeholders() {
+    let dir = scaffold();
+    // Role filter: only manager runs + manager-authored notes; the scorer
+    // score drops out, leaving a placeholder in the Scores section.
+    let stdout = show_cmd(dir.path(), &["--markdown", "--role", "manager"]);
+    assert!(
+        stdout.contains("- `#1` **manager** [ok] — planned"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("- `#1` **manager** -> developer: go"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("_No scores match the filters._"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("**scorer**"), "{stdout}");
+}
+
+#[test]
+fn show_markdown_tokens_appends_usage_and_total() {
+    let dir = scaffold();
+    let stdout = show_cmd(dir.path(), &["--markdown", "--tokens"]);
+    assert!(stdout.contains("(tok 10/20)"), "{stdout}");
+    assert!(
+        stdout.contains("Total tokens: 10 prompt / 20 completion"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn show_markdown_conflicts_with_json() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["show", "--markdown", "--json", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra show");
+    assert!(!out.status.success(), "expected a conflict failure");
+}

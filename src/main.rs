@@ -133,6 +133,11 @@ enum Command {
         /// instead of the human-readable overview.
         #[arg(long)]
         json: bool,
+        /// Render the overview as a Markdown digest (`## Runs`/`## Notes`/
+        /// `## Scores` sections with the filtered entries as bullets);
+        /// conflicts with `--json`.
+        #[arg(long, conflicts_with = "json")]
+        markdown: bool,
         /// Only runs/notes/scores of this role (notes: authored or addressed).
         #[arg(long)]
         role: Option<String>,
@@ -252,6 +257,17 @@ enum Command {
         /// Append per-run token usage (prompt/completion) to each line.
         #[arg(long)]
         tokens: bool,
+        /// Render the listing as a Markdown digest (iteration sections, one
+        /// bullet per run with status), mirroring `notes --markdown`;
+        /// conflicts with `--json`.
+        #[arg(long, conflicts_with = "json")]
+        markdown: bool,
+        /// Per-role digest (run count, failures, token totals, newest
+        /// iteration; ignores `--limit`/`--offset`, mirrors `notes --stats`
+        /// and `scores --stats`); `--json` emits the stats as a
+        /// machine-readable object instead of the text digest.
+        #[arg(long, conflicts_with_all = ["markdown", "total"])]
+        stats: bool,
     },
     /// List scores from the project database (read-only).
     Scores {
@@ -552,6 +568,7 @@ async fn run(cli: Cli) -> Result<()> {
             project,
             tokens,
             json,
+            markdown,
             role,
             iteration,
             since,
@@ -561,6 +578,7 @@ async fn run(cli: Cli) -> Result<()> {
             &ShowArgs {
                 tokens,
                 json,
+                markdown,
                 role: role.as_deref(),
                 iteration,
                 since,
@@ -617,6 +635,8 @@ async fn run(cli: Cli) -> Result<()> {
             json,
             total,
             tokens,
+            markdown,
+            stats,
         } => cmd_runs(
             &project,
             &RunsArgs {
@@ -633,6 +653,8 @@ async fn run(cli: Cli) -> Result<()> {
                 json,
                 total,
                 tokens,
+                markdown,
+                stats,
             },
         ),
         Command::Scores {
@@ -1150,6 +1172,7 @@ fn db_path_best_effort(project: &Path) -> Result<PathBuf> {
 struct ShowArgs<'a> {
     tokens: bool,
     json: bool,
+    markdown: bool,
     role: Option<&'a str>,
     iteration: Option<u32>,
     since: Option<u32>,
@@ -1238,6 +1261,34 @@ fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
             }
         }
         println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(());
+    }
+    if args.markdown {
+        // Same filtering as the text overview, rendered as a digest.
+        let mut runs = db.all_runs()?;
+        if let Some(role) = args.role {
+            runs.retain(|r| r.role == role);
+        }
+        runs.retain(|r| {
+            iter_match_u32(r.iteration, args.iteration)
+                && window_match(r.iteration, args.since, args.until)
+        });
+        let in_set = |iteration: u32, from: &str, to: &str| {
+            (args.role.is_none_or(|role| from == role || to == role))
+                && iter_match_u32(iteration, args.iteration)
+                && window_match(iteration, args.since, args.until)
+        };
+        let notes: Vec<_> = db
+            .all_notes()?
+            .into_iter()
+            .filter(|n| in_set(n.iteration, &n.from_role, &n.to_role))
+            .collect();
+        let scores: Vec<_> = db
+            .all_scores()?
+            .into_iter()
+            .filter(|s| in_set(s.iteration, &s.role, &s.role))
+            .collect();
+        print!("{}", show_markdown(&runs, &notes, &scores, args.tokens));
         return Ok(());
     }
     println!("== runs ==");
@@ -1370,6 +1421,154 @@ fn format_run_line(r: &mad_orchestra::db::Run, tokens: bool) -> String {
     )
 }
 
+/// One Markdown bullet line for a run (shared by `runs --markdown` and
+/// `show --markdown`): id, role, status, variant, and the summary (or the
+/// error for failed runs) flattened to one line; `tokens` appends the
+/// per-run token usage.
+fn run_bullet(r: &mad_orchestra::db::Run, tokens: bool) -> String {
+    let mut line = format!(
+        "- `#{}` **{}** [{}]",
+        r.id,
+        r.role,
+        if r.ok { "ok" } else { "FAIL" }
+    );
+    if let Some(v) = r.variant.as_deref() {
+        line.push_str(&format!(" ({v})"));
+    }
+    let detail = if r.ok {
+        r.summary.as_str()
+    } else {
+        r.error.as_deref().unwrap_or_default()
+    };
+    if !detail.is_empty() {
+        line.push_str(&format!(" — {}", detail.replace('\n', " ")));
+    }
+    if tokens {
+        line.push_str(&format!(
+            " (tok {}/{})",
+            r.prompt_tokens.unwrap_or(0),
+            r.completion_tokens.unwrap_or(0)
+        ));
+    }
+    line.push('\n');
+    line
+}
+
+/// Markdown digest for `runs --markdown`: a heading, then one
+/// `## Iteration N` section per iteration (in the order the runs were
+/// given) with one bullet per run. Mirrors [`notes_markdown`]; `tokens`
+/// appends per-run usage and a total-tokens line.
+fn runs_markdown(runs: &[mad_orchestra::db::Run], tokens: bool) -> String {
+    let mut out = String::from("# Runs\n\n");
+    if runs.is_empty() {
+        out.push_str("_No runs match the filters._\n");
+        return out;
+    }
+    let mut current: Option<u32> = None;
+    for r in runs {
+        if current != Some(r.iteration) {
+            out.push_str(&format!("## Iteration {}\n\n", r.iteration));
+            current = Some(r.iteration);
+        }
+        out.push_str(&run_bullet(r, tokens));
+    }
+    if tokens {
+        let total_p: u64 = runs
+            .iter()
+            .filter_map(|r| r.prompt_tokens)
+            .map(u64::from)
+            .sum();
+        let total_c: u64 = runs
+            .iter()
+            .filter_map(|r| r.completion_tokens)
+            .map(u64::from)
+            .sum();
+        out.push_str(&format!(
+            "\nTotal tokens: {total_p} prompt / {total_c} completion\n"
+        ));
+    }
+    out
+}
+
+/// Per-role run digest for `runs --stats`: `(role, runs, failures, prompt
+/// tokens, completion tokens, newest iteration)`, most-runs role first
+/// then alphabetical; mirrors [`notes_stats`]/[`scores_stats`].
+fn runs_stats(runs: &[mad_orchestra::db::Run]) -> Vec<(String, u64, u64, u64, u64, u32)> {
+    use std::collections::BTreeMap;
+    let mut map: BTreeMap<String, (u64, u64, u64, u64, u32)> = BTreeMap::new();
+    for r in runs {
+        let entry = map.entry(r.role.clone()).or_insert((0, 0, 0, 0, 0));
+        entry.0 += 1;
+        if !r.ok {
+            entry.1 += 1;
+        }
+        entry.2 += u64::from(r.prompt_tokens.unwrap_or(0));
+        entry.3 += u64::from(r.completion_tokens.unwrap_or(0));
+        entry.4 = entry.4.max(r.iteration);
+    }
+    let mut out: Vec<(String, u64, u64, u64, u64, u32)> = map
+        .into_iter()
+        .map(|(role, (runs, failed, prompt, completion, latest))| {
+            (role, runs, failed, prompt, completion, latest)
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    out
+}
+
+/// Markdown digest for `show --markdown`: one `## Runs`/`## Notes`/
+/// `## Scores` section with the already-filtered records as bullets (same
+/// bullets as the per-listing digests); empty sections list a placeholder.
+fn show_markdown(
+    runs: &[mad_orchestra::db::Run],
+    notes: &[mad_orchestra::db::StoredNote],
+    scores: &[mad_orchestra::db::Score],
+    tokens: bool,
+) -> String {
+    let placeholder = |name: &str| format!("_No {name} match the filters._\n");
+    let mut out = String::from("# Overview\n");
+    out.push_str("\n## Runs\n\n");
+    if runs.is_empty() {
+        out.push_str(&placeholder("runs"));
+    } else {
+        for r in runs {
+            out.push_str(&run_bullet(r, tokens));
+        }
+        if tokens {
+            let total_p: u64 = runs
+                .iter()
+                .filter_map(|r| r.prompt_tokens)
+                .map(u64::from)
+                .sum();
+            let total_c: u64 = runs
+                .iter()
+                .filter_map(|r| r.completion_tokens)
+                .map(u64::from)
+                .sum();
+            out.push_str(&format!(
+                "\nTotal tokens: {total_p} prompt / {total_c} completion\n"
+            ));
+        }
+    }
+    out.push_str("\n## Notes\n\n");
+    if notes.is_empty() {
+        out.push_str(&placeholder("notes"));
+    } else {
+        for n in notes {
+            out.push_str(&note_bullet(n));
+        }
+    }
+    out.push_str("\n## Scores\n\n");
+    if scores.is_empty() {
+        out.push_str(&placeholder("scores"));
+    } else {
+        for s in scores {
+            out.push_str(&score_bullet(s));
+        }
+    }
+    out
+}
+
 /// Argument bundle for [`cmd_runs`] (kept in a struct to stay under the
 /// clippy argument-count limit).
 struct RunsArgs<'a> {
@@ -1386,6 +1585,8 @@ struct RunsArgs<'a> {
     json: bool,
     total: bool,
     tokens: bool,
+    markdown: bool,
+    stats: bool,
 }
 
 fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
@@ -1403,6 +1604,37 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
         limit: args.limit,
         offset: args.offset,
     };
+    if args.stats {
+        // Stats cover every matching run, so ignore pagination.
+        let all = db.query_runs(&RunFilter {
+            limit: None,
+            offset: None,
+            ..filter
+        })?;
+        let stats = runs_stats(&all);
+        if args.json {
+            // Machine-readable shape for automation: per-role entries in
+            // the same order as the text output.
+            let value = serde_json::json!({
+                "stats": stats.iter().map(|(role, runs, failed, prompt, completion, latest)| serde_json::json!({
+                    "role": role, "runs": runs, "failed": failed,
+                    "prompt_tokens": prompt, "completion_tokens": completion,
+                    "latest_iteration": latest,
+                })).collect::<Vec<_>>(),
+            });
+            println!("{}", serde_json::to_string_pretty(&value)?);
+            return Ok(());
+        }
+        if stats.is_empty() {
+            println!("no runs match the filters");
+        }
+        for (role, runs, failed, prompt, completion, latest) in stats {
+            println!(
+                "  {role}: {runs} runs ({failed} failed), {prompt}/{completion} tokens, latest iter {latest}"
+            );
+        }
+        return Ok(());
+    }
     let mut runs = db.query_runs(&filter)?;
     match args.sort {
         RunSort::Id => {}
@@ -1428,6 +1660,10 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
         } else {
             println!("{}", serde_json::to_string_pretty(&runs)?);
         }
+        return Ok(());
+    }
+    if args.markdown {
+        print!("{}", runs_markdown(&runs, args.tokens));
         return Ok(());
     }
     for r in &runs {
@@ -1586,12 +1822,24 @@ fn notes_stats(notes: &[mad_orchestra::db::StoredNote]) -> Vec<(String, u64, u32
     out
 }
 
+/// One Markdown bullet line for a note (shared by `notes --markdown` and
+/// `show --markdown`): id, author, recipient (`team` for broadcasts), and
+/// the body flattened to one line.
+fn note_bullet(n: &mad_orchestra::db::StoredNote) -> String {
+    let to = if n.to_role.is_empty() {
+        "team"
+    } else {
+        &n.to_role
+    };
+    let body = n.body.replace('\n', " ");
+    format!("- `#{}` **{}** -> {to}: {body}\n", n.id, n.from_role)
+}
+
 /// Render notes as a Markdown digest: a heading, then one `## Iteration N`
 /// section per iteration (in the order the notes were given) with bullet
 /// lines `- **from** -> to: body`. Broadcasts render as `-> team`. Multi-line
 /// bodies are flattened so each note stays one bullet.
 fn notes_markdown(notes: &[mad_orchestra::db::StoredNote]) -> String {
-    use std::fmt::Write as _;
     let mut out = String::from("# Notes\n\n");
     if notes.is_empty() {
         out.push_str("_No notes match the filters._\n");
@@ -1600,16 +1848,10 @@ fn notes_markdown(notes: &[mad_orchestra::db::StoredNote]) -> String {
     let mut current: Option<u32> = None;
     for n in notes {
         if current != Some(n.iteration) {
-            let _ = writeln!(out, "## Iteration {}\n", n.iteration);
+            out.push_str(&format!("## Iteration {}\n\n", n.iteration));
             current = Some(n.iteration);
         }
-        let to = if n.to_role.is_empty() {
-            "team"
-        } else {
-            &n.to_role
-        };
-        let body = n.body.replace('\n', " ");
-        let _ = writeln!(out, "- `#{}` **{}** -> {to}: {body}", n.id, n.from_role);
+        out.push_str(&note_bullet(n));
     }
     out
 }
@@ -1713,11 +1955,16 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
     Ok(())
 }
 
+/// One Markdown bullet line for a score (shared by `scores --markdown` and
+/// `show --markdown`).
+fn score_bullet(s: &mad_orchestra::db::Score) -> String {
+    format!("- `#{}` **{}**: {:.2}\n", s.id, s.role, s.score)
+}
+
 /// Markdown digest for `scores --markdown`: a heading, then one
 /// `## Iteration N` section per iteration (in the order the scores were
 /// given) with one bullet per score. Mirrors [`notes_markdown`].
 fn scores_markdown(scores: &[mad_orchestra::db::Score]) -> String {
-    use std::fmt::Write as _;
     let mut out = String::from("# Scores\n\n");
     if scores.is_empty() {
         out.push_str("_No scores match the filters._\n");
@@ -1726,10 +1973,10 @@ fn scores_markdown(scores: &[mad_orchestra::db::Score]) -> String {
     let mut current: Option<u32> = None;
     for s in scores {
         if current != Some(s.iteration) {
-            let _ = writeln!(out, "## Iteration {}\n", s.iteration);
+            out.push_str(&format!("## Iteration {}\n\n", s.iteration));
             current = Some(s.iteration);
         }
-        let _ = writeln!(out, "- `#{}` **{}**: {:.2}", s.id, s.role, s.score);
+        out.push_str(&score_bullet(s));
     }
     out
 }

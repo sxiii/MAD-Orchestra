@@ -148,7 +148,13 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   `--offset` for pagination); `--ever-failed` also includes retries that
   eventually succeeded; `--sort tokens|role` reorders the listing; `--json`
   emits a machine-readable array (or `--total`-wrapped object); `--tokens`
-  appends per-run prompt/completion usage plus a total line.
+  appends per-run prompt/completion usage plus a total line; `--markdown`
+  renders a review-friendly digest grouped by iteration (conflicts with
+  `--json`); `--stats` summarizes per role instead (run count, failures,
+  token totals, newest iteration; ignores `--limit`/`--offset`;
+  `--stats --json` emits a machine-readable
+  `{"stats": [{"role", "runs", "failed", "prompt_tokens", "completion_tokens", "latest_iteration"}]}`
+  object; conflicts with `--total`/`--markdown`).
 - **Score browsing** — `mad-orchestra scores` lists DB scores read-only,
   filterable by `--role`, `--iteration`, `--since`/`--until` (iteration
   window), `--search` (case-insensitive role-name substring), and `--limit`
@@ -167,7 +173,10 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   delta vs the previous iteration (`+0.15 vs iter1`); `show --tokens`
   appends per-run token usage and a total line (same as `runs --tokens`);
   `show --json` emits the machine-readable overview
-  (runs/notes/scores/token_totals) with the same shape as `export`.
+  (runs/notes/scores/token_totals) with the same shape as `export`;
+  `show --markdown` renders the same overview as a Markdown digest
+  (`## Runs`/`## Notes`/`## Scores` sections with the filtered entries as
+  bullets, conflicts with `--json`).
 - **Shell completions** — `mad-orchestra completions <shell>` prints a
   bash/zsh/fish completion script.
 - **Dry run** — `mad-orchestra run --dry-run` prints the resolved chain,

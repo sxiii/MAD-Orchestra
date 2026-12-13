@@ -566,6 +566,34 @@ are listed at the bottom.
   `scores_markdown_empty_lists_a_placeholder` /
   `scores_markdown_conflicts_with_json_and_stats` (2026-12-13)
 
+- [x] `runs --markdown` — Markdown digest of the runs listing, mirroring
+  the notes/scores digests (`# Runs` heading, `## Iteration N` sections,
+  one bullet per run with status/variant and summary-or-error, `--tokens`
+  adds per-run usage + a total line); conflicts with `--json`; pure
+  `run_bullet`/`runs_markdown` helpers (note/score bullets extracted for
+  reuse); CLI tests `runs_markdown_renders_iteration_sections` /
+  `runs_markdown_tokens_appends_usage_and_total` /
+  `runs_markdown_empty_lists_a_placeholder` /
+  `runs_markdown_conflicts_with_json` (2026-12-13)
+- [x] `runs --stats` — per-role run digest (run count, failures, prompt/
+  completion token totals, newest iteration; most-runs-first), completing
+  the `--stats` family with `notes`/`scores`; ignores pagination, honors
+  the other filters; `--stats --json` emits `{"stats": [{"role", "runs",
+  "failed", "prompt_tokens", "completion_tokens", "latest_iteration"}]}`;
+  conflicts with `--total`/`--markdown`; pure `runs_stats` helper; CLI
+  tests `runs_stats_reports_per_role_digest` /
+  `runs_stats_json_reports_machine_readable_digest` /
+  `runs_stats_honors_filters_and_conflicts_with_total` (2026-12-13)
+- [x] `show --markdown` — Markdown digest of the `show` overview
+  (`# Overview` + `## Runs`/`## Notes`/`## Scores` sections with the
+  role/iteration/window-filtered entries as the same bullets as the
+  per-listing digests, placeholders for empty sections); `--tokens` adds
+  per-run usage + a total line; conflicts with `--json`; pure
+  `show_markdown` helper; CLI tests `show_markdown_renders_sections` /
+  `show_markdown_honors_role_filter_with_placeholders` /
+  `show_markdown_tokens_appends_usage_and_total` /
+  `show_markdown_conflicts_with_json` (2026-12-13)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -577,6 +605,14 @@ are listed at the bottom.
 
 - [ ] `show --stats` — reuse the per-recipient note summary in the `show`
   overview digest
+- [ ] `show --summary` — one-line per-section counts (runs ok/fail, notes,
+  scores) without listing rows, for a quick health glance
+- [ ] `run --exit-code-on-failure` — exit non-zero when any stage failed
+  (CI gating; `run` currently exits 0 even on stage failures)
+- [ ] `doctor --no-db` — skip the db checks (writability, tracked files,
+  auto-vacuum) for config-only CI machines without a db
+- [ ] `/health` reports `db_file_bytes` so monitoring dashboards can watch
+  db growth without a separate stats call
 - [ ] UI: search input in the notes browser backed by `?search=`, with the
       needle preserved across Prev/Next pagination
 - [ ] UI: search input in the runs browser backed by the new `/runs?search=`,
@@ -693,18 +729,12 @@ are listed at the bottom.
 - [ ] `serve` startup info line listing which read endpoints are enabled when
   `--read-only` lands, so operators see the mode without guessing
 
-- [ ] `show --markdown` — Markdown digest of the `show` overview, mirroring
-  `notes --markdown`
 - [ ] `export --markdown` — human-readable full-export digest (runs/notes/
   scores/token sections) next to the JSON dump
 - [ ] `db backup --verify` — run `integrity_check` against the written copy
   and fail on a corrupt backup
-- [ ] `runs --stats` — per-role run digest (run count, failures, total
-  tokens, newest iteration), completing the `--stats` family with
-  `notes`/`scores`
 
-- [ ] `runs --markdown` — Markdown digest of the runs listing, mirroring the
-  notes/scores digests (iteration sections, one bullet per run with status)
+
 - [ ] `export --state-only` — cheap dump of just the per-iteration `state`
   rows (pairs with the planned `--include-state`)
 - [ ] `doctor` check: warn when the db's max stored iteration is below

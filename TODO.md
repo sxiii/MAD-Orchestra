@@ -358,6 +358,12 @@ are listed at the bottom.
   process exits; unit test `remove_port_file_is_best_effort` + subprocess
   test `serve_port_file_removed_on_shutdown` (SIGINT, file gone, clean
   exit) (2026-12-13)
+- [x] `doctor` check: warn when a chain role's `variants/` dir is missing or
+  holds no `.md` files (incomplete agent setup; `chain_roles_without_variants`
+  in doctor.rs, warning carries a fix hint, roles without an agent dir are
+  left to the unknown-role warning); doctor unit tests
+  `empty_variants_dir_warns_with_hint`, `role_with_variant_files_is_silent`,
+  `missing_variants_dir_and_unknown_roles_do_not_double_report` (2026-12-13)
 
 ## Deferred (by design)
 
@@ -441,8 +447,7 @@ are listed at the bottom.
   the `runs`/`notes` listings (currently only `--role`/`--iteration`)
 - [ ] `doctor` check: warn when `orchestra.db` (or its `-wal`/`-shm` files)
   is tracked by git in the workspace — machine state shouldn't be committed
-- [ ] `doctor` check: warn when a chain role has an empty `variants/`
-  directory (a selected role with no prompt variants would fail at run time)
+
 - [ ] `runs --tokens-gt <n>` — keep runs above a token-usage threshold
   (SQL-side filter, unlike the client-side sorts) to spot outlier cost runs
 - [ ] `run --label <text>` — tag every run of one invocation with a label,
@@ -457,3 +462,11 @@ are listed at the bottom.
 - [ ] `serve --probe-engine` — optional startup reachability probe of the
   `[model] base_url`, logged as a warning when unreachable (surfaces a
   misconfigured engine before the first run)
+- [ ] `export --out <file>` — create missing parent directories before
+  writing, so a dump path into a not-yet-existing dir doesn't fail with a
+  raw io error
+- [ ] Subprocess-level tests for the `doctor`/`validate` CLI (`--json`
+  report shape, `--strict` non-zero exit on warnings) — only unit-level
+  coverage exists today
+- [ ] `doctor` check: warn when an `AGENT.md` is empty or whitespace-only
+  (the role would run with a blank description)

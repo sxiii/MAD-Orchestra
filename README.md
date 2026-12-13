@@ -168,7 +168,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   "pruned": {...}}` object for cron/automation). `[maintenance] auto_vacuum_mb = <n>` additionally vacuums
   automatically after `run` when the db file grew past the threshold.
 - **Preflight checks** — `mad-orchestra doctor` (config, agent files, engine
-  reachability, plain-HTTP-without-key warning, db schema-drift warning) and
+  reachability, plain-HTTP-without-key warning, db schema-drift warning,
+  chain roles with an empty/missing `variants/` dir) and
   `mad-orchestra validate`
   (config-only) print actionable `hint:` fix suggestions per warning, and
   support `--json` (machine-readable report for CI dashboards) and

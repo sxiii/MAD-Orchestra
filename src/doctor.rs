@@ -112,6 +112,21 @@ pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
                     )),
                 );
             }
+            let empty = chain_roles_without_variants(&cfg, &agents_dir);
+            if !empty.is_empty() {
+                checks.push(
+                    Check::warn(format!(
+                        "chain roles with no prompt variants (variants/ dir \
+                         missing or empty): {}",
+                        empty.join(", ")
+                    ))
+                    .with_fix(format!(
+                        "add at least one agents/<role>/variants/<name>.md \
+                         file for each of [{}]",
+                        empty.join(", ")
+                    )),
+                );
+            }
         }
         Err(e) => checks.push(Check::error(format!("agents/: {e:#}"))),
     }
@@ -260,6 +275,35 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
         checks.push(Check::ok(line));
     }
     checks
+}
+
+/// Chain roles whose agent dir exists but holds no prompt variant files
+/// (`variants/` missing or without any `.md`) — usually an incomplete agent
+/// setup worth flagging; roles with no agent dir at all are covered by
+/// [`AgentStore::unknown_stage_roles`] instead.
+fn chain_roles_without_variants(cfg: &ProjectConfig, agents_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for stage in cfg.chain.stages() {
+        for role in stage.roles() {
+            if out.contains(&role) {
+                continue;
+            }
+            let dir = agents_dir.join(&role);
+            if !dir.is_dir() {
+                continue;
+            }
+            let has_variant = std::fs::read_dir(dir.join("variants"))
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .any(|e| e.path().is_file() && e.path().extension() == Some("md".as_ref()))
+                })
+                .unwrap_or(false);
+            if !has_variant {
+                out.push(role);
+            }
+        }
+    }
+    out
 }
 
 /// The host part of a plain-HTTP (non-TLS) URL, when it is not a loopback
@@ -437,6 +481,88 @@ stages = ["manager"]
             checks
                 .iter()
                 .any(|c| c.severity == Severity::Warn && c.message.contains("ghost")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn empty_variants_dir_warns_with_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        // agents/manager exists with AGENT.md but variants/ holds no files.
+        std::fs::create_dir_all(dir.path().join("agents/manager/variants")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "# Manager\n").unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let c = checks
+            .iter()
+            .find(|c| c.message.contains("no prompt variants"))
+            .expect("empty-variants warning");
+        assert_eq!(c.severity, Severity::Warn);
+        assert!(c.message.contains("manager"), "{c:?}");
+        assert!(
+            c.fix
+                .as_deref()
+                .is_some_and(|f| f.contains("agents/<role>/variants/<name>.md")),
+            "{c:?}"
+        );
+        // Still not an error — runs work from the base AGENT.md.
+        assert!(!checks.iter().any(|c| c.severity == Severity::Error));
+    }
+
+    #[test]
+    fn role_with_variant_files_is_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("agents/manager/variants")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "# Manager\n").unwrap();
+        std::fs::write(
+            dir.path().join("agents/manager/variants/friendly.md"),
+            "Be kind.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.message.contains("no prompt variants")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn missing_variants_dir_and_unknown_roles_do_not_double_report() {
+        let dir = tempfile::tempdir().unwrap();
+        // manager has no variants/ at all; ghost has no agent dir.
+        std::fs::create_dir_all(dir.path().join("agents/manager")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "# Manager\n").unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\", \"ghost\"]\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let empty = checks
+            .iter()
+            .find(|c| c.message.contains("no prompt variants"))
+            .expect("empty-variants warning");
+        // ghost belongs to the unknown-role warning, not this one.
+        assert!(empty.message.contains("manager"), "{empty:?}");
+        assert!(!empty.message.contains("ghost"), "{empty:?}");
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.message.contains("ghost") && c.severity == Severity::Warn),
             "{checks:?}"
         );
     }

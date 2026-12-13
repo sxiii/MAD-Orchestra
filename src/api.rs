@@ -1283,7 +1283,8 @@ pub fn resolve_ui_token(token_file: Option<&std::path::Path>) -> Result<Option<S
 /// The `/api/*` control endpoints are gated by `MAD_UI_TOKEN` (non-empty)
 /// or `token_file` (`--token-file`), which takes precedence. When
 /// `port_file` is set, the actually-bound port is written to it after
-/// binding (for `--addr ...:0` automation without scraping the log).
+/// binding (for `--addr ...:0` automation without scraping the log) and
+/// removed again on shutdown, so a stale file can't outlive the process.
 pub async fn serve(
     project: &std::path::Path,
     addr: &str,
@@ -1340,7 +1341,7 @@ pub async fn serve(
         tracing::info!("wrote bound port {} to {}", bound.port(), path.display());
     }
     let shutdown_state = state.clone();
-    axum::serve(listener, router(state))
+    let served = axum::serve(listener, router(state))
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
             // Graceful shutdown: ask an active run to stop after its current
@@ -1354,8 +1355,13 @@ pub async fn serve(
             }
         })
         .await
-        .context("api server")?;
-    Ok(())
+        .context("api server");
+    // The port file describes this process's binding; remove it on the way
+    // out so a stale file can't mislead automation after the process exits.
+    if let Some(path) = port_file {
+        remove_port_file(path);
+    }
+    served
 }
 
 /// Log line for the actually-bound address. When `--addr` requests port 0,
@@ -1378,6 +1384,18 @@ fn bound_addr_message(requested: &str, bound: std::net::SocketAddr) -> String {
 fn write_port_file(path: &std::path::Path, bound: std::net::SocketAddr) -> Result<()> {
     std::fs::write(path, format!("{}\n", bound.port()))
         .with_context(|| format!("writing port file {}", path.display()))
+}
+
+/// Remove the port file on shutdown (best-effort): the file describes this
+/// process's binding, so a leftover would mislead automation reading a
+/// dead process's port. A missing file is fine; any other removal error is
+/// only a warning — shutdown must not fail because of cleanup.
+fn remove_port_file(path: &std::path::Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => tracing::info!("removed port file {}", path.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!("removing port file {}: {e}", path.display()),
+    }
 }
 
 /// True when a bind address targets loopback only.
@@ -1415,6 +1433,17 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "43211\n");
         // Unwritable location is a hard error.
         assert!(write_port_file(&dir.path().join("no/such/dir/port"), bound).is_err());
+    }
+
+    #[test]
+    fn remove_port_file_is_best_effort() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("port");
+        std::fs::write(&path, "43211\n").unwrap();
+        remove_port_file(&path);
+        assert!(!path.exists());
+        // A missing file is not an error (best-effort cleanup).
+        remove_port_file(&path);
     }
 
     #[test]

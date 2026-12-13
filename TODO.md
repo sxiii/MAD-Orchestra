@@ -353,6 +353,11 @@ are listed at the bottom.
       `escape_like` in `score_conds`, honored by `count_scores`) + `?search=`
       API param; db unit test `query_scores_search`, CLI test
       `scores_search_filters_by_role_substring`, api test extended (2026-12-13)
+- [x] `serve` removes its `--port-file` on shutdown (best-effort
+  `remove_port_file`), so a stale file can't mislead automation after the
+  process exits; unit test `remove_port_file_is_best_effort` + subprocess
+  test `serve_port_file_removed_on_shutdown` (SIGINT, file gone, clean
+  exit) (2026-12-13)
 
 ## Deferred (by design)
 
@@ -444,7 +449,11 @@ are listed at the bottom.
   plus a `runs --label` filter; cheap A/B bookkeeping across experiments
 - [ ] `doctor` check: warn when the db directory is not writable (a run
   would fail at the first commit after burning engine time)
-- [ ] `serve` removes its `--port-file` on shutdown, so stale files don't
-  mislead automation after the process exits
 - [ ] `run --no-snapshot` — one-off override disabling `[snapshot]` git
   commits for a single run (e.g. experimental iterations)
+- [ ] `/runs`/`/notes`/`/scores` `?fields=` projection — trim list payloads
+  for large pages (e.g. `?fields=id,iteration,role` instead of full
+  summaries)
+- [ ] `serve --probe-engine` — optional startup reachability probe of the
+  `[model] base_url`, logged as a warning when unreachable (surfaces a
+  misconfigured engine before the first run)

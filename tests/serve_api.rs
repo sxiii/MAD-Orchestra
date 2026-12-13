@@ -618,6 +618,67 @@ fn serve_port_file_records_bound_port() {
     assert!(ready, "server not reachable on {base}");
 }
 
+/// `serve` removes its `--port-file` on shutdown, so automation reading the
+/// file never mistakes a dead process's port for a live one. SIGINT triggers
+/// the graceful-shutdown path, after which the file must be gone.
+#[test]
+fn serve_port_file_removed_on_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+    let port_path = dir.path().join("bound.port");
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"));
+    cmd.args(["serve", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .arg("--addr")
+        .arg("127.0.0.1:0")
+        .arg("--port-file")
+        .arg(&port_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawning mad-orchestra serve");
+
+    // Wait for the port file to appear before signalling shutdown.
+    for _ in 0..200 {
+        if port_path.exists() {
+            break;
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            let _ = child.wait();
+            panic!("serve exited before writing the port file");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(port_path.exists(), "serve never wrote the port file");
+
+    // SIGINT → graceful shutdown; the file must be removed on the way out.
+    let status = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("sending SIGINT");
+    assert!(status.success(), "kill -INT failed");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("serve did not exit after SIGINT within 15s");
+            }
+        }
+    }
+    assert!(
+        !port_path.exists(),
+        "port file {} survived shutdown",
+        port_path.display()
+    );
+}
+
 /// `serve --json-logs` emits structured JSON log lines (including the
 /// per-request log) so control-plane logs can feed the same dashboards as
 /// `run --json-logs`.

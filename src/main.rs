@@ -12,6 +12,11 @@ use clap::{Parser, Subcommand};
     about = "Sequential multi-agent orchestrator"
 )]
 struct Cli {
+    /// Suppress info-level log output (warnings and errors only); handy for
+    /// CI where the info chatter is noise.
+    #[arg(long, global = true)]
+    quiet: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -458,8 +463,16 @@ async fn main() {
             ..
         }
     );
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "info,mad_orchestra=debug".into());
+    // `--quiet` tightens the default level to warnings+errors; an explicit
+    // RUST_LOG still wins.
+    let quiet = cli.quiet;
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        if quiet {
+            "warn".into()
+        } else {
+            "info,mad_orchestra=debug".into()
+        }
+    });
     // Logs go to stderr so stdout stays free for machine-readable output;
     // service managers (journald, systemd) capture both anyway.
     if json_logs {

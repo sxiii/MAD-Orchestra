@@ -883,3 +883,119 @@ fn serve_warns_on_unusable_site_dir() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// `serve --quiet` suppresses info-level log output (the "listening on"
+/// line is info), while the server still binds and serves normally.
+#[test]
+fn serve_quiet_suppresses_info_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+    let port_path = dir.path().join("bound.port");
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"));
+    cmd.args(["serve", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .arg("--addr")
+        .arg("127.0.0.1:0")
+        .arg("--port-file")
+        .arg(&port_path)
+        .arg("--quiet")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawning mad-orchestra serve");
+
+    // Wait for the port file (written right after binding).
+    let contents = loop {
+        match std::fs::read_to_string(&port_path) {
+            Ok(c) => break c,
+            Err(_) => {
+                if let Ok(Some(_)) = child.try_wait() {
+                    let _ = child.wait();
+                    panic!("serve exited before writing the port file");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+    };
+    let port: u16 = contents.trim().parse().unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::blocking::Client::new();
+    let mut ready = false;
+    for _ in 0..200 {
+        if client
+            .get(format!("{base}/health"))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+        {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // Kill before draining the pipe: `read_to_string` waits for EOF, which
+    // only arrives once the server process (the other write end) is gone.
+    child.kill().unwrap();
+    let _ = child.wait();
+    let stderr = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
+    assert!(ready, "server not reachable on {base}");
+    assert!(
+        !stderr.contains("listening on"),
+        "--quiet should suppress the info-level log line, got:\n{stderr}"
+    );
+}
+
+/// `--quiet` only tightens the level — warnings still print, so an operator
+/// never misses a real misconfiguration.
+#[test]
+fn serve_quiet_still_warns() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+    let missing_site = dir.path().join("no-such-site");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let base = format!("http://{addr}");
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"));
+    cmd.args(["serve", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .arg("--addr")
+        .arg(&addr)
+        .arg("--site")
+        .arg(&missing_site)
+        .arg("--quiet")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawning mad-orchestra serve");
+    let stderr = child.stderr.take().unwrap();
+
+    let all = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let all_log = all.clone();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines() {
+            let line = line.unwrap_or_default();
+            if line.contains("--site") {
+                let _ = tx.send(line.clone());
+            }
+            all_log.lock().unwrap().push(line);
+        }
+    });
+    let warning = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .unwrap_or_else(|_| {
+            let log = all.lock().unwrap().join("\n");
+            panic!("no --site warning in log:\n{log}")
+        });
+    assert!(
+        warning.contains("does not exist"),
+        "warning should name the problem: {warning}"
+    );
+
+    let client = reqwest::blocking::Client::new();
+    let res = client.get(format!("{base}/health")).send().unwrap();
+    assert!(res.status().is_success());
+
+    let _ = child.kill();
+    let _ = child.wait();
+}

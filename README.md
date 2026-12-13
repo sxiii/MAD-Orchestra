@@ -35,6 +35,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   uppercased, `-`/`.` → `_`), so hosts and secrets stay out of `project.toml`;
   `run --base-url` still wins. `doctor` and `validate` report which values
   came from the environment.
+- **Quiet mode** — a global `--quiet` flag (any subcommand) suppresses
+  info-level log output (warnings and errors still print); explicit `RUST_LOG`
+  still wins. Handy for CI.
 - **Run controls** — `run --max-iterations <n>` caps the iteration count,
   `run --stop-on-error` halts on the first failed stage (debugging),
   `run --benchmark` prints per-stage latency and tokens/sec, and
@@ -178,7 +181,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
 - **Preflight checks** — `mad-orchestra doctor` (config, agent files, engine
   reachability, plain-HTTP-without-key warning, db schema-drift warning,
   chain roles with an empty/missing `variants/` dir, empty/placeholder
-  `[model] model` warning) and
+  `[model] model` warning, unwritable db directory warning, db files
+  tracked by git warning) and
   `mad-orchestra validate`
   (config-only) print actionable `hint:` fix suggestions per warning, and
   support `--json` (machine-readable report for CI dashboards, carrying the

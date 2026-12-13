@@ -448,6 +448,22 @@ are listed at the bottom.
 - [x] README exit-code table — one place documenting which commands exit
       non-zero and when (`--strict` gating, db integrity failures, config
       flag conflicts, `run` stage failures stay exit 0) (2026-12-13)
+- [x] `--quiet` global flag — suppress info-level CLI log output (warnings
+      and errors still print; explicit `RUST_LOG` still wins) for CI usage;
+      subprocess tests `serve_quiet_suppresses_info_logs` /
+      `serve_quiet_still_warns` (2026-12-13)
+- [x] `doctor` check: warn when the db directory is not writable (a run
+      would burn engine time and fail at the first commit) — best-effort
+      temp-file probe in the deepest existing ancestor of the db path
+      (`db_dir_writable_check`), warning carries a fix hint; unit tests
+      `db_dir_not_writable_warns_with_hint` / `writable_db_dir_is_silent`
+      (2026-12-13)
+- [x] `doctor` check: warn when `orchestra.db` (or its `-wal`/`-shm` files)
+      are tracked by git in the workspace — machine state shouldn't be
+      committed (`git_tracked_db_files`, best-effort: silent outside a git
+      repo; warning carries a `git rm --cached` + `.gitignore` fix hint);
+      unit tests `git_tracked_db_files_warns` /
+      `non_git_workspace_is_silent_about_tracked_db` (2026-12-13)
 
 ## Deferred (by design)
 
@@ -464,7 +480,14 @@ are listed at the bottom.
       same pagination-needle pattern
 - [ ] `doctor` check for PLAN.md/STATE.md missing or untracked in a git
       workspace (snapshot mode would commit nothing silently)
-- [ ] `--quiet` global flag — suppress info-level CLI logs for CI usage
+- [ ] `doctor` check: warn when `[snapshot] git = true` but the workspace is
+      not a git repo (snapshots would silently no-op)
+- [ ] API `GET /api/config/schema` — JSON schema of project.toml so the UI
+      config editor can validate client-side
+- [ ] `notes --markdown --out <file>` — write the Markdown digest to a file
+      instead of stdout
+- [ ] `serve --token-file` should warn when the token file is world-readable
+      (loose permissions leak the control token)
 
 - [ ] `run --variant <role>=<variant>` — one-off CLI override of a role's
       selected variant, for quick experiments without editing project.toml
@@ -527,17 +550,10 @@ are listed at the bottom.
 
 - [ ] UI: "export" download button — fetch `/export` and save the JSON dump
   from the browser
-- [ ] `show`/`show --json` `--since/--until` window filters for parity with
-  the `runs`/`notes` listings (currently only `--role`/`--iteration`)
-- [ ] `doctor` check: warn when `orchestra.db` (or its `-wal`/`-shm` files)
-  is tracked by git in the workspace — machine state shouldn't be committed
-
 - [ ] `runs --tokens-gt <n>` — keep runs above a token-usage threshold
   (SQL-side filter, unlike the client-side sorts) to spot outlier cost runs
 - [ ] `run --label <text>` — tag every run of one invocation with a label,
   plus a `runs --label` filter; cheap A/B bookkeeping across experiments
-- [ ] `doctor` check: warn when the db directory is not writable (a run
-  would fail at the first commit after burning engine time)
 - [ ] `run --no-snapshot` — one-off override disabling `[snapshot]` git
   commits for a single run (e.g. experimental iterations)
 - [ ] `/runs`/`/notes`/`/scores` `?fields=` projection — trim list payloads
@@ -547,8 +563,6 @@ are listed at the bottom.
   `[model] base_url`, logged as a warning when unreachable (surfaces a
   misconfigured engine before the first run)
 
-- [ ] `notes --markdown` — render the note listing as a Markdown digest for
-  review-friendly sharing alongside the text/JSON outputs
 - [ ] `db backup` pre-hook — optionally run `PRAGMA wal_checkpoint(TRUNCATE)`
   before copying so the backup includes committed WAL data
 - [ ] `serve --allowed-origin-check` style startup warning when the UI site
@@ -556,8 +570,6 @@ are listed at the bottom.
   loudly than the current single warn line)
 - [ ] `runs --tokens-gt`/`--tokens-lt` SQL-side bounds on the token totals,
   complementing `--sort tokens` for outlier hunting
-- [ ] `export --min-iteration`/alias clarity doc note — `--since` is
-  inclusive; a short README line so users don't guess off-by-one
 - [ ] `run --dump-prompts <dir>` — write each constructed agent prompt to a
   file before sending it (debugging prompt assembly without touching the
   engine; pairs with `run --dry-run` which shows resolution only)
@@ -580,19 +592,11 @@ are listed at the bottom.
 
 - [ ] `export --include-state` — add the per-iteration `state` rows to the
   dump (today only runs/notes/scores/token_totals are exported)
-- [ ] `mad-orchestra validate --json` should report the resolved project path
-  (file vs directory input) so CI logs show what was actually checked
-- [ ] README exit-code table — one place documenting which commands exit
-  non-zero and when (`--strict` gating, doctor errors, db corruption)
-- [ ] `doctor` check: warn when `chain.iterations` is 0 (the run would
-  complete doing no work at all — likely a typo)
 - [ ] `run --print-config` — dump the fully resolved config (env overrides
   applied) as TOML, for debugging monorepo/env-override setups
 
 - [ ] `doctor` check: warn when the config pins a `root` path that doesn't
   exist (db/workspace lookups would silently create dirs somewhere surprising)
-- [ ] `export --schema-only` — dump just the `schema_version`/table-shape info
-  for cheap db compatibility probes
 - [ ] `notes --since-unread`-style marker — track the newest note id in state
   so callers can poll only new notes without remembering the last id
 - [ ] `run --print-notes` — print the notes that would be injected per stage

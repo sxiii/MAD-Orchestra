@@ -229,6 +229,25 @@ pub fn doctor_with_engine_timeout(
         )));
     }
 
+    if let Some(check) = db_dir_writable_check(&db_path) {
+        checks.push(check);
+    }
+
+    let tracked = git_tracked_db_files(&workspace);
+    if !tracked.is_empty() {
+        checks.push(
+            Check::warn(format!(
+                "db file(s) tracked by git: {} — machine state shouldn't be \
+                 committed",
+                tracked.join(", ")
+            ))
+            .with_fix(
+                "git rm --cached <file(s)> and add `orchestra.db*` (db plus \
+                 its -wal/-shm sidecars) to .gitignore",
+            ),
+        );
+    }
+
     if check_engine {
         check_engine_reachability(&cfg.model.base_url, engine_timeout, &mut checks);
     } else {
@@ -450,6 +469,66 @@ fn blank_variant_files(cfg: &ProjectConfig, agents_dir: &Path) -> Vec<String> {
         }
     }
     out
+}
+
+/// Warn when the database directory can't be written: a run would burn
+/// engine time and then fail at the first commit. Best-effort probe — writes
+/// and removes a temp file in the deepest existing ancestor of `db_path`.
+fn db_dir_writable_check(db_path: &Path) -> Option<Check> {
+    let start = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut dir = start;
+    while !dir.is_dir() {
+        dir = dir.parent()?;
+    }
+    let probe = dir.join(format!(".mad-orchestra-write-probe-{}", std::process::id()));
+    match std::fs::write(&probe, b"") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+            None
+        }
+        Err(e) => Some(
+            Check::warn(format!(
+                "database directory {} is not writable ({e}) — a run would \
+                 burn engine time and fail at the first commit",
+                dir.display()
+            ))
+            .with_fix(format!(
+                "make the directory writable: chmod u+w {}",
+                dir.display()
+            )),
+        ),
+    }
+}
+
+/// Workspace db files (`orchestra.db` plus its WAL/SHM sidecars) that git
+/// tracks — machine state shouldn't be committed. Empty when the workspace
+/// isn't a git repo or git is unavailable (best-effort; never an error).
+fn git_tracked_db_files(workspace: &Path) -> Vec<String> {
+    let Ok(out) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(workspace)
+        .args([
+            "ls-files",
+            "--",
+            "orchestra.db",
+            "orchestra.db-wal",
+            "orchestra.db-shm",
+        ])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// The host part of a plain-HTTP (non-TLS) URL, when it is not a loopback
@@ -1275,5 +1354,90 @@ stages = ["manager"]
         // garbage
         assert!(host_port_of("not a url").is_none());
         assert!(host_port_of("http:///v1").is_none());
+    }
+
+    #[test]
+    fn db_dir_not_writable_warns_with_hint() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        // Read-only workspace: the db dir probe fails.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500))
+            .expect("chmod a-w");
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let warn = checks
+            .iter()
+            .find(|c| c.severity == Severity::Warn && c.message.contains("not writable"))
+            .expect("unwritable db dir should warn");
+        assert!(warn.fix.as_deref().is_some_and(|f| f.contains("chmod")));
+        // Restore write access so the tempdir can clean itself up; the check
+        // goes silent again.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("chmod +w");
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.message.contains("not writable")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn writable_db_dir_is_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.message.contains("not writable")),
+            "{checks:?}"
+        );
+        // The probe cleans up after itself.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".mad-orchestra-write-probe")
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "probe file left behind: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn git_tracked_db_files_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        // A workspace that is a git repo with the db file staged.
+        std::fs::write(dir.path().join("orchestra.db"), b"").unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .expect("running git")
+        };
+        assert!(git(&["init", "-q"]).success());
+        assert!(git(&["add", "orchestra.db"]).success());
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let warn = checks
+            .iter()
+            .find(|c| c.severity == Severity::Warn && c.message.contains("tracked by git"))
+            .expect("tracked db file should warn");
+        assert!(warn.message.contains("orchestra.db"));
+        assert!(warn.fix.is_some());
+    }
+
+    #[test]
+    fn non_git_workspace_is_silent_about_tracked_db() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.message.contains("tracked by git")),
+            "{checks:?}"
+        );
     }
 }

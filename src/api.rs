@@ -233,6 +233,9 @@ pub struct ExportQuery {
     pub runs_only: Option<bool>,
     /// Keep just the `scores` body section (mirrors the CLI `--scores-only`).
     pub scores_only: Option<bool>,
+    /// Pin the `generated_at` stamp (RFC 3339 UTC) for reproducible dumps
+    /// (mirrors the CLI `--generated-at`); invalid shapes get a 400.
+    pub generated_at: Option<String>,
 }
 
 pub fn router(state: Arc<ApiState>) -> Router {
@@ -349,13 +352,26 @@ async fn health(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
 /// `GET /export` — mirrors the CLI `export` JSON for remote tooling;
 /// optional `?role=`, `?iteration=`, `?since=` narrow the dump, and
 /// `?tokens_only=`/`?notes_only=`/`?runs_only=`/`?scores_only=` filter the
-/// body sections (same precedence as the CLI flags). All include a
+/// body sections (same precedence as the CLI flags), and `?generated_at=`
+/// pins the stamp (invalid shapes get a 400). All include a
 /// `schema_version` stamp from `schema_meta` and a `generated_at` UTC
 /// timestamp.
 async fn export(
     State(state): State<std::sync::Arc<ApiState>>,
     Query(q): Query<ExportQuery>,
-) -> Json<serde_json::Value> {
+) -> axum::response::Response {
+    // Validate a pinned stamp up front so a dump never carries garbage.
+    if let Some(s) = q.generated_at.as_deref() {
+        if !crate::timestamp::is_rfc3339_utc(s) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "generated_at must be RFC 3339 UTC like 2026-01-01T00:00:00Z"
+                })),
+            )
+                .into_response();
+        }
+    }
     let db = state.db.lock().unwrap();
     let value = if let Some(role) = q.role.as_deref() {
         db.export_json_role(role)
@@ -394,12 +410,14 @@ async fn export(
             "schema_version".to_string(),
             serde_json::json!(db.schema_version().unwrap_or_default()),
         );
-        obj.insert(
-            "generated_at".to_string(),
-            serde_json::json!(crate::timestamp::now_rfc3339_utc()),
-        );
+        // A pinned stamp (reproducible dumps) wins over the wall clock.
+        let stamp = q
+            .generated_at
+            .clone()
+            .unwrap_or_else(crate::timestamp::now_rfc3339_utc);
+        obj.insert("generated_at".to_string(), serde_json::json!(stamp));
     }
-    Json(value)
+    Json(value).into_response()
 }
 
 async fn runs(
@@ -1532,6 +1550,32 @@ mod tests {
         let (_, body) = get_json(seeded_state(), "/export?role=developer").await;
         assert_eq!(body["runs"].as_array().unwrap().len(), 1);
         assert_eq!(body["runs"][0]["role"], "developer");
+    }
+
+    #[tokio::test]
+    async fn export_generated_at_can_be_pinned() {
+        // A valid pinned stamp shows up verbatim in two consecutive dumps.
+        let (status, body) = get_json(
+            seeded_state(),
+            "/export?generated_at=2026-01-01T00%3A00%3A00Z",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["generated_at"], "2026-01-01T00:00:00Z");
+        let (_, again) = get_json(
+            seeded_state(),
+            "/export?generated_at=2026-01-01T00%3A00%3A00Z",
+        )
+        .await;
+        assert_eq!(
+            again["generated_at"], body["generated_at"],
+            "pinned dumps carry the same stamp"
+        );
+
+        // An invalid stamp is a 400, never a silently wrong dump.
+        let (status, body) = get_json(seeded_state(), "/export?generated_at=nope").await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert!(body["error"].is_string());
     }
 
     #[tokio::test]

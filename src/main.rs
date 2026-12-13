@@ -276,6 +276,12 @@ enum Command {
         /// with `--tokens-only`, `--notes-only`, and `--runs-only`.
         #[arg(long, conflicts_with_all = ["tokens_only", "notes_only", "runs_only"])]
         scores_only: bool,
+        /// Pin the `generated_at` stamp (RFC 3339 UTC, e.g.
+        /// `2026-01-01T00:00:00Z`) instead of stamping the current time —
+        /// makes repeated dumps byte-identical for golden-file/diffable
+        /// exports.
+        #[arg(long, value_name = "RFC3339")]
+        generated_at: Option<String>,
     },
     /// Wipe the database and STATE.md for a fresh run (PLAN.md is kept).
     Reset {
@@ -526,6 +532,7 @@ async fn run(cli: Cli) -> Result<()> {
             notes_only,
             runs_only,
             scores_only,
+            generated_at,
             ..
         } => cmd_export(&ExportArgs {
             project: &project,
@@ -538,6 +545,7 @@ async fn run(cli: Cli) -> Result<()> {
             notes_only,
             runs_only,
             scores_only,
+            generated_at: generated_at.as_deref(),
         }),
         Command::Reset { project } => cmd_reset(&project),
         Command::Db {
@@ -1334,9 +1342,17 @@ struct ExportArgs<'a> {
     notes_only: bool,
     runs_only: bool,
     scores_only: bool,
+    generated_at: Option<&'a str>,
 }
 
 fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
+    // Validate a pinned stamp up front so `--generated-at` typos fail fast.
+    if let Some(s) = args.generated_at {
+        anyhow::ensure!(
+            mad_orchestra::timestamp::is_rfc3339_utc(s),
+            "--generated-at must be RFC 3339 UTC like 2026-01-01T00:00:00Z, got `{s}`"
+        );
+    }
     let project = args.project;
     // The data dump works even when project.toml is missing or invalid —
     // only the `pipeline` section is then omitted (with a warning below).
@@ -1384,10 +1400,12 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
             "schema_version".to_string(),
             serde_json::json!(db.schema_version()?),
         );
-        obj.insert(
-            "generated_at".to_string(),
-            serde_json::json!(mad_orchestra::timestamp::now_rfc3339_utc()),
-        );
+        // A pinned stamp (reproducible dumps) wins over the wall clock.
+        let stamp = args
+            .generated_at
+            .map(str::to_string)
+            .unwrap_or_else(mad_orchestra::timestamp::now_rfc3339_utc);
+        obj.insert("generated_at".to_string(), serde_json::json!(stamp));
     }
     // Make the dump self-describing: when project.toml loads, record the
     // resolved pipeline (stage roles + iteration count) alongside the data.

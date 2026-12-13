@@ -105,7 +105,10 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `--tokens-only` skips the runs/notes/scores bodies and dumps just
   `token_totals` (fast cost audit); `--notes-only` / `--runs-only` /
   `--scores-only` keep just the notes, runs, or scores body section (all
-  conflict with each other and with `--tokens-only`); a missing or invalid
+  conflict with each other and with `--tokens-only`); `--generated-at
+  <RFC3339>` pins the `generated_at` stamp so repeated dumps are
+  byte-identical (reproducible/diffable exports, `GET /export?generated_at=`
+  on the API); a missing or invalid
   `project.toml` is
   not fatal: the data sections are still dumped, the `pipeline` section is
   omitted, and a warning goes to stderr.

@@ -292,6 +292,11 @@ are listed at the bottom.
       module (pure `unix_secs_to_rfc3339_utc` + unit tests); CLI `export` and
       `GET /export` both carry it, surviving the section filters
       (2026-12-12)
+- [x] `export --generated-at <RFC3339>` — pin the `generated_at` stamp so
+      repeated dumps are byte-identical (golden-file/diffable exports);
+      validated with a pure `timestamp::is_rfc3339_utc` (fail-fast on bad
+      shapes), plus `GET /export?generated_at=` API parity with a 400 on
+      invalid input; timestamp/api/cli tests (2026-12-13)
 
 ## Done (2026-12-13)
 
@@ -365,11 +370,13 @@ are listed at the bottom.
 
 - [ ] `POST /api/agents/{role}/variants` bulk variant import (upload several
       variant files at once instead of one PUT each)
+- [ ] `[retry]` config section — make the engine-retry backoff (initial
+      delay / max attempts) tunable per project instead of fixed constants,
+      surfaced by `doctor` in the resolved-config view
+
 - [ ] `run --resume` — continue the chain from the last committed iteration
       (read `state.iteration`) instead of restarting at 1, for crashed-run
       recovery without a full replay
-- [ ] `export --generated-at <fixed>` — pin the `generated_at` stamp for
-      reproducible dumps (golden-file tests / diffable exports)
 - [ ] `serve --cors <origin>` — opt-in `Access-Control-Allow-Origin` header so
   a separately-hosted UI can call the API without a proxy
 - [ ] `serve --read-only` — disable the `/api/*` write endpoints (run/config/

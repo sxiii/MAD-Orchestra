@@ -605,3 +605,48 @@ fn export_section_filters_conflict() {
         );
     }
 }
+
+#[test]
+fn export_generated_at_can_be_pinned() {
+    // Two dumps with the same pinned stamp are byte-identical (reproducible
+    // exports for golden-file/diffable tooling).
+    let dir = scaffold();
+    let first = export_cmd(dir.path(), &["--generated-at", "2026-01-01T00:00:00Z"]);
+    let second = export_cmd(dir.path(), &["--generated-at", "2026-01-01T00:00:00Z"]);
+    assert_eq!(first, second, "pinned dumps must be identical");
+    let value: serde_json::Value = serde_json::from_str(&first).expect("valid JSON output");
+    assert_eq!(value["generated_at"], "2026-01-01T00:00:00Z");
+
+    // Without the flag the stamp is wall-clock shaped, not the pinned value.
+    let stdout = export_cmd(dir.path(), &[]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
+    let stamp = value["generated_at"].as_str().expect("generated_at stamp");
+    assert_ne!(stamp, "2026-01-01T00:00:00Z");
+}
+
+#[test]
+fn export_generated_at_rejects_invalid_shapes() {
+    let dir = scaffold();
+    for bad in [
+        "2026-01-01 00:00:00Z",
+        "2026-13-01T00:00:00Z",
+        "2026-01-01T00:00:00",
+        "nope",
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+            .args(["export", "--project"])
+            .arg(dir.path().join("project.toml"))
+            .args(["--generated-at", bad])
+            .output()
+            .expect("running mad-orchestra export");
+        assert!(
+            !out.status.success(),
+            "invalid --generated-at `{bad}` must be rejected"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("RFC 3339"),
+            "error should explain the expected format: {stderr}"
+        );
+    }
+}

@@ -193,8 +193,9 @@ enum Command {
         markdown: bool,
         /// Summarize instead of listing: per-recipient note counts and the
         /// newest note's iteration (a "who is talking to whom" digest);
-        /// conflicts with `--json` and `--markdown`.
-        #[arg(long, conflicts_with_all = ["json", "markdown"])]
+        /// conflicts with `--markdown`, and `--json` emits the stats as a
+        /// machine-readable object instead of the text digest.
+        #[arg(long, conflicts_with = "markdown")]
         stats: bool,
         /// Write the `--markdown` digest or `--json` output to this file
         /// (missing parent directories are created) instead of stdout;
@@ -1483,6 +1484,17 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
             ..filter
         })?;
         let stats = notes_stats(&all);
+        if args.json {
+            // Machine-readable shape for automation: an array of per-
+            // recipient entries, newest-recipient first (same order).
+            let value = serde_json::json!({
+                "stats": stats.iter().map(|(to, count, newest)| serde_json::json!({
+                    "to": to, "count": count, "newest_iteration": newest,
+                })).collect::<Vec<_>>(),
+            });
+            let text = serde_json::to_string_pretty(&value)?;
+            return write_export_out(args.out.as_deref(), &text);
+        }
         if stats.is_empty() {
             println!("no notes match the filters");
         }
@@ -1951,18 +1963,17 @@ fn cmd_db(
                 let before = older_than.expect("validated above");
                 (before, format!("iteration < {before}"))
             };
-            if !dry_run {
-                // Protect the current-run anchor: a prune reaching the
-                // iteration recorded in `state` would drop the data the run
-                // is anchored to; require an explicit --force.
-                if !force {
-                    if let Some(anchor) = db.state_iteration()? {
-                        if cutoff <= anchor {
-                            anyhow::bail!(
-                                "refusing to prune iteration < {cutoff}: the state anchor \
-                                 is iteration {anchor} (pass --force to override)"
-                            );
-                        }
+            // The `state` iteration anchor, reported in --json output and
+            // guarding the prune: reaching it would drop the data the run
+            // is anchored to, so it is refused without an explicit --force.
+            let anchor = db.state_iteration()?;
+            if !dry_run && !force {
+                if let Some(anchor) = anchor {
+                    if cutoff <= anchor {
+                        anyhow::bail!(
+                            "refusing to prune iteration < {cutoff}: the state anchor \
+                             is iteration {anchor} (pass --force to override)"
+                        );
                     }
                 }
             }
@@ -1976,6 +1987,8 @@ fn cmd_db(
                             "keep_latest": keep_latest,
                             "cutoff": cutoff,
                             "dry_run": true,
+                            "state_iteration": anchor,
+                            "forced": force,
                             "pruned": {"runs": runs, "notes": notes, "scores": scores},
                         }))?
                     );
@@ -1994,6 +2007,8 @@ fn cmd_db(
                             "keep_latest": keep_latest,
                             "cutoff": cutoff,
                             "dry_run": false,
+                            "state_iteration": anchor,
+                            "forced": force,
                             "pruned": {"runs": runs, "notes": notes, "scores": scores},
                         }))?
                     );

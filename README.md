@@ -56,7 +56,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `?since=`, `?until=`, `?search=`, `?limit=`, `?offset=`, `?total=`; `/scores` accepts `?role=`,
   `?iteration=`, `?since=`, `?until=`, `?search=`, `?limit=`, `?offset=` (same filter semantics as the
   `runs`/`notes` CLI commands; `?total=true` adds the unpaginated match
-  count as a `total` field, like the CLI `--total`);
+  count as a `total` field, like the CLI `--total`; `/runs`, `/notes`, and
+  `/scores` also answer `HEAD` as body-less liveness probes);
   `/export` mirrors the CLI export JSON with `?role=`, `?iteration=`,
   `?since=`, `?until=`, plus the section filters `?tokens_only=`, `?notes_only=`, and
   `?runs_only=` (same precedence as the CLI flags). `GET /` serves a minimal
@@ -141,7 +142,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   or `{"total": N, "items": [...]}` with `--total` for paging consumers;
   `--markdown` renders a review-friendly digest grouped by iteration;
   `--stats` summarizes instead of listing (per-recipient note counts and
-  newest note's iteration); `--out <file>` writes the `--markdown` digest or
+  newest note's iteration; `--stats --json` emits a machine-readable
+  `{"stats": [{"to", "count", "newest_iteration"}]}` object); `--out <file>` writes the `--markdown` digest or
   the `--json` output to a file instead of stdout (creating missing parent
   dirs).
 - **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
@@ -189,7 +191,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   the iteration recorded in `state` is refused unless `--force` is given;
   `--json` emits a
   machine-readable `{"older_than", "keep_latest", "cutoff", "dry_run",
-  "pruned": {...}}` object for cron/automation). `[maintenance] auto_vacuum_mb = <n>` additionally vacuums
+  "state_iteration", "forced", "pruned": {...}}` object for cron/automation
+  (the anchor-guard inputs are reported so cron logs can explain the cutoff). `[maintenance] auto_vacuum_mb = <n>` additionally vacuums
   automatically after `run` when the db file grew past the threshold.
 - **Preflight checks** — `mad-orchestra doctor` (config, agent files, engine
   reachability, plain-HTTP-without-key warning, db schema-drift warning,

@@ -269,3 +269,64 @@ fn dry_run_invalid_config_fails() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("error"), "{stderr}");
 }
+
+#[test]
+fn print_config_round_trips_through_parse_validated() {
+    // The dumped TOML must re-parse into an equivalent config: writing the
+    // dump back as a project.toml and dumping again is a fixed point.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "qwen4-35b-a3b"
+api_key = "s3cret"
+
+[chain]
+stages = ["manager", ["scorer", "critic"]]
+iterations = 2
+
+[agents.manager]
+variant = "task-driven"
+
+[context]
+note_max_chars = 500
+
+[retry]
+attempts = 2
+delay_ms = 250
+"#,
+    )
+    .unwrap();
+    let dump = |dir: &std::path::Path| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+            .args(["run", "--print-config", "--project"])
+            .arg(dir.join("project.toml"))
+            .output()
+            .expect("running mad-orchestra run --print-config");
+        assert!(
+            out.status.success(),
+            "print-config failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let first = dump(dir.path());
+    // Only the TOML body is compared (the env-comment header depends on the
+    // ambient environment and is not part of the config itself).
+    let toml_body = |text: &str| -> String {
+        text.lines()
+            .filter(|l| !l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let dir2 = tempfile::tempdir().unwrap();
+    std::fs::write(dir2.path().join("project.toml"), &first).unwrap();
+    let second = dump(dir2.path());
+    assert_eq!(
+        toml_body(&first),
+        toml_body(&second),
+        "dump is not a round-trip fixed point:\n--- first ---\n{first}\n--- second ---\n{second}"
+    );
+}

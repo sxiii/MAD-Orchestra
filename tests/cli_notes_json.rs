@@ -105,14 +105,38 @@ fn notes_stats_counts_per_recipient() {
 }
 
 #[test]
-fn notes_stats_conflicts_with_json() {
+fn notes_stats_conflicts_with_markdown() {
     let dir = scaffold();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
-        .args(["notes", "--stats", "--json", "--project"])
+        .args(["notes", "--stats", "--markdown", "--project"])
         .arg(dir.path().join("project.toml"))
         .output()
         .expect("running mad-orchestra notes");
     assert!(!out.status.success(), "expected a conflict failure");
+}
+
+#[test]
+fn notes_stats_json_reports_per_recipient_counts() {
+    let dir = scaffold();
+    let stdout = notes_cmd(dir.path(), &["--stats", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let stats = value["stats"].as_array().unwrap();
+    assert!(!stats.is_empty(), "{stdout}");
+    // Same content as the text digest: per-recipient count + newest iter.
+    let total: u64 = stats.iter().map(|s| s["count"].as_u64().unwrap()).sum();
+    assert!(total >= 3, "{stats:?}");
+    for s in stats {
+        assert!(s["to"].is_string(), "{s}");
+        assert!(s["newest_iteration"].is_u64(), "{s}");
+    }
+    // Filters narrow the stats too.
+    let stdout = notes_cmd(dir.path(), &["--stats", "--json", "--from", "manager"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let stats = value["stats"].as_array().unwrap();
+    assert!(
+        stats.iter().all(|s| s["to"].as_str() != Some("manager")),
+        "{stats:?}"
+    );
 }
 
 #[test]

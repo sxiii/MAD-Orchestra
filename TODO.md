@@ -513,6 +513,23 @@ are listed at the bottom.
 - [x] API `HEAD` support on `/health` for lightweight liveness probes
   (`health_head`, same status as GET without a body); serve_api test
   extended (2026-12-13)
+- [x] `notes --stats --json` — machine-readable stats output
+  (`{"stats": [{"to", "count", "newest_iteration"}]}`); `--stats` now only
+  conflicts with `--markdown`, and the JSON stats honor `--out` via
+  `write_export_out`; tests `notes_stats_json_reports_per_recipient_counts` /
+  `notes_stats_conflicts_with_markdown` (2026-12-13)
+- [x] API HEAD support on the read-only listings (`/runs`, `/notes`,
+  `/scores`) for load-balancer probes (`list_head`, body-less 200 like
+  `health_head`); api.rs unit test `head_on_listings_is_a_body_less_probe`
+  (2026-12-13)
+- [x] `db prune --json` reports the anchor guard inputs (`state_iteration`,
+  `forced`) on both dry-run and real prunes; cli_db tests extended
+  (`prune_json_reports_machine_readable_result`,
+  `prune_below_state_anchor_requires_force`) (2026-12-13)
+- [x] `run --print-config` round-trip test — the dumped TOML written back as
+  a project.toml dumps to an identical body (fixed point, so the dump always
+  re-parses); test `print_config_round_trips_through_parse_validated`
+  (2026-12-13)
 
 ## Deferred (by design)
 
@@ -523,15 +540,12 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] `notes --stats --json` — machine-readable stats output for automation
 - [ ] `show --stats` — reuse the per-recipient note summary in the `show`
   overview digest
-- [ ] API HEAD support on the read-only listings (`/runs`, `/notes`,
-  `/scores`) too, for load-balancer probes
-- [ ] `db prune --json` reports the anchor guard inputs (`state_iteration`,
-  `forced`) so cron logs can explain a refusal
-- [ ] `run --print-config` round-trip test: re-parse the dumped TOML with
-  `ProjectConfig::parse_validated`
+- [ ] `scores --stats` — per-role digest (latest/best/average score and the
+  iteration count), mirroring `notes --stats`
+- [ ] `doctor` check: warn when `[retry] attempts` is below 1 (engine calls
+  would never retry; likely typo)
 
 - [ ] UI: search input in the notes browser backed by `?search=`, with the
       needle preserved across Prev/Next pagination

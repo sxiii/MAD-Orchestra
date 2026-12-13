@@ -242,6 +242,9 @@ fn prune_json_reports_machine_readable_result() {
             .expect("stdout is valid JSON");
     assert_eq!(value["older_than"].as_i64().unwrap(), 3);
     assert!(value["dry_run"].as_bool().unwrap());
+    // Anchor-guard inputs: no state anchor set in this scaffold, not forced.
+    assert!(value["state_iteration"].is_null(), "{value}");
+    assert!(!value["forced"].as_bool().unwrap());
     assert_eq!(value["pruned"]["runs"].as_i64().unwrap(), 1);
     assert_eq!(value["pruned"]["notes"].as_i64().unwrap(), 0);
     assert_eq!(value["pruned"]["scores"].as_i64().unwrap(), 0);
@@ -472,13 +475,33 @@ fn prune_below_state_anchor_requires_force() {
     assert!(stderr.contains("state anchor"), "{stderr}");
     assert!(stderr.contains("--force"), "{stderr}");
 
-    // ...and --force overrides it.
-    let out = db_cmd_extra(dir.path(), "prune", &["--older-than", "2", "--force"]);
+    // ...a dry run explains the anchor without deleting.
+    let out = db_cmd_extra(
+        dir.path(),
+        "prune",
+        &["--older-than", "2", "--json", "--dry-run"],
+    );
+    assert!(out.status.success());
+    let value: serde_json::Value =
+        serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim()).unwrap();
+    assert_eq!(value["state_iteration"].as_i64().unwrap(), 2, "{value}");
+    assert!(!value["forced"].as_bool().unwrap());
+
+    // ...and --force overrides it (reported in the JSON as well).
+    let out = db_cmd_extra(
+        dir.path(),
+        "prune",
+        &["--older-than", "2", "--force", "--json"],
+    );
     assert!(
         out.status.success(),
         "forced prune failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let value: serde_json::Value =
+        serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim()).unwrap();
+    assert_eq!(value["state_iteration"].as_i64().unwrap(), 2, "{value}");
+    assert!(value["forced"].as_bool().unwrap());
     let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
     assert_eq!(db.all_runs().unwrap().len(), 1, "only iter 3 survives");
 

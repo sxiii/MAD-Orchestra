@@ -279,9 +279,9 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .with_state(state.clone());
     let mut app = Router::new()
         .route("/health", get(health).head(health_head))
-        .route("/runs", get(runs))
-        .route("/notes", get(notes))
-        .route("/scores", get(scores))
+        .route("/runs", get(runs).head(list_head))
+        .route("/notes", get(notes).head(list_head))
+        .route("/scores", get(scores).head(list_head))
         .route("/export", get(export))
         .nest("/api", api);
     if state.site.is_some() {
@@ -368,6 +368,19 @@ async fn health(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
 /// `HEAD /health` — lightweight liveness probe for load balancers that
 /// dislike response bodies: same status as GET, no body.
 async fn health_head() -> (
+    StatusCode,
+    [(axum::http::header::HeaderName, &'static str); 1],
+) {
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+    )
+}
+
+/// `HEAD /runs|/notes|/scores` — lightweight liveness probes for load
+/// balancers: same status as the GET (the listings only ever answer 200,
+/// bad params fall back to empty results), no body.
+async fn list_head() -> (
     StatusCode,
     [(axum::http::header::HeaderName, &'static str); 1],
 ) {
@@ -2102,6 +2115,17 @@ mod tests {
         assert_eq!(body["status"], "ok");
         assert!(body["version"].as_str().is_some());
         assert_eq!(body["running"], false);
+    }
+
+    #[tokio::test]
+    async fn head_on_listings_is_a_body_less_probe() {
+        let state = seeded_state();
+        for path in ["/runs", "/notes", "/scores"] {
+            let (status, _, body) =
+                req(state.clone(), axum::http::Method::HEAD, path, &[], "").await;
+            assert_eq!(status, axum::http::StatusCode::OK, "{path}");
+            assert!(body.is_empty(), "HEAD {path} carried a body: {body}");
+        }
     }
 
     #[tokio::test]

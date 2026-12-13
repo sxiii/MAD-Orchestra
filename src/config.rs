@@ -296,6 +296,18 @@ pub struct ProjectConfig {
     pub root: Option<PathBuf>,
 }
 
+/// Resolve a `--project` argument that may point either at a `project.toml`
+/// file or at a workspace directory: a directory resolves to the
+/// `project.toml` inside it. Convenience for monorepo-style layouts where
+/// passing the project root reads better than the file path.
+pub fn resolve_project_path(path: &std::path::Path) -> PathBuf {
+    if path.is_dir() {
+        path.join("project.toml")
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Parse `project.toml` text, surfacing the toml span as a line/column hint
 /// in the error (raw parser messages alone are hard to locate in big files).
 fn parse_with_span(path: &std::path::Path, text: &str) -> Result<ProjectConfig> {
@@ -585,6 +597,24 @@ model = "qwen4-35b-a3b"
 [chain]
 stages = ["manager", "developer"]
 "#;
+
+    #[test]
+    fn resolve_project_path_accepts_file_or_directory() {
+        let dir = std::env::temp_dir().join("mad_resolve_project_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("project.toml");
+        std::fs::write(&cfg, "").unwrap();
+
+        // A file path is used as-is.
+        assert_eq!(resolve_project_path(&cfg), cfg);
+        // A directory resolves to its project.toml.
+        assert_eq!(resolve_project_path(&dir), cfg);
+        // A non-existent path stays as-is (errors surface at load time).
+        let missing = dir.join("nope");
+        assert_eq!(resolve_project_path(&missing), missing);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parses_minimal_config() {

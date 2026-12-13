@@ -16,6 +16,14 @@ struct Cli {
     command: Command,
 }
 
+/// Clap value parser for `--project`: a `project.toml` path or a workspace
+/// directory (resolved to the `project.toml` inside it).
+fn project_path_arg(value: &str) -> Result<PathBuf, String> {
+    Ok(mad_orchestra::config::resolve_project_path(Path::new(
+        value,
+    )))
+}
+
 /// Maintenance actions for the `db` subcommand.
 #[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq)]
 enum DbAction {
@@ -75,8 +83,8 @@ enum NoteSort {
 enum Command {
     /// Run the chain for the given project.
     Run {
-        /// Path to project.toml.
-        #[arg(long, default_value = "project.toml")]
+        /// Path to project.toml, or a workspace directory containing one.
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
         project: PathBuf,
         /// Override model base URL (e.g. http://127.0.0.1:8080/v1).
         #[arg(long)]
@@ -106,8 +114,8 @@ enum Command {
     },
     /// Print runs, notes, and scores from the project database.
     Show {
-        /// Path to project.toml.
-        #[arg(long, default_value = "project.toml")]
+        /// Path to project.toml, or a workspace directory containing one.
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
         project: PathBuf,
         /// Append per-run token usage (prompt/completion) and a total line.
         #[arg(long)]
@@ -125,8 +133,8 @@ enum Command {
     },
     /// List notes from the project database (read-only).
     Notes {
-        /// Path to project.toml.
-        #[arg(long, default_value = "project.toml")]
+        /// Path to project.toml, or a workspace directory containing one.
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
         project: PathBuf,
         /// Only notes addressed to this role (broadcasts included).
         #[arg(long)]
@@ -166,8 +174,8 @@ enum Command {
     },
     /// List runs from the project database (read-only).
     Runs {
-        /// Path to project.toml.
-        #[arg(long, default_value = "project.toml")]
+        /// Path to project.toml, or a workspace directory containing one.
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
         project: PathBuf,
         /// Only runs of this role.
         #[arg(long)]
@@ -216,8 +224,8 @@ enum Command {
     },
     /// List scores from the project database (read-only).
     Scores {
-        /// Path to project.toml.
-        #[arg(long, default_value = "project.toml")]
+        /// Path to project.toml, or a workspace directory containing one.
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
         project: PathBuf,
         /// Only scores of this role.
         #[arg(long)]
@@ -254,8 +262,8 @@ enum Command {
     },
     /// Dump runs, notes, and scores as JSON (for external tooling).
     Export {
-        /// Path to project.toml.
-        #[arg(long, default_value = "project.toml")]
+        /// Path to project.toml, or a workspace directory containing one.
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
         project: PathBuf,
         /// Pretty-printed JSON (the default).
         #[arg(long, conflicts_with = "compact")]
@@ -308,8 +316,8 @@ enum Command {
     },
     /// Wipe the database and STATE.md for a fresh run (PLAN.md is kept).
     Reset {
-        /// Path to project.toml.
-        #[arg(long, default_value = "project.toml")]
+        /// Path to project.toml, or a workspace directory containing one.
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
         project: PathBuf,
     },
     /// Maintain the project database: `vacuum` reclaims free pages,
@@ -321,8 +329,8 @@ enum Command {
     /// (`--dry-run` reports what it would drop without deleting); `--json`
     /// emits a machine-readable object for `stats`, `maintain`, and `prune`.
     Db {
-        /// Path to project.toml.
-        #[arg(long, default_value = "project.toml")]
+        /// Path to project.toml, or a workspace directory containing one.
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
         project: PathBuf,
         /// Maintenance action to perform.
         action: DbAction,
@@ -347,8 +355,8 @@ enum Command {
     },
     /// Validate project.toml only (parse + lint; no agents/, db, or engine).
     Validate {
-        /// Path to project.toml.
-        #[arg(long, default_value = "project.toml")]
+        /// Path to project.toml, or a workspace directory containing one.
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
         project: PathBuf,
         /// Emit a machine-readable JSON check report.
         #[arg(long)]
@@ -359,8 +367,8 @@ enum Command {
     },
     /// Preflight a project: config validity, agent files, engine reachability.
     Doctor {
-        /// Path to project.toml.
-        #[arg(long, default_value = "project.toml")]
+        /// Path to project.toml, or a workspace directory containing one.
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
         project: PathBuf,
         /// Skip the engine reachability probe.
         #[arg(long)]
@@ -376,8 +384,8 @@ enum Command {
     /// project database. `--addr` is `host:port`; the default binds
     /// loopback only — use e.g. `0.0.0.0:7878` to expose on all interfaces.
     Serve {
-        /// Path to project.toml.
-        #[arg(long, default_value = "project.toml")]
+        /// Path to project.toml, or a workspace directory containing one.
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
         project: PathBuf,
         /// Bind address as `host:port` (default loopback-only).
         #[arg(long, default_value = "127.0.0.1:7878")]

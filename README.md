@@ -225,6 +225,9 @@ cargo build --release
 # config-only check (parse + lint; no agents/, db, or engine — CI-friendly)
 ./target/release/mad-orchestra validate
 
+# --project accepts a workspace directory too (resolves project.toml inside it)
+./target/release/mad-orchestra run --project ./my-project
+
 # preview the resolved chain without running anything
 ./target/release/mad-orchestra run --dry-run
 

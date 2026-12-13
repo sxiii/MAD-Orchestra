@@ -397,6 +397,12 @@ are listed at the bottom.
   engine warns but passes, broken config FAILs) — `tests/cli_doctor.rs`;
   the `validate` half was already covered by `tests/cli_validate.rs`
   (2026-12-13)
+- [x] `--project` also accepts a workspace directory (auto-resolves
+  `project.toml` inside it) — CLI ergonomics for monorepo-style layouts;
+  pure `config::resolve_project_path` + clap value parser on every
+  `--project` arg (unit test `resolve_project_path_accepts_file_or_directory`,
+  CLI tests `project_flag_accepts_workspace_directory` /
+  `project_directory_without_config_fails_cleanly`) (2026-12-13)
 
 ## Deferred (by design)
 
@@ -533,3 +539,5 @@ are listed at the bottom.
   (currently a fixed 2s constant in `check_engine_reachability`)
 - [ ] `export --include-state` — add the per-iteration `state` rows to the
   dump (today only runs/notes/scores/token_totals are exported)
+- [ ] `mad-orchestra validate --json` should report the resolved project path
+  (file vs directory input) so CI logs show what was actually checked

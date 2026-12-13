@@ -129,3 +129,41 @@ fn unparseable_toml_fails() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("error"), "{stderr}");
 }
+
+#[test]
+fn project_flag_accepts_workspace_directory() {
+    // `--project` may point at the directory; it resolves to the
+    // project.toml inside (monorepo-style ergonomics).
+    let dir = valid_config();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["validate", "--project"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "validate with a directory failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("parsed and valid"), "{stdout}");
+}
+
+#[test]
+fn project_directory_without_config_fails_cleanly() {
+    // A directory with no project.toml inside must fail with a readable
+    // error, not a panic.
+    let dir = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["validate", "--project"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(combined.contains("project.toml"), "{combined}");
+}

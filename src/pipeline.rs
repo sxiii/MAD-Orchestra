@@ -144,6 +144,10 @@ pub struct PipelineReport {
     pub stages_skipped: usize,
     /// One row per stage that ran (in execution order).
     pub benchmarks: Vec<StageBench>,
+    /// True when the `--max-runtime` wall-clock budget cut the chain short
+    /// (committed state is kept either way).
+    #[serde(default)]
+    pub max_runtime_abort: bool,
 }
 
 /// Outcome of a single stage run: validity plus benchmark data.
@@ -168,6 +172,9 @@ pub struct Pipeline<'a, E: Engine> {
     stop_flag: Option<Arc<AtomicBool>>,
     /// Halt the whole pipeline on the first failed stage (debugging aid).
     stop_on_error: bool,
+    /// Wall-clock budget (`run --max-runtime`); the chain stops once the
+    /// elapsed time exceeds it (current stage finishes, state is kept).
+    max_runtime: Option<std::time::Duration>,
     /// Commit PLAN.md/STATE.md to git after each iteration (opt-in).
     git_snapshot: bool,
     /// Live event sink (control center); send failures (no/lagging
@@ -201,6 +208,7 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             retry,
             stop_flag: None,
             stop_on_error: false,
+            max_runtime: None,
             git_snapshot: false,
             event_tx: None,
         }
@@ -231,6 +239,14 @@ impl<'a, E: Engine> Pipeline<'a, E> {
         self
     }
 
+    /// Abort the chain once total wall-clock exceeds this budget
+    /// (`run --max-runtime`); the current stage finishes and committed
+    /// state is kept.
+    pub fn with_max_runtime(mut self, budget: std::time::Duration) -> Self {
+        self.max_runtime = Some(budget);
+        self
+    }
+
     /// `git commit` PLAN.md/STATE.md after each iteration (needs a git repo).
     pub fn with_git_snapshot(mut self, yes: bool) -> Self {
         self.git_snapshot = yes;
@@ -244,12 +260,26 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             .is_some_and(|f| f.load(Ordering::Relaxed))
     }
 
+    /// True when the `--max-runtime` wall-clock budget is exhausted.
+    fn over_max_runtime(&self, started: Instant) -> bool {
+        self.max_runtime.is_some_and(|b| started.elapsed() >= b)
+    }
+
     /// Run the chain for `iterations` full loops.
     pub async fn run(&mut self) -> Result<PipelineReport> {
         let mut report = PipelineReport::default();
+        let started = Instant::now();
         'outer: for iteration in 1..=self.iterations {
             if self.stopped() {
                 warn!(iteration, "stop requested; keeping committed state");
+                break;
+            }
+            if self.over_max_runtime(started) {
+                warn!(
+                    iteration,
+                    "max-runtime budget exceeded; keeping committed state"
+                );
+                report.max_runtime_abort = true;
                 break;
             }
             self.db.set_state("iteration", &iteration.to_string())?;
@@ -260,6 +290,11 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             for stage in self.stages {
                 if self.stopped() {
                     warn!(iteration, "stop requested after current stage");
+                    break 'outer;
+                }
+                if self.over_max_runtime(started) {
+                    warn!(iteration, "max-runtime budget exceeded after current stage");
+                    report.max_runtime_abort = true;
                     break 'outer;
                 }
                 let roles = stage.roles();
@@ -1030,6 +1065,50 @@ stages = ["manager", "developer", "verifyer"]
         assert_eq!(report.stages_failed, 1);
         assert_eq!(db.all_runs().unwrap().len(), 1);
         assert_eq!(report.iterations_run, 0);
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn max_runtime_budget_aborts_chain() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        let engine = registry(MockEngine::default());
+        let stages = vec![Stage::One("manager".into())];
+        // A zero budget is already exceeded before the first stage: the
+        // chain aborts without touching the engine, keeping state intact.
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            3,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        )
+        .with_max_runtime(std::time::Duration::ZERO);
+        let report = p.run().await.unwrap();
+        assert!(report.max_runtime_abort);
+        assert_eq!(report.iterations_run, 0);
+        assert_eq!(engine.local().call_count(), 0);
+        // A generous budget never aborts: the full chain runs to completion.
+        let engine2 = registry(MockEngine::default());
+        let mut p2 = Pipeline::new(
+            &db,
+            &engine2,
+            &f.store,
+            empty_sel(),
+            &stages,
+            1,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        )
+        .with_max_runtime(std::time::Duration::from_secs(3600));
+        let report2 = p2.run().await.unwrap();
+        assert!(!report2.max_runtime_abort);
+        assert_eq!(report2.stages_ok, 1);
         std::fs::remove_dir_all(&f.dir).ok();
     }
 

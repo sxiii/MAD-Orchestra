@@ -33,6 +33,25 @@ pub struct Run {
     pub completion_tokens: Option<u32>,
 }
 
+/// Stable failure-mode slug for a run record (`runs --json` / `/runs`
+/// consumers chart failure modes without matching message text): `None`
+/// for successful runs, `timeout` when the error mentions a timeout,
+/// `output` for unparseable agent output, `engine` for everything else
+/// (transport/engine errors).
+pub fn run_error_kind(ok: bool, error: Option<&str>) -> Option<&'static str> {
+    if ok {
+        return None;
+    }
+    let lower = error.unwrap_or("").to_ascii_lowercase();
+    if lower.contains("timeout") || lower.contains("timed out") {
+        Some("timeout")
+    } else if lower.contains("bad agent output") {
+        Some("output")
+    } else {
+        Some("engine")
+    }
+}
+
 /// Token usage aggregated per (iteration, role) for `export`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct TokenTotal {
@@ -183,6 +202,10 @@ pub struct RunFilter<'a> {
     /// Case-insensitive substring of the run summary or error message
     /// (ASCII case-insensitivity; LIKE wildcards in the needle are escaped).
     pub search: Option<&'a str>,
+    /// Keep only runs whose error message contains this case-insensitive
+    /// substring (LIKE wildcards escaped); complements `search`, which also
+    /// matches summaries.
+    pub failed_with_reason: Option<&'a str>,
     /// Keep only runs whose total token usage (prompt + completion,
     /// `NULL` counted as 0) exceeds this bound (strictly greater).
     pub tokens_gt: Option<u64>,
@@ -231,6 +254,11 @@ fn run_conds(filter: &RunFilter<'_>) -> (Vec<String>, Vec<String>) {
         let pattern = format!("%{}%", escape_like(search));
         conds.push("(summary LIKE ? ESCAPE '\\' OR error LIKE ? ESCAPE '\\')".to_string());
         params.push(pattern.clone());
+        params.push(pattern);
+    }
+    if let Some(reason) = filter.failed_with_reason.filter(|s| !s.is_empty()) {
+        let pattern = format!("%{}%", escape_like(reason));
+        conds.push("error LIKE ? ESCAPE '\\'".to_string());
         params.push(pattern);
     }
     let token_sum = "(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0))";
@@ -2479,6 +2507,64 @@ mod tests {
             skip_next: vec![],
             propose_agent: None,
         }
+    }
+
+    #[test]
+    fn query_runs_failed_with_reason() {
+        let db = Db::open_memory().unwrap();
+        db.insert_run(1, 0, "manager", None, Ok(&run_result("ok")), None)
+            .unwrap();
+        db.insert_run(1, 1, "developer", None, Err("engine unreachable"), None)
+            .unwrap();
+        db.insert_run(1, 2, "tester", None, Err("bad agent output"), None)
+            .unwrap();
+
+        // Error-message substring only (summaries never match).
+        let hits = db
+            .query_runs(&RunFilter {
+                failed_with_reason: Some("UNREACHABLE"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].role, "developer");
+
+        // A needle that only occurs in summaries matches nothing.
+        let none = db
+            .query_runs(&RunFilter {
+                failed_with_reason: Some("ok"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(none.is_empty());
+
+        // LIKE wildcards in the needle are escaped, not interpreted.
+        let wild = db
+            .query_runs(&RunFilter {
+                failed_with_reason: Some("%"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(wild.is_empty());
+    }
+
+    #[test]
+    fn run_error_kind_classifies_failures() {
+        assert_eq!(run_error_kind(true, None), None);
+        assert_eq!(
+            run_error_kind(false, Some("bad agent output")),
+            Some("output")
+        );
+        assert_eq!(
+            run_error_kind(false, Some("request timed out after 30s")),
+            Some("timeout")
+        );
+        assert_eq!(
+            run_error_kind(false, Some("connection refused")),
+            Some("engine")
+        );
+        // Failed runs without a message still get a kind.
+        assert_eq!(run_error_kind(false, None), Some("engine"));
     }
 
     #[test]

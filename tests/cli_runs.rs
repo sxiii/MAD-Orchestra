@@ -68,6 +68,35 @@ fn runs_json_emits_all_runs_newest_first() {
 }
 
 #[test]
+fn runs_failed_with_reason_filters_error_substring() {
+    let dir = scaffold();
+
+    // Error-message substring matches only the failed run (case-insensitive).
+    let stdout = runs_cmd(dir.path(), &["--json", "--failed-with-reason", "BOOM"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = runs.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["role"], "developer");
+
+    // A needle that only occurs in summaries matches nothing.
+    let stdout = runs_cmd(dir.path(), &["--json", "--failed-with-reason", "s"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(runs.as_array().unwrap().is_empty());
+}
+
+#[test]
+fn runs_json_carries_error_kind_slug() {
+    let dir = scaffold();
+    let stdout = runs_cmd(dir.path(), &["--json"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = runs.as_array().unwrap();
+    // Successes carry a null kind; the failed run gets the engine slug.
+    assert_eq!(arr[0]["error_kind"], serde_json::Value::Null);
+    assert_eq!(arr[1]["error_kind"], "engine");
+    assert!(arr[1]["error"].as_str().unwrap().contains("boom"));
+}
+
+#[test]
 fn runs_respects_filters() {
     let dir = scaffold();
 

@@ -35,6 +35,8 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   still wins. Handy for CI.
 - **Run controls** — `run --max-iterations <n>` caps the iteration count,
   `run --stop-on-error` halts on the first failed stage (debugging),
+  `run --max-runtime <mins>` aborts the chain once total wall-clock exceeds
+  a budget (the current stage finishes, committed state is kept),
   `run --exit-code-on-failure` exits 2 when the report recorded failed
   stages (CI gating, after everything is committed/printed),
   `run --no-snapshot` disables `[snapshot]` git commits for one run,
@@ -93,8 +95,8 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   valid), and `POST /api/notes` (manually inject a note to steer agents —
   lands on the current iteration). Run status and the SSE `done` event
   carry per-stage benchmarks (latency + tokens/sec when reported); `/health`
-  reports version, run state, and `db_file_bytes` (best-effort db file size
-  for growth monitoring). SIGINT during `serve` gracefully stops an
+  reports version, run state, `db_file_bytes` (best-effort db file size), and
+  `wal_file_bytes` (`null` when absent) for growth monitoring. SIGINT during `serve` gracefully stops an
   active run and drains it before exiting. `/api/*` is gated by
   `MAD_UI_TOKEN` or `serve --token-file <path>` (the file wins; trimmed
   contents, missing/empty file is an error; a world-readable token file
@@ -160,13 +162,16 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
 - **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
   by `--role`, `--iteration`, `--failed`, `--since`, `--until` (inclusive
   upper bound), `--search` (summary/error
-  substring), and `--limit` (with
+  substring), `--failed-with-reason` (error-message substring only), and
+  `--limit` (with
   `--offset` for pagination); `--ever-failed` also includes retries that
   eventually succeeded; `--sort tokens|role` reorders the listing;
   `--tokens-gt`/`--tokens-lt` bound the per-run total token usage
   (prompt+completion, SQL-side, strictly greater/less — pair them for a
   window); `--json`
-  emits a machine-readable array (or `--total`-wrapped object); `--tokens`
+  emits a machine-readable array (or `--total`-wrapped object), each run
+  carrying an `error_kind` slug (`engine`/`output`/`timeout`, null for
+  successes); `--tokens`
   appends per-run prompt/completion usage plus a total line; `--markdown`
   renders a review-friendly digest grouped by iteration (conflicts with
   `--json`); `--stats` summarizes per role instead (run count, failures,

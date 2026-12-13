@@ -223,6 +223,12 @@ fn serve_serves_health_runs_notes_scores_over_http() {
         body["db_file_bytes"].as_u64().is_some_and(|n| n > 0),
         "health should report db_file_bytes: {body}"
     );
+    // The WAL sidecar size rides along (`null` when absent) so the growth
+    // trend also covers WAL.
+    assert!(
+        body.get("wal_file_bytes").is_some(),
+        "health should report wal_file_bytes: {body}"
+    );
 
     // HEAD /health is a body-less liveness probe.
     let head = client.head(format!("{base}/health")).send().unwrap();
@@ -251,6 +257,27 @@ fn serve_serves_health_runs_notes_scores_over_http() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0]["role"], "developer");
     assert_eq!(runs[0]["error"], "boom");
+    // Failed runs carry the stable `error_kind` slug (successes: null).
+    assert_eq!(runs[0]["error_kind"], "engine");
+
+    // /runs?failed_with_reason= filters by error-message substring
+    // (CLI `runs --failed-with-reason` parity).
+    let body: serde_json::Value = client
+        .get(format!("{base}/runs?failed_with_reason=BOOM"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let runs = body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["role"], "developer");
+    let body: serde_json::Value = client
+        .get(format!("{base}/runs?failed_with_reason=no-such-reason"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert!(body["runs"].as_array().unwrap().is_empty());
 
     // /runs?ever_failed=true (CLI `runs --ever-failed` parity) keeps the
     // failed run here; without it the unfiltered listing has both runs.

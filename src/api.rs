@@ -225,6 +225,9 @@ pub struct RunQuery {
     pub until: Option<u32>,
     /// Case-insensitive substring of the run summary or error message.
     pub search: Option<String>,
+    /// Case-insensitive substring of the run error message only (mirrors
+    /// the CLI `runs --failed-with-reason`).
+    pub failed_with_reason: Option<String>,
     /// Keep only runs whose total token usage exceeds this bound (strictly
     /// greater; mirrors the CLI `runs --tokens-gt`).
     pub tokens_gt: Option<u64>,
@@ -473,11 +476,20 @@ async fn health(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
         .and_then(|w| std::fs::metadata(w.join("orchestra.db")).ok())
         .map(|m| m.len())
         .unwrap_or(0);
+    // Same best-effort stat for the WAL sidecar (`null` when absent) so the
+    // db-growth trend also covers WAL growth from long-running/checkpoint-
+    // starved writers.
+    let wal_file_bytes = state
+        .workspace
+        .as_ref()
+        .and_then(|w| std::fs::metadata(w.join("orchestra.db-wal")).ok())
+        .map(|m| m.len());
     Json(serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "running": state.runner.status().running,
         "db_file_bytes": db_file_bytes,
+        "wal_file_bytes": wal_file_bytes,
     }))
 }
 
@@ -632,6 +644,7 @@ async fn runs(
         since: q.since,
         until: q.until,
         search: q.search.as_deref(),
+        failed_with_reason: q.failed_with_reason.as_deref(),
         tokens_gt: q.tokens_gt,
         tokens_lt: q.tokens_lt,
     };
@@ -645,6 +658,7 @@ async fn runs(
         "runs": runs.iter().map(|r| serde_json::json!({
             "id": r.id, "iteration": r.iteration, "stage": r.stage, "role": r.role,
             "variant": r.variant, "ok": r.ok, "summary": r.summary, "error": r.error,
+            "error_kind": crate::db::run_error_kind(r.ok, r.error.as_deref()),
         })).collect::<Vec<_>>(),
     });
     if q.total.unwrap_or(false) {

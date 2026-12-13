@@ -112,6 +112,11 @@ enum Command {
         /// Halt the pipeline on the first failed stage (debugging aid).
         #[arg(long)]
         stop_on_error: bool,
+        /// Abort the chain once total wall-clock exceeds this budget in
+        /// minutes (CI guard; the current stage finishes and committed
+        /// state is kept).
+        #[arg(long, value_name = "MINUTES")]
+        max_runtime: Option<u64>,
         /// Exit with code 2 when any stage failed (CI gating; the run itself
         /// still completes and commits).
         #[arg(long)]
@@ -273,6 +278,11 @@ enum Command {
         /// Case-insensitive substring of the run summary or error message.
         #[arg(long)]
         search: Option<String>,
+        /// Keep only failed runs whose error message contains this
+        /// case-insensitive substring (error-only; complements `--search`,
+        /// which also matches summaries).
+        #[arg(long, value_name = "SUBSTR")]
+        failed_with_reason: Option<String>,
         /// Keep only runs whose total token usage (prompt + completion)
         /// exceeds this bound (SQL-side, strictly greater).
         #[arg(long, value_name = "N")]
@@ -649,6 +659,7 @@ async fn run(cli: Cli) -> Result<()> {
             print_config,
             max_iterations,
             stop_on_error,
+            max_runtime,
             exit_code_on_failure,
             no_snapshot,
             benchmark,
@@ -669,6 +680,7 @@ async fn run(cli: Cli) -> Result<()> {
                     base_url,
                     max_iterations,
                     stop_on_error,
+                    max_runtime,
                     exit_code_on_failure,
                     no_snapshot,
                     benchmark,
@@ -748,6 +760,7 @@ async fn run(cli: Cli) -> Result<()> {
             until,
             sort,
             search,
+            failed_with_reason,
             tokens_gt,
             tokens_lt,
             limit,
@@ -768,6 +781,7 @@ async fn run(cli: Cli) -> Result<()> {
                 until,
                 sort,
                 search: search.as_deref(),
+                failed_with_reason: failed_with_reason.as_deref(),
                 tokens_gt,
                 tokens_lt,
                 limit,
@@ -999,6 +1013,7 @@ async fn cmd_run(
     base_url: Option<String>,
     max_iterations: Option<u32>,
     stop_on_error: bool,
+    max_runtime_mins: Option<u64>,
     exit_code_on_failure: bool,
     no_snapshot: bool,
     benchmark: bool,
@@ -1046,7 +1061,7 @@ async fn cmd_run(
     let iterations = max_iterations
         .unwrap_or(cfg.chain.iterations)
         .min(cfg.chain.iterations);
-    let mut pipeline = Pipeline::new(
+    let pipeline = Pipeline::new(
         &db,
         &engines,
         &store,
@@ -1060,6 +1075,10 @@ async fn cmd_run(
     .with_stop_flag(stop_flag)
     .with_stop_on_error(stop_on_error)
     .with_git_snapshot(cfg.snapshot.git && !no_snapshot);
+    let mut pipeline = match max_runtime_mins {
+        Some(mins) => pipeline.with_max_runtime(std::time::Duration::from_secs(mins * 60)),
+        None => pipeline,
+    };
     let report = pipeline.run().await?;
     // `--json-summary -` puts the JSON on stdout; the human-readable lines go
     // to stderr so the stream stays pipeable into `jq`.
@@ -1915,6 +1934,7 @@ struct RunsArgs<'a> {
     until: Option<u32>,
     sort: RunSort,
     search: Option<&'a str>,
+    failed_with_reason: Option<&'a str>,
     tokens_gt: Option<u64>,
     tokens_lt: Option<u64>,
     limit: Option<usize>,
@@ -1939,6 +1959,7 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
         since: args.since,
         until: args.until,
         search: args.search,
+        failed_with_reason: args.failed_with_reason,
         tokens_gt: args.tokens_gt,
         tokens_lt: args.tokens_lt,
         limit: args.limit,
@@ -1988,17 +2009,35 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
         RunSort::Role => runs.sort_by(|a, b| a.role.cmp(&b.role).then(b.id.cmp(&a.id))),
     }
     if args.json {
+        // Each run carries a stable `error_kind` slug (null for successes)
+        // so CI can chart failure modes without matching message text.
+        let items: Vec<serde_json::Value> = runs
+            .iter()
+            .map(|r| {
+                let mut value = serde_json::to_value(r)?;
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert(
+                        "error_kind".to_string(),
+                        serde_json::json!(mad_orchestra::db::run_error_kind(
+                            r.ok,
+                            r.error.as_deref()
+                        )),
+                    );
+                }
+                Ok(value)
+            })
+            .collect::<Result<Vec<_>>>()?;
         if args.total {
             let total = db.count_runs(&filter)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "total": total,
-                    "items": runs,
+                    "items": items,
                 }))?
             );
         } else {
-            println!("{}", serde_json::to_string_pretty(&runs)?);
+            println!("{}", serde_json::to_string_pretty(&items)?);
         }
         return Ok(());
     }
@@ -3016,6 +3055,7 @@ mod tests {
             stages_failed: 1,
             stages_skipped: 0,
             benchmarks: vec![],
+            max_runtime_abort: false,
         };
         write_json_summary(&report, &out).unwrap();
         let value: serde_json::Value =

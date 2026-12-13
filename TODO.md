@@ -6,6 +6,24 @@ are listed at the bottom.
 
 ## Done (2026-12-13)
 
+- [x] `run --max-runtime <mins>` — wall-clock budget aborts the chain at
+      iteration/stage boundaries (current stage finishes, committed state
+      kept); `Pipeline::with_max_runtime` + `max_runtime_abort` report flag;
+      unit test `max_runtime_budget_aborts_chain`
+- [x] `/health` reports `wal_file_bytes` (best-effort stat of the `-wal`
+      sidecar, `null` when absent) next to `db_file_bytes`; serve_api test
+      asserts the field
+- [x] `runs --failed-with-reason <substr>` — SQL-side error-message
+      substring filter (`RunFilter::failed_with_reason`, LIKE wildcards
+      escaped); `/runs?failed_with_reason=` API parity; tests
+      `query_runs_failed_with_reason`, `runs_failed_with_reason_filters_error_substring`,
+      serve_api parity checks
+- [x] `runs --json` per-run `error_kind` field (stable slugs `engine` /
+      `output` / `timeout`, null for successes; `db::run_error_kind`);
+      `/runs` API parity; tests `run_error_kind_classifies_failures`,
+      `runs_json_carries_error_kind_slug`
+- [x] `run --dry-run --json` retry backoff — verified already present
+      (`retry.attempts` / `retry.delay_ms` in `dry_run_plan_json`)
 - [x] `export --pretty` for the HTTP API — `/export?pretty=true` returns the
       indented dump (matching the CLI default); the default stays compact
       single-line JSON
@@ -765,6 +783,13 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
+- [ ] API `GET /runs/{id}` — single run by primary key (404 on miss) so UI
+      detail views don't filter-and-hope
+- [ ] `runs --error-kind <slug>` filter — pair with the per-run `error_kind`
+      field so CI can pull one failure mode without jq
+- [ ] `export --failed-only` — dump just the failed runs (CLI parity for the
+      triage query CI does with jq today)
+- [ ] UI: `error_kind` badge on failed runs in the runs browser
 
 - [ ] UI: search input in the notes browser backed by `?search=`, with the
       needle preserved across Prev/Next pagination
@@ -873,11 +898,6 @@ are listed at the bottom.
   role
 
 
-- [ ] `run --max-runtime <mins>` — abort the chain when total wall-clock
-  exceeds a budget (CI guard beyond `--stop-on-error`)
-- [ ] `doctor` check: warn when the db's `-wal` file is much larger than
-  the main db (long-running WAL / checkpoint starvation hint)
-
 - [ ] `serve --socket <path>` — listen on a Unix domain socket instead of
   TCP (local-only deployments need no port and get filesystem-perm access
   control for free)
@@ -890,20 +910,9 @@ are listed at the bottom.
   `/scores?min=&max=` params (parity with the runs/notes search inputs)
 - [ ] `run --iterations-file <path>` — read `chain.iterations` override from a
   file (env-var/file parity for CI matrix jobs that generate configs)
-- [ ] `run --dry-run --json` should include the resolved `[retry]` backoff so
-  CI logs show the effective retry budget next to the model settings
-
-- [ ] `runs --failed-with-reason <substring>`: filter by error-message
-      substring server-side (complements `--search`, which also matches
-      summaries)
 - [ ] UI: show a per-stage duration sparkline on the dashboard from the SSE
       event stream (stage start/finish deltas)
 
-- [ ] `/health` should also report `wal_file_bytes` (same best-effort stat as
-      `db_file_bytes`) so the UI db-growth trend idea covers WAL too
-- [ ] `runs --json` per-run `error_kind` field (stable slugs like `engine`,
-      `output`, `timeout`) so CI can chart failure modes without matching
-      message text
 - [ ] `doctor` check: warn when the workspace db directory contains more than
       one `orchestra.db*` family (two projects sharing a dir would silently
       cross-contaminate state)

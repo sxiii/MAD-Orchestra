@@ -203,3 +203,36 @@ fn scores_works_with_broken_project_toml() {
     let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(scores.as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn scores_search_filters_by_role_substring() {
+    let dir = scaffold();
+
+    // Case-insensitive role-name substring matches both manager rows.
+    let stdout = scores_cmd(dir.path(), &["--json", "--search", "MAN"]);
+    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = scores.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert!(arr.iter().all(|s| s["role"] == "manager"));
+
+    // Mid-name substring hits developer only.
+    let stdout = scores_cmd(dir.path(), &["--json", "--search", "velop"]);
+    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = scores.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["role"], "developer");
+
+    // Combines with other filters (AND).
+    let stdout = scores_cmd(
+        dir.path(),
+        &["--json", "--search", "man", "--iteration", "1"],
+    );
+    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(scores.as_array().unwrap().len(), 1);
+
+    // --total reports the unpaginated match count under the search filter.
+    let stdout = scores_cmd(dir.path(), &["--json", "--total", "--search", "man"]);
+    let body: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(body["total"], 2);
+    assert_eq!(body["items"].as_array().unwrap().len(), 2);
+}

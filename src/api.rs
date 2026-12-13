@@ -224,6 +224,8 @@ pub struct ScoreQuery {
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
     pub offset: Option<usize>,
+    /// Case-insensitive substring of the role name.
+    pub search: Option<String>,
 }
 
 /// Query parameters for `GET /export`, mirroring the CLI `export` filters.
@@ -528,6 +530,7 @@ async fn scores(
         iteration: q.iteration,
         since: q.since,
         until: q.until,
+        search: q.search.as_deref(),
         limit: q.limit,
         offset: q.offset,
     };
@@ -1771,6 +1774,29 @@ mod tests {
             state.clone(),
             axum::http::Method::GET,
             "/scores?limit=1&offset=1",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(body["scores"].as_array().unwrap().len(), 1);
+
+        // ?search= is a case-insensitive role-name substring filter.
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/scores?search=MAN",
+            &[],
+            "",
+        )
+        .await;
+        let scores = body["scores"].as_array().unwrap();
+        assert_eq!(scores.len(), 1);
+        assert_eq!(scores[0]["role"], "manager");
+
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::GET,
+            "/scores?search=elop",
             &[],
             "",
         )

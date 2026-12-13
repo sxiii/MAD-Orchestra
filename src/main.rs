@@ -232,6 +232,9 @@ enum Command {
         /// for a range window; an inverted window matches nothing).
         #[arg(long)]
         until: Option<u32>,
+        /// Case-insensitive substring of the role name.
+        #[arg(long)]
+        search: Option<String>,
         /// Sort order for the listing (applied after `--limit`/`--offset`).
         #[arg(long, value_enum, default_value = "id")]
         sort: ScoreSort,
@@ -535,6 +538,7 @@ async fn run(cli: Cli) -> Result<()> {
             iteration,
             since,
             until,
+            search,
             sort,
             limit,
             offset,
@@ -547,6 +551,7 @@ async fn run(cli: Cli) -> Result<()> {
                 iteration,
                 since,
                 until,
+                search: search.as_deref(),
                 sort,
                 limit,
                 offset,
@@ -1324,6 +1329,7 @@ struct ScoresArgs<'a> {
     iteration: Option<u32>,
     since: Option<u32>,
     until: Option<u32>,
+    search: Option<&'a str>,
     sort: ScoreSort,
     limit: Option<usize>,
     offset: Option<usize>,
@@ -1340,6 +1346,7 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
         iteration: args.iteration,
         since: args.since,
         until: args.until,
+        search: args.search,
         limit: args.limit,
         offset: args.offset,
     };

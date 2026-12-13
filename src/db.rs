@@ -113,6 +113,9 @@ pub struct ScoreFilter<'a> {
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
     pub offset: Option<usize>,
+    /// Case-insensitive substring of the role name (ASCII case-insensitivity;
+    /// LIKE wildcards in the needle are escaped).
+    pub search: Option<&'a str>,
 }
 
 /// Filters for [`Db::query_runs`] — all optional, combined with AND.
@@ -243,6 +246,11 @@ fn score_conds(filter: &ScoreFilter<'_>) -> (Vec<String>, Vec<String>) {
     if let Some(until) = filter.until {
         conds.push("iteration <= ?".to_string());
         params.push(until.to_string());
+    }
+    if let Some(search) = filter.search.filter(|s| !s.is_empty()) {
+        let pattern = format!("%{}%", escape_like(search));
+        conds.push("role LIKE ? ESCAPE '\\'".to_string());
+        params.push(pattern);
     }
     (conds, params)
 }
@@ -1267,6 +1275,63 @@ mod tests {
             })
             .unwrap(),
             2
+        );
+    }
+
+    #[test]
+    fn query_scores_search() {
+        let db = Db::open_memory().unwrap();
+        db.insert_score(1, "manager", 0.5).unwrap();
+        db.insert_score(1, "scorer", 0.8).unwrap();
+        db.insert_score(2, "developer", 0.9).unwrap();
+
+        // Case-insensitive role substring.
+        let hits = db
+            .query_scores(&ScoreFilter {
+                search: Some("MAN"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].role, "manager");
+
+        // Substring matches mid-name too ("score" hits "scorer").
+        let scorer = db
+            .query_scores(&ScoreFilter {
+                search: Some("core"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(scorer.len(), 1);
+        assert_eq!(scorer[0].role, "scorer");
+
+        // Combines with other filters (AND).
+        let combo = db
+            .query_scores(&ScoreFilter {
+                search: Some("e"),
+                iteration: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(combo.len(), 2); // manager + scorer, not developer (iter 2)
+
+        // LIKE wildcards in the needle are literal, not patterns.
+        let wild = db
+            .query_scores(&ScoreFilter {
+                search: Some("%"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(wild.is_empty());
+
+        // Counts honor the search filter like the listing does.
+        assert_eq!(
+            db.count_scores(&ScoreFilter {
+                search: Some("MAN"),
+                ..Default::default()
+            })
+            .unwrap(),
+            1
         );
     }
 

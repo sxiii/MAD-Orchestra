@@ -348,6 +348,11 @@ are listed at the bottom.
 - [x] `scores` listing `--since/--until` window filters + `?since=&until=`
       API params (`ScoreFilter.since/until` honored by `count_scores`;
       inverted windows simply match nothing); db/cli/api tests (2026-12-13)
+- [x] `scores --search <substr>` — case-insensitive role-name substring
+      filter mirroring `notes --search` (`ScoreFilter.search` via
+      `escape_like` in `score_conds`, honored by `count_scores`) + `?search=`
+      API param; db unit test `query_scores_search`, CLI test
+      `scores_search_filters_by_role_substring`, api test extended (2026-12-13)
 
 ## Deferred (by design)
 
@@ -427,16 +432,18 @@ are listed at the bottom.
 
 - [ ] UI: "export" download button — fetch `/export` and save the JSON dump
   from the browser
-- [ ] `scores` listing `--since/--until` window filters + `?since=&until=`
-  API params (`ScoreFilter` has no iteration window yet)
 - [ ] `show`/`show --json` `--since/--until` window filters for parity with
   the `runs`/`notes` listings (currently only `--role`/`--iteration`)
 - [ ] `doctor` check: warn when `orchestra.db` (or its `-wal`/`-shm` files)
   is tracked by git in the workspace — machine state shouldn't be committed
-- [ ] `scores --search <substr>` — case-insensitive role-name substring
-  filter mirroring `notes --search` (`ScoreFilter.search` + `?search=`)
 - [ ] `doctor` check: warn when a chain role has an empty `variants/`
   directory (a selected role with no prompt variants would fail at run time)
+- [ ] `runs --tokens-gt <n>` — keep runs above a token-usage threshold
+  (SQL-side filter, unlike the client-side sorts) to spot outlier cost runs
+- [ ] `run --label <text>` — tag every run of one invocation with a label,
+  plus a `runs --label` filter; cheap A/B bookkeeping across experiments
+- [ ] `doctor` check: warn when the db directory is not writable (a run
+  would fail at the first commit after burning engine time)
 - [ ] `serve` removes its `--port-file` on shutdown, so stale files don't
   mislead automation after the process exits
 - [ ] `run --no-snapshot` — one-off override disabling `[snapshot]` git

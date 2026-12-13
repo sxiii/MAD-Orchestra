@@ -5,7 +5,7 @@ role-aware agent results. Lets you exercise the whole orchestrator
 
 Usage:
     python3 tests/fake_engine.py            # listens on 127.0.0.1:8099
-    mad-orchestra run                        # repo-root project.toml points here
+    mad-orchestra run --base-url http://127.0.0.1:8099/v1
 """
 import json
 import sys

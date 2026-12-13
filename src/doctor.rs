@@ -1588,7 +1588,7 @@ stages = ["manager"]
         for m in [
             "qwen4-35b-a3b",
             "m",
-            "llama-3.1-8b",
+            "gemma-3-12b-it",
             "models/mistral",
             "friendly-model",
         ] {

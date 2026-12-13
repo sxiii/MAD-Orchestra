@@ -50,8 +50,9 @@ cargo build --release
 # terminal 1: start the fake engine
 python3 tests/fake_engine.py
 
-# terminal 2: run the chain (project.toml points at the fake engine)
-./target/release/mad-orchestra run
+# terminal 2: run the chain against the fake engine (the default
+# project.toml targets MAD-Engine on :8080, so override the endpoint)
+./target/release/mad-orchestra run --base-url http://127.0.0.1:8099/v1
 ./target/release/mad-orchestra show
 cat STATE.md
 ```

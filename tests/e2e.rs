@@ -54,7 +54,7 @@ fn setup_workspace(port: u16, streaming: bool) -> (tempfile::TempDir, ProjectCon
     let mut cfg_text = std::fs::read_to_string(manifest.join("project.toml"))
         .unwrap()
         .replace(
-            "http://127.0.0.1:8099/v1",
+            "http://127.0.0.1:8080/v1",
             &format!("http://127.0.0.1:{port}/v1"),
         );
     if streaming {

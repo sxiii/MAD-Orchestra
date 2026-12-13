@@ -224,6 +224,9 @@ pub struct ExportQuery {
     pub iteration: Option<u32>,
     /// Cumulative dump from this iteration onward.
     pub since: Option<u32>,
+    /// Inclusive upper bound for the dump; pairs with `since` for a range
+    /// window (`?since=a&until=b`) or caps from the start (`?until=b`).
+    pub until: Option<u32>,
     /// Skip runs/notes/scores bodies; dump just `token_totals` (fast cost
     /// audit, mirrors the CLI `--tokens-only`).
     pub tokens_only: Option<bool>,
@@ -350,7 +353,8 @@ async fn health(State(state): State<Arc<ApiState>>) -> Json<serde_json::Value> {
 }
 
 /// `GET /export` — mirrors the CLI `export` JSON for remote tooling;
-/// optional `?role=`, `?iteration=`, `?since=` narrow the dump, and
+/// optional `?role=`, `?iteration=`, `?since=`, `?until=` narrow the dump
+/// (`since`/`until` bound an inclusive iteration window), and
 /// `?tokens_only=`/`?notes_only=`/`?runs_only=`/`?scores_only=` filter the
 /// body sections (same precedence as the CLI flags), and `?generated_at=`
 /// pins the stamp (invalid shapes get a 400). All include a
@@ -373,12 +377,26 @@ async fn export(
         }
     }
     let db = state.db.lock().unwrap();
+    // An inverted iteration window is a client error, like a bad stamp.
+    if let (Some(since), Some(until)) = (q.since, q.until) {
+        if since > until {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "since must be <= until"
+                })),
+            )
+                .into_response();
+        }
+    }
     let value = if let Some(role) = q.role.as_deref() {
         db.export_json_role(role)
     } else if let Some(iteration) = q.iteration {
         db.export_json_iteration(iteration)
-    } else if let Some(since) = q.since {
-        db.export_json_since(since)
+    } else if q.since.is_some() || q.until.is_some() {
+        // Iteration window: `since` alone is cumulative, `until` alone caps
+        // from the start, both bound the range.
+        db.export_json_range(q.since.unwrap_or(0), q.until.unwrap_or(u32::MAX))
     } else {
         db.export_json()
     };
@@ -1608,6 +1626,25 @@ mod tests {
         let (_, body) = get_json(seeded_state(), "/export?role=developer").await;
         assert_eq!(body["runs"].as_array().unwrap().len(), 1);
         assert_eq!(body["runs"][0]["role"], "developer");
+    }
+
+    #[tokio::test]
+    async fn export_until_bounds_iteration_window() {
+        // `?until=` caps the dump from the start (iterations 1..=2 seeded).
+        let (status, body) = get_json(seeded_state(), "/export?until=1").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let runs = body["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 1, "iteration 1 run only");
+        assert_eq!(runs[0]["iteration"], 1);
+        assert_eq!(body["notes"].as_array().unwrap().len(), 1);
+
+        // `?since=&until=` bounds a range; an inverted window is a 400.
+        let (status, body) = get_json(seeded_state(), "/export?since=1&until=1").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["runs"].as_array().unwrap().len(), 1);
+        let (status, body) = get_json(seeded_state(), "/export?since=2&until=1").await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "since must be <= until");
     }
 
     #[tokio::test]

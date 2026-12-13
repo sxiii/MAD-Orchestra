@@ -719,15 +719,24 @@ impl Db {
     /// ordering as [`Db::export_json`], but limited to runs, notes, scores,
     /// and token totals with `iteration >= since` (cumulative dump).
     pub fn export_json_since(&self, since: u32) -> Result<serde_json::Value> {
+        self.export_json_range(since, u32::MAX)
+    }
+
+    /// Export narrowed to an iteration window — same shape and newest-first
+    /// ordering as [`Db::export_json`], but limited to runs, notes, scores,
+    /// and token totals with `since <= iteration <= until` (inclusive range
+    /// dump). An empty window (`since > until`) is not an error here; the
+    /// callers validate and produce an empty dump.
+    pub fn export_json_range(&self, since: u32, until: u32) -> Result<serde_json::Value> {
         Ok(serde_json::json!({
             "runs": self.all_runs()?.into_iter()
-                .filter(|r| r.iteration >= since).collect::<Vec<_>>(),
+                .filter(|r| r.iteration >= since && r.iteration <= until).collect::<Vec<_>>(),
             "notes": self.all_notes()?.into_iter()
-                .filter(|n| n.iteration >= since).collect::<Vec<_>>(),
+                .filter(|n| n.iteration >= since && n.iteration <= until).collect::<Vec<_>>(),
             "scores": self.all_scores()?.into_iter()
-                .filter(|s| s.iteration >= since).collect::<Vec<_>>(),
+                .filter(|s| s.iteration >= since && s.iteration <= until).collect::<Vec<_>>(),
             "token_totals": self.token_totals()?.into_iter()
-                .filter(|t| t.iteration >= since).collect::<Vec<_>>(),
+                .filter(|t| t.iteration >= since && t.iteration <= until).collect::<Vec<_>>(),
         }))
     }
 
@@ -1623,6 +1632,72 @@ mod tests {
             3
         );
         let empty = db.export_json_since(42).unwrap();
+        assert_eq!(empty["runs"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["notes"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["scores"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["token_totals"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn export_json_range_is_inclusive_window() {
+        let db = Db::open_memory().unwrap();
+        let r = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        for iter in 0..3 {
+            db.insert_run(iter, 0, "manager", None, Ok(&r), Some((1, 1)))
+                .unwrap();
+            db.insert_notes(
+                iter,
+                "manager",
+                &[Note {
+                    to: "developer".into(),
+                    body: format!("note-{iter}"),
+                }],
+            )
+            .unwrap();
+        }
+        db.insert_score(0, "manager", 0.1).unwrap();
+        db.insert_score(2, "manager", 0.3).unwrap();
+
+        // Closed window: both bounds inclusive.
+        let v = db.export_json_range(1, 2).unwrap();
+        assert_eq!(v["runs"].as_array().unwrap().len(), 2);
+        assert!(v["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| { (1..=2).contains(&r["iteration"].as_u64().unwrap()) }));
+        let notes = v["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 2);
+        assert!(notes
+            .iter()
+            .all(|n| (1..=2).contains(&n["iteration"].as_u64().unwrap())));
+        let scores = v["scores"].as_array().unwrap();
+        assert_eq!(scores.len(), 1);
+        assert_eq!(scores[0]["iteration"], 2);
+        assert_eq!(v["token_totals"].as_array().unwrap().len(), 2);
+
+        // A full-range window matches the whole export; until = 0 keeps only
+        // iteration 0.
+        assert_eq!(
+            db.export_json_range(0, u32::MAX).unwrap()["runs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        let only_first = db.export_json_range(0, 0).unwrap();
+        assert_eq!(only_first["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(only_first["scores"].as_array().unwrap().len(), 1);
+
+        // An inverted window is simply empty (callers validate).
+        let empty = db.export_json_range(2, 1).unwrap();
         assert_eq!(empty["runs"].as_array().unwrap().len(), 0);
         assert_eq!(empty["notes"].as_array().unwrap().len(), 0);
         assert_eq!(empty["scores"].as_array().unwrap().len(), 0);

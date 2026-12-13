@@ -53,7 +53,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `runs`/`notes` CLI commands; `?total=true` adds the unpaginated match
   count as a `total` field, like the CLI `--total`);
   `/export` mirrors the CLI export JSON with `?role=`, `?iteration=`,
-  `?since=`, plus the section filters `?tokens_only=`, `?notes_only=`, and
+  `?since=`, `?until=`, plus the section filters `?tokens_only=`, `?notes_only=`, and
   `?runs_only=` (same precedence as the CLI flags). `GET /` serves a minimal
   embedded UI (runs timeline, notes, scores) over the same endpoints.
 - **Control-center UI** — a Leptos (CSR, wasm) dark-theme app in `ui/`:
@@ -103,7 +103,10 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   narrows the dump to one agent role (its runs, authored notes, scores, and
   token totals), `--iteration <n>` narrows it to one iteration (conflicts
   with `--role`), and `--since <n>` dumps cumulatively from iteration `n`
-  onward (`iteration >= n`; conflicts with `--role`/`--iteration`). A
+  onward (`iteration >= n`; conflicts with `--role`/`--iteration`), and
+  `--until <n>` caps the dump at iteration `n` (`iteration <= n`; pairs
+  with `--since` for range dumps `--since a --until b`, conflicts with
+  `--role`/`--iteration`). A
   `--tokens-only` skips the runs/notes/scores bodies and dumps just
   `token_totals` (fast cost audit); `--notes-only` / `--runs-only` /
   `--scores-only` keep just the notes, runs, or scores body section (all

@@ -317,6 +317,84 @@ fn export_since_and_iteration_conflict() {
 }
 
 #[test]
+fn export_until_caps_and_bounds_range() {
+    let dir = scaffold();
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    let r = mad_orchestra::AgentResult {
+        summary: "s".into(),
+        next_hint: None,
+        notes: vec![],
+        score: None,
+        skip_next: vec![],
+        propose_agent: None,
+    };
+    db.insert_run(0, 0, "manager", None, Ok(&r), Some((5, 10)))
+        .unwrap();
+    db.insert_run(1, 0, "manager", None, Ok(&r), Some((7, 3)))
+        .unwrap();
+    db.insert_run(2, 0, "manager", None, Ok(&r), Some((1, 2)))
+        .unwrap();
+    db.insert_score(0, "manager", 0.5).unwrap();
+    db.insert_score(2, "manager", 0.9).unwrap();
+    drop(db);
+
+    // `--until` alone caps the dump from the start (inclusive bound).
+    let capped: serde_json::Value =
+        serde_json::from_str(&export_cmd(dir.path(), &["--until", "1"]))
+            .expect("valid JSON output");
+    let runs = capped["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2, "iterations 0 and 1 only");
+    assert!(runs.iter().all(|r| r["iteration"].as_u64().unwrap() <= 1));
+    // The scaffold note is iteration 1, so it survives; the score at 2 drops.
+    assert_eq!(capped["notes"].as_array().unwrap().len(), 1);
+    let scores = capped["scores"].as_array().unwrap();
+    assert_eq!(scores.len(), 1);
+    assert_eq!(scores[0]["iteration"], 0);
+
+    // `--since a --until b` bounds a range (both inclusive).
+    let ranged: serde_json::Value =
+        serde_json::from_str(&export_cmd(dir.path(), &["--since", "1", "--until", "2"]))
+            .expect("valid JSON output");
+    let runs = ranged["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2, "iterations 1 and 2 only");
+    assert!(runs
+        .iter()
+        .all(|r| (1..=2).contains(&r["iteration"].as_u64().unwrap())));
+    let scores = ranged["scores"].as_array().unwrap();
+    assert_eq!(scores.len(), 1);
+    assert_eq!(scores[0]["iteration"], 2);
+}
+
+#[test]
+fn export_until_rejects_inverted_window() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["export", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--since", "3", "--until", "1"])
+        .output()
+        .expect("running mad-orchestra export");
+    assert!(!out.status.success(), "--since > --until should fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--since"),
+        "error mentions --since: {stderr}"
+    );
+}
+
+#[test]
+fn export_until_and_role_conflict() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["export", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--role", "manager", "--until", "1"])
+        .output()
+        .expect("running mad-orchestra export");
+    assert!(!out.status.success(), "--role and --until conflict");
+}
+
+#[test]
 fn export_pretty_and_compact_conflict() {
     let dir = scaffold();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))

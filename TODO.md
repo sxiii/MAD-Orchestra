@@ -335,6 +335,12 @@ are listed at the bottom.
       `--addr 127.0.0.1:0` automation); hard error on unwritable path, pure
       `write_port_file` unit test + subprocess test
       `serve_port_file_records_bound_port` (2026-12-13)
+- [x] `export --until <n>` — inclusive iteration upper bound complementing
+      `--since` (range dumps `--since a --until b`, or a start-capped dump
+      `--until b` alone); conflicts with `--role`/`--iteration`, inverted
+      windows rejected; `Db::export_json_range` backs it (`export_json_since`
+      delegates), `GET /export?since=&until=` API parity with a 400 on an
+      inverted window; db/cli/api tests (2026-12-13)
 
 ## Deferred (by design)
 
@@ -396,8 +402,6 @@ are listed at the bottom.
       instead of the client default, surfaced by `doctor` in the resolved view
 - [ ] `serve --log-file <path>` — also write logs to a file, for deployments
       without journald
-- [ ] `export --until <n>` — iteration upper bound complementing `--since`
-      (range dumps: `--since a --until b`)
 - [ ] `run --stage-timeout <secs>` — per-stage timeout so one hung agent
       doesn't stall the whole chain
 - [ ] API `?sort=` param parity for `/runs`, `/notes`, `/scores` — same
@@ -413,3 +417,8 @@ are listed at the bottom.
 - [ ] `doctor` disk-space check — warn when the db directory has less free
       space than a rough run-size estimate (WAL growth headroom)
 
+
+- [ ] `runs`/`notes` listings: `--until <n>` upper bound complementing
+  `--since`, plus the matching `?until=` API params
+- [ ] UI: "export" download button — fetch `/export` and save the JSON dump
+  from the browser

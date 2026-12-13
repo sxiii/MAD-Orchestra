@@ -260,6 +260,11 @@ enum Command {
         /// generalizes `--iteration`, conflicts with `--role`/`--iteration`.
         #[arg(long, conflicts_with_all = ["role", "iteration"])]
         since: Option<u32>,
+        /// Inclusive upper bound for the dump (`iteration <= N`); pairs with
+        /// `--since` for range dumps (`--since a --until b`) or caps a dump
+        /// from the start (`--until b`); conflicts with `--role`/`--iteration`.
+        #[arg(long, conflicts_with_all = ["role", "iteration"])]
+        until: Option<u32>,
         /// Skip runs/notes/scores bodies; dump just `token_totals` (fast cost
         /// audit on large dbs).
         #[arg(long, conflicts_with_all = ["notes_only", "runs_only", "scores_only"])]
@@ -532,6 +537,7 @@ async fn run(cli: Cli) -> Result<()> {
             role,
             iteration,
             since,
+            until,
             out,
             tokens_only,
             notes_only,
@@ -545,6 +551,7 @@ async fn run(cli: Cli) -> Result<()> {
             role: role.as_deref(),
             iteration,
             since,
+            until,
             out: out.as_deref(),
             tokens_only,
             notes_only,
@@ -1350,6 +1357,7 @@ struct ExportArgs<'a> {
     role: Option<&'a str>,
     iteration: Option<u32>,
     since: Option<u32>,
+    until: Option<u32>,
     out: Option<&'a Path>,
     tokens_only: bool,
     notes_only: bool,
@@ -1366,6 +1374,13 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
             "--generated-at must be RFC 3339 UTC like 2026-01-01T00:00:00Z, got `{s}`"
         );
     }
+    // An inverted iteration window would silently dump nothing.
+    if let (Some(since), Some(until)) = (args.since, args.until) {
+        anyhow::ensure!(
+            since <= until,
+            "--since ({since}) must be <= --until ({until})"
+        );
+    }
     let project = args.project;
     // The data dump works even when project.toml is missing or invalid —
     // only the `pipeline` section is then omitted (with a warning below).
@@ -1379,8 +1394,10 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
         db.export_json_role(role)?
     } else if let Some(iteration) = args.iteration {
         db.export_json_iteration(iteration)?
-    } else if let Some(since) = args.since {
-        db.export_json_since(since)?
+    } else if args.since.is_some() || args.until.is_some() {
+        // Iteration window: `--since` alone is the cumulative dump, `--until`
+        // alone caps from the start, both together bound the range.
+        db.export_json_range(args.since.unwrap_or(0), args.until.unwrap_or(u32::MAX))?
     } else {
         db.export_json()?
     };

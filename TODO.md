@@ -480,6 +480,20 @@ are listed at the bottom.
       detection; warning carries a `git init` / `git = false` fix hint);
       unit tests `snapshot_git_without_repo_warns_with_hint` /
       `snapshot_git_disabled_is_silent` (2026-12-13)
+- [x] `notes --json --out <file>` — file output for the JSON listing (incl.
+      `--total` shape) via the shared `write_export_out` helper; `--out`
+      now accepts `--json` or `--markdown` (rejected without either); CLI
+      tests `notes_json_out_writes_file` / `notes_json_out_total_wraps_items`
+      (2026-12-13)
+- [x] `serve --pid-file <path>` — write the process PID after binding (like
+      `--port-file`, for init scripts), removed again on shutdown;
+      `write_pid_file` unit test + subprocess test
+      `serve_pid_file_records_pid_and_removed_on_shutdown` (2026-12-13)
+- [x] `doctor` check: warn when `[maintenance] auto_vacuum_mb` is set but the
+      db file doesn't exist yet (post-run vacuum has nothing to do; stale or
+      mistyped config), with a fix hint; unit tests
+      `auto_vacuum_without_db_warns_with_hint` /
+      `fresh_project_without_maintenance_config_is_silent` (2026-12-13)
 
 ## Deferred (by design)
 
@@ -624,12 +638,5 @@ are listed at the bottom.
   `notes --markdown`
 - [ ] `export --markdown` — human-readable full-export digest (runs/notes/
   scores/token sections) next to the JSON dump
-- [ ] `notes --json --out <file>` — file output for the JSON listing (same
-  `write_export_out` pattern as `--markdown --out`)
-- [ ] `serve --pid-file <path>` — write the process PID on startup and remove
-  it on shutdown (like `--port-file`, for init scripts)
 - [ ] `db backup --verify` — run `integrity_check` against the written copy
   and fail on a corrupt backup
-- [ ] `doctor` check: warn when `[maintenance] auto_vacuum_mb` is set but the
-  db file doesn't exist yet (vacuum can't do anything; likely typo or stale
-  config)

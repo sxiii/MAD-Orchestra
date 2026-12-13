@@ -66,7 +66,7 @@ fn serve_control_api_over_http() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, None, None, None, None)
+        api::serve(&project, &addr, None, None, None, None, None)
             .await
             .expect("api::serve");
     });
@@ -150,7 +150,7 @@ fn serve_serves_built_site_at_root() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, Some(site.path()), None, None, None)
+        api::serve(&project, &addr, Some(site.path()), None, None, None, None)
             .await
             .expect("api::serve");
     });
@@ -187,7 +187,7 @@ fn serve_serves_health_runs_notes_scores_over_http() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, None, None, None, None)
+        api::serve(&project, &addr, None, None, None, None, None)
             .await
             .expect("api::serve");
     });
@@ -413,6 +413,7 @@ fn serve_token_file_gates_api() {
             &addr,
             None,
             Some(token_file.as_path()),
+            None,
             None,
             None,
         )
@@ -998,4 +999,71 @@ fn serve_quiet_still_warns() {
 
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// `serve --pid-file <path>` records the process PID (like `--port-file`)
+/// and removes the file again on shutdown, so a stale pid can't outlive
+/// the process and mislead init scripts.
+#[test]
+fn serve_pid_file_records_pid_and_removed_on_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+    let pid_path = dir.path().join("serve.pid");
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"));
+    cmd.args(["serve", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .arg("--addr")
+        .arg("127.0.0.1:0")
+        .arg("--pid-file")
+        .arg(&pid_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawning mad-orchestra serve");
+
+    // Wait for the pid file to appear before signalling shutdown.
+    for _ in 0..200 {
+        if pid_path.exists() {
+            break;
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            let _ = child.wait();
+            panic!("serve exited before writing the pid file");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(pid_path.exists(), "serve never wrote the pid file");
+    let recorded: u32 = std::fs::read_to_string(&pid_path)
+        .unwrap()
+        .trim()
+        .parse()
+        .expect("pid file holds the process id");
+    assert_eq!(recorded, child.id(), "pid file must name the serve process");
+
+    // SIGINT → graceful shutdown; the file must be removed on the way out.
+    let status = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("sending SIGINT");
+    assert!(status.success(), "kill -INT failed");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("serve did not exit after SIGINT within 15s");
+            }
+        }
+    }
+    assert!(
+        !pid_path.exists(),
+        "pid file {} survived shutdown",
+        pid_path.display()
+    );
 }

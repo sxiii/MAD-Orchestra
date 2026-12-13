@@ -187,9 +187,10 @@ enum Command {
         /// instead of the plain-text lines; conflicts with `--json`.
         #[arg(long, conflicts_with = "json")]
         markdown: bool,
-        /// Write the Markdown digest to this file (missing parent directories
-        /// are created) instead of stdout; requires `--markdown`.
-        #[arg(long, requires = "markdown")]
+        /// Write the `--markdown` digest or `--json` output to this file
+        /// (missing parent directories are created) instead of stdout;
+        /// requires `--markdown` or `--json`.
+        #[arg(long)]
         out: Option<PathBuf>,
     },
     /// List runs from the project database (read-only).
@@ -440,6 +441,11 @@ enum Command {
         /// requests port 0, without scraping the log stream.
         #[arg(long)]
         port_file: Option<PathBuf>,
+        /// Write the process PID to this file after binding (like
+        /// `--port-file`, for init scripts); removed again on shutdown so a
+        /// stale file can't outlive the process.
+        #[arg(long)]
+        pid_file: Option<PathBuf>,
         /// Cap in seconds for waiting on an active run to drain after SIGINT
         /// (default 30, max 3600; 0 exits without waiting).
         #[arg(long)]
@@ -690,6 +696,7 @@ async fn run(cli: Cli) -> Result<()> {
             site,
             token_file,
             port_file,
+            pid_file,
             shutdown_timeout,
             ..
         } => {
@@ -699,6 +706,7 @@ async fn run(cli: Cli) -> Result<()> {
                 site.as_deref(),
                 token_file.as_deref(),
                 port_file.as_deref(),
+                pid_file.as_deref(),
                 shutdown_timeout,
             )
             .await
@@ -1401,6 +1409,9 @@ struct NotesArgs<'a> {
 fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
     use mad_orchestra::db::NoteFilter;
 
+    if args.out.is_some() && !args.json && !args.markdown {
+        anyhow::bail!("--out requires --json or --markdown");
+    }
     let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
     let filter = NoteFilter {
         to: args.to,
@@ -1421,19 +1432,16 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
         NoteSort::To => notes.sort_by(|a, b| a.to_role.cmp(&b.to_role).then(b.id.cmp(&a.id))),
     }
     if args.json {
-        if args.total {
+        let text = if args.total {
             let total = db.count_notes(&filter)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "total": total,
-                    "items": notes,
-                }))?
-            );
+            serde_json::to_string_pretty(&serde_json::json!({
+                "total": total,
+                "items": notes,
+            }))?
         } else {
-            println!("{}", serde_json::to_string_pretty(&notes)?);
-        }
-        return Ok(());
+            serde_json::to_string_pretty(&notes)?
+        };
+        return write_export_out(args.out.as_deref(), &text);
     }
     if args.markdown {
         let text = notes_markdown(&notes);

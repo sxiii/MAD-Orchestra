@@ -319,3 +319,43 @@ fn notes_out_requires_markdown() {
         "--out without --markdown must be rejected"
     );
 }
+
+#[test]
+fn notes_json_out_writes_file() {
+    let dir = scaffold();
+    let target = dir.path().join("out/nested/notes.json");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["notes", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--json", "--out"])
+        .arg(&target)
+        .output()
+        .expect("running mad-orchestra notes");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty(), "stdout: {:?}", out.stdout);
+    let notes: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+    assert_eq!(notes.as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn notes_json_out_total_wraps_items() {
+    let dir = scaffold();
+    let target = dir.path().join("notes.json");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["notes", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--json", "--total", "--out"])
+        .arg(&target)
+        .output()
+        .expect("running mad-orchestra notes");
+    assert!(out.status.success());
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+    assert_eq!(v["total"], 3);
+    assert_eq!(v["items"].as_array().unwrap().len(), 3);
+}

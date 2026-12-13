@@ -229,6 +229,21 @@ pub fn doctor_with_engine_timeout(
         )));
     }
 
+    if cfg.maintenance.auto_vacuum_mb.is_some() && !db_path.exists() {
+        checks.push(
+            Check::warn(format!(
+                "[maintenance] auto_vacuum_mb is set, but the database {} \
+                 does not exist yet — the post-run vacuum has nothing to do \
+                 (stale or mistyped setting?)",
+                db_path.display()
+            ))
+            .with_fix(
+                "remove the `[maintenance] auto_vacuum_mb` line, or keep it \
+                 only once the project has a db to maintain",
+            ),
+        );
+    }
+
     if let Some(check) = db_dir_writable_check(&db_path) {
         checks.push(check);
     }
@@ -1491,6 +1506,47 @@ stages = ["manager"]
             !checks
                 .iter()
                 .any(|c| c.message.contains("not a git repository")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn auto_vacuum_without_db_warns_with_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        let project = dir.path().join("project.toml");
+        let toml = std::fs::read_to_string(&project).unwrap();
+        std::fs::write(
+            &project,
+            format!("{toml}\n[maintenance]\nauto_vacuum_mb = 10\n"),
+        )
+        .unwrap();
+
+        // No db file yet: warning with a fix hint.
+        let checks = doctor(&project, false).unwrap();
+        let warn = checks
+            .iter()
+            .find(|c| c.severity == Severity::Warn && c.message.contains("auto_vacuum_mb"))
+            .expect("auto_vacuum without a db should warn");
+        assert!(warn.fix.is_some());
+
+        // Once the db exists: silent.
+        std::fs::write(dir.path().join("orchestra.db"), b"").unwrap();
+        let checks = doctor(&project, false).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.message.contains("auto_vacuum_mb")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn fresh_project_without_maintenance_config_is_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        // No [maintenance] section and no db: nothing to warn about.
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.message.contains("auto_vacuum_mb")),
             "{checks:?}"
         );
     }

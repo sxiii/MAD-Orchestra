@@ -101,6 +101,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   actually-bound port to a file after binding — the robust way to discover
   the kernel-assigned port for `--addr ...:0` automation — and removes it
   again on shutdown, so a stale file never outlives the process.
+  `serve --pid-file <path>` does the same for the process PID (for init
+  scripts).
   `serve --shutdown-timeout <secs>` caps the SIGINT drain wait for an
   active run (default 30, max 3600; 0 exits without waiting).
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
@@ -137,9 +139,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   (with `--offset` for pagination); `--sort id|iteration|to` reorders the
   listing (chronological by default); `--json` emits a machine-readable array,
   or `{"total": N, "items": [...]}` with `--total` for paging consumers;
-  `--markdown` renders a review-friendly digest grouped by iteration
-  (`--out <file>` writes it there instead of stdout, creating missing
-  parent dirs).
+  `--markdown` renders a review-friendly digest grouped by iteration;
+  `--out <file>` writes the `--markdown` digest or the `--json` output to a
+  file instead of stdout (creating missing parent dirs).
 - **Run browsing** — `mad-orchestra runs` lists DB runs read-only, filterable
   by `--role`, `--iteration`, `--failed`, `--since`, `--until` (inclusive
   upper bound), `--search` (summary/error
@@ -355,7 +357,7 @@ The non-obvious cases:
 | `db integrity-check` | `PRAGMA integrity_check` reports problems |
 | `db maintain` | the integrity check fails (bundle aborts before vacuum) |
 | `db prune` | the required `--older-than`/`--keep-latest` is missing or the action flags conflict |
-| `serve` | the requested address/port cannot be bound, a `--token-file` is missing/empty, or `--port-file` is unwritable |
+| `serve` | the requested address/port cannot be bound, a `--token-file` is missing/empty, or `--port-file`/`--pid-file` is unwritable |
 | `export` | `--generated-at` is not RFC 3339 UTC, the iteration window is inverted, or section/range flags conflict |
 | `run` | the config or engine setup fails before any stage runs (stage failures themselves are recorded in the db and the run still exits 0 — even with `--stop-on-error`, which only halts the chain early) |
 

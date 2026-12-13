@@ -1330,14 +1330,16 @@ pub fn resolve_shutdown_timeout(secs: Option<u64>) -> Result<std::time::Duration
 /// `port_file` is set, the actually-bound port is written to it after
 /// binding (for `--addr ...:0` automation without scraping the log) and
 /// removed again on shutdown, so a stale file can't outlive the process.
-/// `shutdown_timeout_secs` caps the SIGINT drain wait for an active run
-/// (`None` → [`DEFAULT_SHUTDOWN_TIMEOUT_SECS`]).
+/// `pid_file` gets the same treatment for the process PID (init-script
+/// discovery). `shutdown_timeout_secs` caps the SIGINT drain wait for an
+/// active run (`None` → [`DEFAULT_SHUTDOWN_TIMEOUT_SECS`]).
 pub async fn serve(
     project: &std::path::Path,
     addr: &str,
     site: Option<&std::path::Path>,
     token_file: Option<&std::path::Path>,
     port_file: Option<&std::path::Path>,
+    pid_file: Option<&std::path::Path>,
     shutdown_timeout_secs: Option<u64>,
 ) -> Result<()> {
     let shutdown_timeout = resolve_shutdown_timeout(shutdown_timeout_secs)?;
@@ -1397,6 +1399,10 @@ pub async fn serve(
         write_port_file(path, bound)?;
         tracing::info!("wrote bound port {} to {}", bound.port(), path.display());
     }
+    if let Some(path) = pid_file {
+        write_pid_file(path)?;
+        tracing::info!("wrote PID {} to {}", std::process::id(), path.display());
+    }
     let shutdown_state = state.clone();
     let served = axum::serve(listener, router(state))
         .with_graceful_shutdown(async move {
@@ -1422,12 +1428,22 @@ pub async fn serve(
         })
         .await
         .context("api server");
-    // The port file describes this process's binding; remove it on the way
-    // out so a stale file can't mislead automation after the process exits.
+    // The port/pid files describe this process; remove them on the way out
+    // so stale files can't mislead automation after the process exits.
     if let Some(path) = port_file {
         remove_port_file(path);
     }
+    if let Some(path) = pid_file {
+        remove_port_file(path);
+    }
     served
+}
+
+/// Write the process PID to `--pid-file <path>` (hard error when the path
+/// is unwritable, mirroring [`write_port_file`]).
+fn write_pid_file(path: &std::path::Path) -> Result<()> {
+    std::fs::write(path, std::process::id().to_string())
+        .with_context(|| format!("writing pid file {}", path.display()))
 }
 
 /// Log line for the actually-bound address. When `--addr` requests port 0,
@@ -2959,6 +2975,19 @@ iterations = 1
         )
         .await;
         assert_eq!(status, axum::http::StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[test]
+    fn write_pid_file_records_pid_and_fails_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("serve.pid");
+        super::write_pid_file(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            std::process::id().to_string()
+        );
+        // Unwritable path is a hard error (mirrors write_port_file).
+        assert!(super::write_pid_file(&dir.path().join("no/such/dir/p.pid")).is_err());
     }
 
     #[test]

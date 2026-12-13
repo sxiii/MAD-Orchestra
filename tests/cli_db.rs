@@ -602,3 +602,51 @@ fn backup_requires_out_and_out_is_backup_only() {
     let out = db_cmd_extra(dir.path(), "vacuum", &["--out", "x.db"]);
     assert!(!out.status.success(), "--out must be rejected for vacuum");
 }
+
+#[test]
+fn backup_verify_passes_and_reports_in_json() {
+    let dir = scaffold();
+    let copy = dir.path().join("copy.db");
+    let out = db_cmd_extra(
+        dir.path(),
+        "backup",
+        &["--out", copy.to_str().unwrap(), "--verify", "--json"],
+    );
+    assert!(
+        out.status.success(),
+        "backup --verify failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("backup --json must emit JSON");
+    assert_eq!(value["verified"], serde_json::json!(true));
+    // The copy is a valid db with the backed-up contents.
+    let restored = Db::open(&copy).unwrap();
+    assert_eq!(restored.integrity_check().unwrap(), "ok");
+    assert_eq!(restored.all_runs().unwrap().len(), 1);
+}
+
+#[test]
+fn backup_verify_mentions_verified_in_text_output() {
+    let dir = scaffold();
+    let copy = dir.path().join("copy.db");
+    let out = db_cmd_extra(
+        dir.path(),
+        "backup",
+        &["--out", copy.to_str().unwrap(), "--verify"],
+    );
+    assert!(
+        out.status.success(),
+        "backup --verify failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("verified"), "text output: {text}");
+}
+
+#[test]
+fn verify_flag_is_backup_only() {
+    let dir = scaffold();
+    let out = db_cmd_extra(dir.path(), "stats", &["--verify"]);
+    assert!(!out.status.success(), "--verify must be rejected for stats");
+}

@@ -673,8 +673,17 @@ impl Db {
 
     /// Copy this database to `path` using SQLite's online backup API — a
     /// consistent snapshot even while other connections write (WAL data
-    /// included), for safe archiving before maintenance.
+    /// included), for safe archiving before maintenance. A best-effort
+    /// `wal_checkpoint(TRUNCATE)` runs first so committed WAL frames are
+    /// merged into the main db before the copy starts.
     pub fn backup_to(&self, path: &Path) -> Result<()> {
+        // Best-effort: in-memory dbs have no WAL, and a busy writer can
+        // only get a partial checkpoint — the backup API is consistent
+        // either way.
+        let _ = self
+            .conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .ok();
         self.conn
             .backup("main", path, rusqlite::backup::NO_PROGRESS)
             .with_context(|| format!("backing up database to {}", path.display()))
@@ -1756,6 +1765,29 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].role, "manager");
         assert_eq!(restored.state_iteration().unwrap(), Some(2));
+    }
+
+    #[test]
+    fn backup_to_checkpoints_the_wal_before_copying() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_path = dir.path().join("src.db");
+        let db = Db::open(&src_path).unwrap();
+        let r = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&r), None).unwrap();
+        // The WAL file holds the frames written above; the backup pre-hook
+        // must merge them into the main db (leaving a zero-length WAL).
+        let wal = dir.path().join("src.db-wal");
+        assert!(wal.exists(), "writes should leave a -wal file");
+        db.backup_to(&dir.path().join("copy.db")).unwrap();
+        let wal_len = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(wal_len, 0, "wal_checkpoint(TRUNCATE) empties the WAL");
     }
 
     #[test]

@@ -151,6 +151,11 @@ enum Command {
         /// `--json`/`--markdown`.
         #[arg(long, conflicts_with_all = ["json", "markdown"])]
         summary: bool,
+        /// Print the per-section counts plus a per-recipient note summary
+        /// (who is talking to whom, mirroring `notes --stats`); conflicts
+        /// with `--json`/`--markdown`/`--summary`.
+        #[arg(long, conflicts_with_all = ["json", "markdown", "summary"])]
+        stats: bool,
         /// Only runs/notes/scores of this role (notes: authored or addressed).
         #[arg(long)]
         role: Option<String>,
@@ -452,6 +457,10 @@ enum Command {
         /// rejected for every other action).
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Run `PRAGMA integrity_check` against the written backup copy and
+        /// fail on a corrupt result (`db backup` only).
+        #[arg(long)]
+        verify: bool,
     },
     /// Validate project.toml only (parse + lint; no agents/, db, or engine).
     Validate {
@@ -610,6 +619,7 @@ async fn run(cli: Cli) -> Result<()> {
             json,
             markdown,
             summary,
+            stats,
             role,
             iteration,
             since,
@@ -621,6 +631,7 @@ async fn run(cli: Cli) -> Result<()> {
                 json,
                 markdown,
                 summary,
+                stats,
                 role: role.as_deref(),
                 iteration,
                 since,
@@ -774,6 +785,7 @@ async fn run(cli: Cli) -> Result<()> {
             dry_run,
             force,
             out,
+            verify,
         } => cmd_db(&DbArgs {
             project: &project,
             action,
@@ -783,6 +795,7 @@ async fn run(cli: Cli) -> Result<()> {
             dry_run,
             force,
             out: out.as_deref(),
+            verify,
         }),
         Command::Validate {
             project,
@@ -1330,6 +1343,7 @@ struct ShowArgs<'a> {
     json: bool,
     markdown: bool,
     summary: bool,
+    stats: bool,
     role: Option<&'a str>,
     iteration: Option<u32>,
     since: Option<u32>,
@@ -1420,9 +1434,9 @@ fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
-    if args.markdown || args.summary {
-        // Same filtering as the text overview, rendered as a digest or
-        // per-section counts.
+    if args.markdown || args.summary || args.stats {
+        // Same filtering as the text overview, rendered as a digest,
+        // per-section counts, or counts + per-recipient note summary.
         let mut runs = db.all_runs()?;
         if let Some(role) = args.role {
             runs.retain(|r| r.role == role);
@@ -1446,7 +1460,16 @@ fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
             .into_iter()
             .filter(|s| in_set(s.iteration, &s.role, &s.role))
             .collect();
-        if args.summary {
+        if args.stats {
+            // Counts first, then the per-recipient note digest.
+            print!("{}", show_summary(&runs, &notes, &scores));
+            if notes.is_empty() {
+                println!("notes: no recipients match the filters");
+            }
+            for (to, count, newest) in notes_stats(&notes) {
+                println!("  {to}: {count} notes (newest iter {newest})");
+            }
+        } else if args.summary {
             print!("{}", show_summary(&runs, &notes, &scores));
         } else {
             print!("{}", show_markdown(&runs, &notes, &scores, args.tokens));
@@ -2440,6 +2463,7 @@ struct DbArgs<'a> {
     dry_run: bool,
     force: bool,
     out: Option<&'a Path>,
+    verify: bool,
 }
 
 fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
@@ -2450,6 +2474,7 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
     let keep_latest = args.keep_latest;
     let dry_run = args.dry_run;
     let force = args.force;
+    let verify = args.verify;
     if json
         && action != DbAction::Stats
         && action != DbAction::Maintain
@@ -2481,6 +2506,9 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
     if action != DbAction::Backup && args.out.is_some() {
         anyhow::bail!("--out is only supported for `db backup`");
     }
+    if action != DbAction::Backup && verify {
+        anyhow::bail!("--verify is only supported for `db backup`");
+    }
     let db_path = db_path_for(project)?;
     let db = mad_orchestra::Db::open(&db_path)?;
     match action {
@@ -2496,6 +2524,16 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
                 }
             }
             db.backup_to(out)?;
+            // `--verify` re-opens the copy and runs integrity_check, so a
+            // corrupt backup fails loudly instead of archiving silently.
+            if verify {
+                let copy = mad_orchestra::Db::open(out)
+                    .with_context(|| format!("opening backup copy {}", out.display()))?;
+                let result = copy.integrity_check()?;
+                if result != "ok" {
+                    anyhow::bail!("backup verification failed: {result}");
+                }
+            }
             let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
             if json {
                 // Machine-readable result for cron/automation, mirroring
@@ -2506,15 +2544,17 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
                         "src": db_path,
                         "dest": out,
                         "bytes": size,
+                        "verified": verify,
                     }))?
                 );
                 return Ok(());
             }
             println!(
-                "backup complete: {} -> {} ({})",
+                "backup complete: {} -> {} ({}{})",
                 db_path.display(),
                 out.display(),
-                human_bytes(size)
+                human_bytes(size),
+                if verify { ", verified" } else { "" }
             );
         }
         DbAction::Prune => {

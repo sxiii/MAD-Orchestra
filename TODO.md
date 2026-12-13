@@ -4,6 +4,17 @@ Remaining work for MAD-Orchestra. Everything from the original list is done
 except the explicitly-deferred IaC layer; new items discovered along the way
 are listed at the bottom.
 
+## Done (2026-12-13)
+
+- [x] `show --stats` — per-section counts plus the per-recipient note
+  summary (reuses `notes_stats`, parity with `notes --stats`); conflicts
+  with `--json`/`--markdown`/`--summary`
+- [x] `db backup --verify` — run `PRAGMA integrity_check` against the
+  written copy and fail on a corrupt backup; `"verified"` field in the
+  `--json` result; rejected for non-backup actions
+- [x] `db backup` pre-hook — best-effort `PRAGMA wal_checkpoint(TRUNCATE)`
+  before copying so committed WAL frames are merged into the main db first
+
 ## Done (2026-12-12)
 
 - [x] PLAN.md stage checkoff — ticks `- [x]` per role when its latest run is ok
@@ -661,8 +672,6 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] `show --stats` — reuse the per-recipient note summary in the `show`
-  overview digest
 - [ ] `run --exit-code-on-failure` — exit non-zero when any stage failed
   (CI gating; `run` currently exits 0 even on stage failures)
 - [ ] `doctor --no-db` — skip the db checks (writability, tracked files,
@@ -744,8 +753,6 @@ are listed at the bottom.
   `[model] base_url`, logged as a warning when unreachable (surfaces a
   misconfigured engine before the first run)
 
-- [ ] `db backup` pre-hook — optionally run `PRAGMA wal_checkpoint(TRUNCATE)`
-  before copying so the backup includes committed WAL data
 - [ ] `serve --allowed-origin-check` style startup warning when the UI site
   is served but no token is set and the bind is non-loopback (surfaced more
   loudly than the current single warn line)
@@ -776,8 +783,6 @@ are listed at the bottom.
 
 - [ ] `export --markdown` — human-readable full-export digest (runs/notes/
   scores/token sections) next to the JSON dump
-- [ ] `db backup --verify` — run `integrity_check` against the written copy
-  and fail on a corrupt backup
 
 
 - [ ] `doctor` check: warn when the db's max stored iteration is below
@@ -793,3 +798,11 @@ are listed at the bottom.
 - [ ] `run --stop-on-error` with parallel stage groups: clarify/test the
   semantics when one group member fails; e2e test with a failing concurrent
   role
+
+- [ ] `db backup --rotate <n>` — keep only the newest N backups in the
+  destination directory (numeric-suffix pattern) so an archive dir doesn't
+  grow unbounded
+- [ ] `run --max-runtime <mins>` — abort the chain when total wall-clock
+  exceeds a budget (CI guard beyond `--stop-on-error`)
+- [ ] `doctor` check: warn when the db's `-wal` file is much larger than
+  the main db (long-running WAL / checkpoint starvation hint)

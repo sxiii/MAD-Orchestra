@@ -100,15 +100,29 @@ async fn require_token(
     }
 }
 
-/// Log every API request (method, path, status) via tracing.
+/// Whether a query string carries a `token=` pair (presence only — never
+/// the value), so access logs can explain EventSource auth failures without
+/// leaking secrets into journald.
+fn query_has_token(query: Option<&str>) -> bool {
+    query.is_some_and(|q| {
+        q.split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .any(|(k, _)| k == "token")
+    })
+}
+
+/// Log every API request (method, path, status, and whether the URL carried
+/// a `?token=` — presence only, never the value) via tracing.
 async fn log_requests(req: axum::extract::Request, next: Next) -> impl IntoResponse {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    let token_in_query = query_has_token(req.uri().query());
     let res = next.run(req).await;
     tracing::info!(
         method = %method,
         path = %path,
         status = res.status().as_u16(),
+        token_in_query = token_in_query,
         "api request"
     );
     res
@@ -280,6 +294,9 @@ pub struct ExportQuery {
     /// Pin the `generated_at` stamp (RFC 3339 UTC) for reproducible dumps
     /// (mirrors the CLI `--generated-at`); invalid shapes get a 400.
     pub generated_at: Option<String>,
+    /// Pretty-print the JSON body (mirrors the CLI's default indented dump;
+    /// the default here is the compact single-line form).
+    pub pretty: Option<bool>,
 }
 
 pub fn router(state: Arc<ApiState>) -> Router {
@@ -493,8 +510,9 @@ async fn list_head() -> (
 /// optional `?role=`, `?iteration=`, `?since=`, `?until=` narrow the dump
 /// (`since`/`until` bound an inclusive iteration window), and
 /// `?tokens_only=`/`?notes_only=`/`?runs_only=`/`?scores_only=` filter the
-/// body sections (same precedence as the CLI flags), and `?generated_at=`
-/// pins the stamp (invalid shapes get a 400). All include a
+/// body sections (same precedence as the CLI flags), `?generated_at=`
+/// pins the stamp (invalid shapes get a 400), and `?pretty=true`
+/// indents the dump like the CLI default. All include a
 /// `schema_version` stamp from `schema_meta` and a `generated_at` UTC
 /// timestamp.
 async fn export(
@@ -585,6 +603,17 @@ async fn export(
             .clone()
             .unwrap_or_else(crate::timestamp::now_rfc3339_utc);
         obj.insert("generated_at".to_string(), serde_json::json!(stamp));
+    }
+    // `?pretty=true` mirrors the CLI's default indented dump; the default
+    // here stays the compact single-line form (cheaper for tooling).
+    if q.pretty.unwrap_or(false) {
+        let text = serde_json::to_string_pretty(&value).unwrap_or_default();
+        return (
+            StatusCode::OK,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            text,
+        )
+            .into_response();
     }
     Json(value).into_response()
 }
@@ -2197,6 +2226,71 @@ mod tests {
         let (status, body) = get_json(seeded_state(), "/export?since=2&until=1").await;
         assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
         assert_eq!(body["error"], "since must be <= until");
+    }
+
+    #[tokio::test]
+    async fn export_pretty_param_indents_the_dump() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        // Default: compact single line (no newlines).
+        let req = axum::http::Request::builder()
+            .uri("/export")
+            .body(Body::empty())
+            .unwrap();
+        let res = router(seeded_state()).oneshot(req).await.unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!text.contains('\n'), "default dump should be compact");
+
+        // `?pretty=true`: indented, still valid JSON of the same content.
+        let req = axum::http::Request::builder()
+            .uri("/export?pretty=true")
+            .body(Body::empty())
+            .unwrap();
+        let res = router(seeded_state()).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            res.headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(text.contains('\n'), "pretty dump should be indented");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()["runs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2,
+            "pretty dump carries the same content"
+        );
+
+        // `?pretty=false` (and absent) stay compact.
+        let (_, body) = get_json(seeded_state(), "/export?pretty=false").await;
+        assert_eq!(body["runs"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn query_has_token_detects_presence_only() {
+        // No query at all.
+        assert!(!query_has_token(None));
+        // Plain token pair.
+        assert!(query_has_token(Some("token=abc")));
+        // Among other params.
+        assert!(query_has_token(Some("role=manager&token=abc")));
+        // Empty value still counts as present.
+        assert!(query_has_token(Some("token=")));
+        // Look-alike keys do not count.
+        assert!(!query_has_token(Some("tokens=abc")));
+        assert!(!query_has_token(Some("mytoken=abc")));
+        assert!(!query_has_token(Some("role=manager")));
     }
 
     #[tokio::test]

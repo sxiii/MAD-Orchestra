@@ -208,3 +208,50 @@ fn no_db_skips_database_checks() {
     assert!(!stdout.contains("auto_vacuum_mb"), "{stdout}");
     assert!(!stdout.contains("orchestra.db"), "{stdout}");
 }
+
+/// Grow a file to at least `bytes` (sparse; only the length matters).
+fn grow_file(path: &Path, bytes: u64) {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    f.set_len(bytes).unwrap();
+    f.seek(SeekFrom::Start(0)).unwrap();
+    f.write_all(&[0u8; 16]).unwrap();
+}
+
+#[test]
+fn oversized_wal_warns_and_no_db_skips_it() {
+    let dir = healthy_project();
+    // A tiny stand-in db plus a stub `-wal` far past the starvation floor.
+    // The db file is intentionally not a valid sqlite db: the wal check is
+    // pure file-size inspection and runs regardless of whether the db opens
+    // (a real one would be fine too — the wal check never rewrites files).
+    grow_file(&dir.path().join("orchestra.db"), 1024);
+    grow_file(
+        &dir.path().join("orchestra.db-wal"),
+        mad_orchestra::doctor::WAL_STARVATION_MIN_BYTES + 1,
+    );
+
+    let out = doctor_output(dir.path(), &[]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains("database wal") && stdout.contains("checkpoint"),
+        "oversized wal should warn: {stdout}"
+    );
+    assert!(
+        stdout.contains("db maintain"),
+        "hint should point at `db maintain`: {stdout}"
+    );
+
+    // `--no-db` skips every db check, wal included.
+    let out = doctor_output(dir.path(), &["--no-db"]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        !stdout.contains("database wal"),
+        "--no-db should skip the wal check: {stdout}"
+    );
+}

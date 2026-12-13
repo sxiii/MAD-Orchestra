@@ -6,6 +6,18 @@ are listed at the bottom.
 
 ## Done (2026-12-13)
 
+- [x] `export --pretty` for the HTTP API — `/export?pretty=true` returns the
+      indented dump (matching the CLI default); the default stays compact
+      single-line JSON
+- [x] `serve` request logging — the access-log line now carries
+      `token_in_query` (presence only, never the value), so EventSource auth
+      failures are debuggable from journald
+- [x] `doctor` WAL-starvation check — warn when the db's `-wal` sidecar is
+      larger than 8x the main db file (and past a 4 MiB floor); pure
+      file-size inspection that runs before the db open, so it also reports
+      stale wals from crashed runs
+
+
 ## Done (2026-12-13)
 
 - [x] API `GET /runs?ever_failed=` parity — `RunQuery` gained `ever_failed`
@@ -876,19 +888,22 @@ are listed at the bottom.
   across versions instead of matching on message text
 - [ ] UI: score-range inputs in the scores panel backed by the new
   `/scores?min=&max=` params (parity with the runs/notes search inputs)
-- [ ] `serve` request logging: include the `?token=` presence (not value) in
-  the access-log line so EventSource auth failures are debuggable
 - [ ] `run --iterations-file <path>` — read `chain.iterations` override from a
   file (env-var/file parity for CI matrix jobs that generate configs)
 - [ ] `run --dry-run --json` should include the resolved `[retry]` backoff so
   CI logs show the effective retry budget next to the model settings
 
-- [ ] `doctor` WAL-starvation check: warn when `-wal` (via `db stats`'s new
-      `wal_file_bytes`) is much larger than the main db file
 - [ ] `runs --failed-with-reason <substring>`: filter by error-message
       substring server-side (complements `--search`, which also matches
       summaries)
-- [ ] `export --pretty` for the HTTP API (`/export?pretty=true`) to match the
-      CLI's indented dump
 - [ ] UI: show a per-stage duration sparkline on the dashboard from the SSE
       event stream (stage start/finish deltas)
+
+- [ ] `/health` should also report `wal_file_bytes` (same best-effort stat as
+      `db_file_bytes`) so the UI db-growth trend idea covers WAL too
+- [ ] `runs --json` per-run `error_kind` field (stable slugs like `engine`,
+      `output`, `timeout`) so CI can chart failure modes without matching
+      message text
+- [ ] `doctor` check: warn when the workspace db directory contains more than
+      one `orchestra.db*` family (two projects sharing a dir would silently
+      cross-contaminate state)

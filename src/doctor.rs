@@ -245,6 +245,12 @@ pub fn doctor_opts(
     if skip_db {
         checks.push(Check::ok("db checks skipped (--no-db)"));
     } else if db_path.exists() {
+        // Size-only wal inspection, before any db open: a stale `-wal` from
+        // a crashed run must be reported even when the db itself no longer
+        // opens (a failed open can otherwise discard the wal silently).
+        if let Some(check) = wal_starvation_check(&db_path) {
+            checks.push(check);
+        }
         match crate::Db::open(&db_path) {
             Ok(db) => {
                 checks.push(Check::ok(format!(
@@ -653,6 +659,57 @@ fn db_dir_writable_check(db_path: &Path) -> Option<Check> {
             )),
         ),
     }
+}
+
+/// WAL floor: a `-wal` sidecar smaller than this is always considered
+/// healthy, however big the ratio to the main db (a fresh db legitimately
+/// starts out tiny with a modest wal).
+pub const WAL_STARVATION_MIN_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Warn when the `-wal` sidecar grows past this multiple of the main db
+/// file (above [`WAL_STARVATION_MIN_BYTES`]) — a long-running uncommitted
+/// reader or a checkpoint-starved connection, not normal WAL churn.
+pub const WAL_STARVATION_RATIO: u64 = 8;
+
+/// Warn when the db's `-wal` sidecar is much larger than the main db file
+/// (long-running WAL / checkpoint starvation): SQLite normally folds the
+/// wal back on checkpoint, so a wal bigger than several times the db means
+/// something is holding a read snapshot or the db has outgrown auto-checkpoint.
+/// Pure file-size inspection — no db open, so it also works on a db another
+/// process holds open.
+fn wal_starvation_check(db_path: &Path) -> Option<Check> {
+    // The suffix is appended to the full file name (`orchestra.db-wal`),
+    // since `with_extension` would mangle extension-less paths.
+    let mut wal_name = db_path.as_os_str().to_os_string();
+    wal_name.push("-wal");
+    let wal_bytes = std::fs::metadata(Path::new(&wal_name))
+        .ok()
+        .map(|m| m.len())?;
+    if wal_bytes < WAL_STARVATION_MIN_BYTES {
+        return None;
+    }
+    let db_bytes = std::fs::metadata(db_path)
+        .ok()
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if db_bytes.saturating_mul(WAL_STARVATION_RATIO) >= wal_bytes {
+        return None;
+    }
+    let mb = |b: u64| format!("{:.1} MiB", b as f64 / (1024.0 * 1024.0));
+    Some(
+        Check::warn(format!(
+            "database wal is {} but the main db file is only {} — a long-\
+             running transaction or checkpoint starvation (the wal is not \
+             being folded back)",
+            mb(wal_bytes),
+            mb(db_bytes)
+        ))
+        .with_fix(
+            "stop any long-running readers, then run `mad-orchestra db \
+             maintain` (vacuum forces a checkpoint) and watch whether the \
+             -wal shrinks",
+        ),
+    )
 }
 
 /// Warn when `[snapshot] git = true` but the workspace is not a git repo:
@@ -1913,5 +1970,58 @@ stages = ["manager"]
                 .any(|c| c.message.contains("not a git repository")),
             "{checks:?}"
         );
+    }
+
+    /// Write a file of exactly `bytes` size (sparse-friendly: seek + write).
+    fn write_sized_file(path: &Path, bytes: u64) {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::File::create(path).unwrap();
+        f.set_len(bytes).unwrap();
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.write_all(&[0u8; 16]).unwrap();
+    }
+
+    #[test]
+    fn wal_starvation_check_flags_oversized_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("orchestra.db");
+        // No wal at all: silent.
+        write_sized_file(&db, 1024);
+        assert!(wal_starvation_check(&db).is_none());
+
+        // A small wal (below the floor) is fine even at a big ratio.
+        write_sized_file(&dir.path().join("orchestra.db-wal"), 1024);
+        assert!(wal_starvation_check(&db).is_none());
+
+        // A big wal dwarfing the main db: warn, with an actionable hint.
+        let big_wal = WAL_STARVATION_MIN_BYTES + 1;
+        let small_db = WAL_STARVATION_MIN_BYTES / (2 * WAL_STARVATION_RATIO);
+        write_sized_file(&db, small_db);
+        write_sized_file(&dir.path().join("orchestra.db-wal"), big_wal);
+        let check = wal_starvation_check(&db).expect("oversized wal should warn");
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check.message.contains("wal"), "{check:?}");
+        assert!(check.message.contains("checkpoint"), "{check:?}");
+        assert!(check
+            .fix
+            .as_deref()
+            .is_some_and(|f| f.contains("db maintain")));
+
+        // A wal above the floor but within the ratio of the db: silent.
+        write_sized_file(&db, big_wal);
+        assert!(wal_starvation_check(&db).is_none());
+    }
+
+    #[test]
+    fn wal_starvation_check_survives_missing_db_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("orchestra.db");
+        // A wal without the main db (deleted-db residue): treated as a db of
+        // size 0, so anything over the floor warns.
+        write_sized_file(
+            &dir.path().join("orchestra.db-wal"),
+            WAL_STARVATION_MIN_BYTES * 2,
+        );
+        assert!(wal_starvation_check(&db).is_some());
     }
 }

@@ -324,6 +324,12 @@ are listed at the bottom.
       `export_scores_only_keeps_scores_section` + conflict pairs, api.rs test
       extended (2026-12-13)
       (2026-12-13)
+- [x] `serve` prints the actually-bound port after binding — a
+      `listening on <host:port>` info log (with an "ephemeral port"
+      annotation when `--addr` requested port 0), so scripts can discover
+      the kernel-assigned port; pure `bound_addr_message` helper (unit
+      test) + subprocess test `serve_port_zero_logs_bound_port` that
+      parses the log line and queries `/health` on it (2026-12-13)
 
 ## Deferred (by design)
 
@@ -388,11 +394,13 @@ are listed at the bottom.
 - [ ] `serve --max-body-bytes <n>` — reject oversized request bodies (the
       write endpoints — config editor, notes, run options — are the only
       JSON-body routes; bounds memory on exposed binds)
-- [ ] `serve` prints the actually-bound port when `--addr` uses port 0
-      (`127.0.0.1:0`), so scripts can discover the ephemeral port
+
 - [ ] `run --min-score <f>` — exit non-zero when the newest score for a
       role is below a threshold, as a CI quality gate on run artifacts
 - [ ] `run --stop-after-failures <n>` — halt the chain when one role fails
       `n` consecutive stages (crash-loop guard beyond `--stop-on-error`)
 - [ ] `doctor` disk-space check — warn when the db directory has less free
       space than a rough run-size estimate (WAL growth headroom)
+- [ ] `serve --port-file <path>` — write the bound port to a file on startup
+      (robust alternative to scraping the `listening on` log line for
+      `--addr 127.0.0.1:0` automation)

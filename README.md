@@ -219,9 +219,10 @@ cargo build --release
 ./target/release/mad-orchestra db integrity-check
 
 # serve the API + embedded UI at / (default 127.0.0.1:7878; use --addr
-# 0.0.0.0:7878 to bind all interfaces). Set MAD_UI_TOKEN — or pass
-# --token-file <path> (file contents, wins over the env var) — to gate
-# /api/* when exposing beyond loopback.
+# 0.0.0.0:7878 to bind all interfaces, or port 0 for an ephemeral port —
+# the actually-bound port is logged as "listening on <host:port>").
+# Set MAD_UI_TOKEN — or pass --token-file <path> (file contents, wins
+# over the env var) — to gate /api/* when exposing beyond loopback.
 ./target/release/mad-orchestra serve
 
 # serve the full control-center UI instead (build it once; needs the

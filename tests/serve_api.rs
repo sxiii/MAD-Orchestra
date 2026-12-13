@@ -3,6 +3,8 @@
 //! (`/health`, `/runs?role=`, `/runs?failed=`, `/notes?to=`, `/scores`).
 //! No engine involved — the API only reads the database.
 
+use std::io::BufRead as _;
+
 use mad_orchestra::{api, types::AgentResult, Db};
 
 /// Pick an ephemeral port by binding and immediately releasing it.
@@ -419,6 +421,81 @@ fn spawn_serve(dir: &std::path::Path, extra: &[&str]) -> (std::process::Child, S
     let _ = child.kill();
     let _ = child.wait();
     panic!("serve did not become ready at {base}");
+}
+
+/// `serve` prints the actually-bound port when `--addr` requests port 0, so
+/// scripts can discover the ephemeral port from the log stream.
+#[test]
+fn serve_port_zero_logs_bound_port() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"));
+    cmd.args(["serve", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .arg("--addr")
+        .arg("127.0.0.1:0")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawning mad-orchestra serve");
+    let stderr = child.stderr.take().unwrap();
+
+    // A reader thread picks up the "listening on" line and keeps a full
+    // copy of the log for the failure path.
+    let all = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let all_log = all.clone();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines() {
+            let line = line.unwrap_or_default();
+            if line.contains("listening on ") {
+                let _ = tx.send(line.clone());
+            }
+            all_log.lock().unwrap().push(line);
+        }
+    });
+    let listening = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("no 'listening on' log line");
+
+    let port = listening
+        .split("listening on ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|host_port| host_port.rsplit_once(':'))
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("no port in log line: {listening}"));
+    assert_ne!(
+        port, 0,
+        "kernel did not assign an ephemeral port: {listening}"
+    );
+    assert!(listening.contains("ephemeral"), "{listening}");
+
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::blocking::Client::new();
+    // The log line lands just before the server accepts connections.
+    let mut ready = false;
+    let mut last_err = String::new();
+    for _ in 0..200 {
+        match client.get(format!("{base}/health")).send() {
+            Ok(r) if r.status().is_success() => {
+                ready = true;
+                break;
+            }
+            Ok(r) => last_err = format!("status {}", r.status()),
+            Err(e) => last_err = e.to_string(),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(
+        ready,
+        "server not reachable on {base}; last_err={last_err}; child stderr:\n{}",
+        all.lock().unwrap().join("\n")
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// `serve --json-logs` emits structured JSON log lines (including the

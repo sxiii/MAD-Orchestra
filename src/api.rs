@@ -1294,6 +1294,8 @@ pub async fn serve(
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
+    let bound = listener.local_addr().context("reading bound address")?;
+    tracing::info!("{}", bound_addr_message(addr, bound));
     let shutdown_state = state.clone();
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async move {
@@ -1313,6 +1315,20 @@ pub async fn serve(
     Ok(())
 }
 
+/// Log line for the actually-bound address. When `--addr` requests port 0,
+/// the kernel picks an ephemeral port — the bound one is printed so scripts
+/// can discover it from the log stream.
+fn bound_addr_message(requested: &str, bound: std::net::SocketAddr) -> String {
+    let requested_port = requested
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok());
+    if requested_port == Some(0) {
+        format!("listening on {bound} (ephemeral port for --addr {requested})")
+    } else {
+        format!("listening on {bound}")
+    }
+}
+
 /// True when a bind address targets loopback only.
 fn is_loopback_addr(addr: &str) -> bool {
     let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr);
@@ -1322,6 +1338,18 @@ fn is_loopback_addr(addr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bound_addr_message_marks_ephemeral_port() {
+        let bound: std::net::SocketAddr = "127.0.0.1:43211".parse().unwrap();
+        let msg = bound_addr_message("127.0.0.1:0", bound);
+        assert!(msg.contains("127.0.0.1:43211"), "{msg}");
+        assert!(msg.contains("ephemeral"), "{msg}");
+
+        // An explicit port keeps the plain message.
+        let msg = bound_addr_message("127.0.0.1:7878", bound);
+        assert_eq!(msg, "listening on 127.0.0.1:43211");
+    }
 
     #[test]
     fn api_state_constructs() {

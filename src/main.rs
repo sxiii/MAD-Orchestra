@@ -46,6 +46,9 @@ enum DbAction {
     /// Drop runs/notes/scores from iterations older than `--older-than <n>`
     /// (keeps iteration `n` and newer).
     Prune,
+    /// Consistent offline copy to `--out <path>` via SQLite's online backup
+    /// API — for safe archiving before maintenance.
+    Backup,
 }
 
 /// Sort order for the `runs` listing.
@@ -379,6 +382,20 @@ enum Command {
             "role", "iteration", "since", "until",
         ])]
         schema_only: bool,
+        /// Add the `state` key/value pairs to the dump; conflicts with the
+        /// section filters and the schema-only probe.
+        #[arg(long, conflicts_with_all = [
+            "schema_only", "tokens_only", "notes_only", "runs_only", "scores_only",
+        ])]
+        include_state: bool,
+        /// Dump only the `state` key/value pairs (plus the stamps); state is
+        /// not per-iteration, so this conflicts with the section filters and
+        /// the role/iteration/range narrowing flags.
+        #[arg(long, conflicts_with_all = [
+            "schema_only", "include_state", "tokens_only", "notes_only",
+            "runs_only", "scores_only", "role", "iteration", "since", "until",
+        ])]
+        state_only: bool,
         /// Pin the `generated_at` stamp (RFC 3339 UTC, e.g.
         /// `2026-01-01T00:00:00Z`) instead of stamping the current time —
         /// makes repeated dumps byte-identical for golden-file/diffable
@@ -430,6 +447,10 @@ enum Command {
         /// current-run anchor is protected by default; `db prune` only).
         #[arg(long)]
         force: bool,
+        /// Destination path for `backup` (required for `db backup`,
+        /// rejected for every other action).
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Validate project.toml only (parse + lint; no agents/, db, or engine).
     Validate {
@@ -499,6 +520,11 @@ enum Command {
         /// (default 30, max 3600; 0 exits without waiting).
         #[arg(long)]
         shutdown_timeout: Option<u64>,
+        /// Send `Access-Control-Allow-Origin: <origin>` on every response
+        /// (and answer OPTIONS preflight) so a separately-hosted UI can call
+        /// the API without a proxy.
+        #[arg(long, value_name = "ORIGIN")]
+        cors: Option<String>,
     },
     /// Print a shell completion script (install it per your shell's docs).
     Completions {
@@ -716,6 +742,8 @@ async fn run(cli: Cli) -> Result<()> {
             runs_only,
             scores_only,
             schema_only,
+            include_state,
+            state_only,
             generated_at,
             ..
         } => cmd_export(&ExportArgs {
@@ -731,6 +759,8 @@ async fn run(cli: Cli) -> Result<()> {
             runs_only,
             scores_only,
             schema_only,
+            include_state,
+            state_only,
             generated_at: generated_at.as_deref(),
         }),
         Command::Reset { project } => cmd_reset(&project),
@@ -742,15 +772,17 @@ async fn run(cli: Cli) -> Result<()> {
             keep_latest,
             dry_run,
             force,
-        } => cmd_db(
-            &project,
+            out,
+        } => cmd_db(&DbArgs {
+            project: &project,
             action,
             json,
             older_than,
             keep_latest,
             dry_run,
             force,
-        ),
+            out: out.as_deref(),
+        }),
         Command::Validate {
             project,
             json,
@@ -777,17 +809,19 @@ async fn run(cli: Cli) -> Result<()> {
             port_file,
             pid_file,
             shutdown_timeout,
+            cors,
             ..
         } => {
-            mad_orchestra::api::serve(
-                &project,
-                &addr,
-                site.as_deref(),
-                token_file.as_deref(),
-                port_file.as_deref(),
-                pid_file.as_deref(),
-                shutdown_timeout,
-            )
+            mad_orchestra::api::serve_opts(mad_orchestra::api::ServeOpts {
+                project: &project,
+                addr: &addr,
+                site: site.as_deref(),
+                token_file: token_file.as_deref(),
+                port_file: port_file.as_deref(),
+                pid_file: pid_file.as_deref(),
+                shutdown_timeout_secs: shutdown_timeout,
+                cors_origin: cors.as_deref(),
+            })
             .await
         }
         Command::Completions { shell } => cmd_completions(shell),
@@ -2172,7 +2206,19 @@ struct ExportArgs<'a> {
     runs_only: bool,
     scores_only: bool,
     schema_only: bool,
+    include_state: bool,
+    state_only: bool,
     generated_at: Option<&'a str>,
+}
+
+/// The `state` key/value pairs of a db as a JSON object (sorted keys).
+fn state_section(db: &mad_orchestra::Db) -> Result<serde_json::Value> {
+    let pairs: serde_json::Map<String, serde_json::Value> = db
+        .state_pairs()?
+        .into_iter()
+        .map(|(k, v)| (k, serde_json::Value::String(v)))
+        .collect();
+    Ok(serde_json::Value::Object(pairs))
 }
 
 fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
@@ -2233,7 +2279,7 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
     };
     // Section filters (mutually exclusive per the CLI): `--tokens-only` keeps
     // just token_totals; `--notes-only`/`--runs-only`/`--scores-only` keep one
-    // body section.
+    // body section; `--state-only` keeps just the `state` section.
     let drop: &[&str] = if args.tokens_only {
         &["runs", "notes", "scores"]
     } else if args.notes_only {
@@ -2242,6 +2288,8 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
         &["notes", "scores"]
     } else if args.scores_only {
         &["runs", "notes"]
+    } else if args.state_only {
+        &["runs", "notes", "scores", "token_totals"]
     } else {
         &[]
     };
@@ -2250,6 +2298,12 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
             for key in drop {
                 obj.remove(*key);
             }
+        }
+    }
+    // The state table rides along with `--include-state`/`--state-only`.
+    if args.include_state || args.state_only {
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("state".to_string(), state_section(&db)?);
         }
     }
     // Tie the dump to its db schema so external tools can detect a dump
@@ -2406,15 +2460,27 @@ fn report_checks(
 
 /// Run database maintenance: VACUUM (report file size before/after) or
 /// PRAGMA integrity_check (exit non-zero when the db reports a problem).
-fn cmd_db(
-    project: &Path,
+/// Argument bundle for [`cmd_db`] (kept in a struct to stay under the
+/// clippy argument-count limit).
+struct DbArgs<'a> {
+    project: &'a Path,
     action: DbAction,
     json: bool,
     older_than: Option<u32>,
     keep_latest: Option<u32>,
     dry_run: bool,
     force: bool,
-) -> Result<()> {
+    out: Option<&'a Path>,
+}
+
+fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
+    let project = args.project;
+    let action = args.action;
+    let json = args.json;
+    let older_than = args.older_than;
+    let keep_latest = args.keep_latest;
+    let dry_run = args.dry_run;
+    let force = args.force;
     if json
         && action != DbAction::Stats
         && action != DbAction::Maintain
@@ -2437,9 +2503,26 @@ fn cmd_db(
     if action != DbAction::Prune && force {
         anyhow::bail!("--force is only supported for `db prune`");
     }
+    if action == DbAction::Backup && args.out.is_none() {
+        anyhow::bail!("`db backup` requires --out <path>");
+    }
+    if action != DbAction::Backup && args.out.is_some() {
+        anyhow::bail!("--out is only supported for `db backup`");
+    }
     let db_path = db_path_for(project)?;
     let db = mad_orchestra::Db::open(&db_path)?;
     match action {
+        DbAction::Backup => {
+            let out = args.out.expect("validated above");
+            db.backup_to(out)?;
+            let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+            println!(
+                "backup complete: {} -> {} ({})",
+                db_path.display(),
+                out.display(),
+                human_bytes(size)
+            );
+        }
         DbAction::Prune => {
             // Resolve either cutoff style to an absolute iteration cutoff;
             // --keep-latest keeps the newest N iterations present in the db.

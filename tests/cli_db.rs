@@ -526,3 +526,32 @@ fn unknown_action_is_rejected() {
     let out = db_cmd(dir.path(), "defragment");
     assert!(!out.status.success());
 }
+
+#[test]
+fn backup_copies_db_contents_to_a_new_file() {
+    let dir = scaffold();
+    {
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.set_state("iteration", "1").unwrap();
+    }
+    let copy = dir.path().join("copy.db");
+    let out = db_cmd_extra(dir.path(), "backup", &["--out", copy.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "backup failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The copy is a valid db with the same contents.
+    let restored = Db::open(&copy).unwrap();
+    assert_eq!(restored.all_runs().unwrap().len(), 1);
+    assert_eq!(restored.state_iteration().unwrap(), Some(1));
+}
+
+#[test]
+fn backup_requires_out_and_out_is_backup_only() {
+    let dir = scaffold();
+    let out = db_cmd(dir.path(), "backup");
+    assert!(!out.status.success(), "backup without --out must fail");
+    let out = db_cmd_extra(dir.path(), "vacuum", &["--out", "x.db"]);
+    assert!(!out.status.success(), "--out must be rejected for vacuum");
+}

@@ -613,6 +613,29 @@ are listed at the bottom.
   without a separate stats call; api unit test + serve_api subprocess test
   extended (2026-12-13)
 
+- [x] `export --include-state` — add the `state` key/value pairs (sorted, via
+  new `Db::state_pairs`) to the dump; `export --state-only` keeps just the
+  `state` section plus stamps (conflicts with the section filters and the
+  role/iteration/range flags); `GET /export?include_state=`/`?state_only=`
+  API parity; db unit tests `state_pairs_lists_state_sorted_by_key`, CLI
+  tests `export_include_state_adds_the_state_section` /
+  `export_state_only_keeps_just_state_and_stamps` /
+  `export_state_flags_reject_conflicting_combinations`, api test
+  `export_state_filters_mirror_cli` (2026-12-13)
+- [x] `db backup` — consistent copy of the db to `--out <path>` via the
+  SQLite online backup API (`Db::backup_to`, rusqlite `backup` feature) for
+  safe archiving before maintenance; `--out` required for backup and
+  rejected for the other actions; CLI tests
+  `backup_copies_db_contents_to_a_new_file` /
+  `backup_requires_out_and_out_is_backup_only` (2026-12-13)
+- [x] `serve --cors <origin>` — opt-in `Access-Control-Allow-Origin` on every
+  response plus a direct OPTIONS preflight answer (allow-methods/headers),
+  for a separately-hosted UI without a proxy; default-off (no headers when
+  unset); `api::serve` parameter bundle (`ServeOpts`/`serve_opts`) for the
+  growing serve surface; serve_api tests
+  `serve_cors_flag_sets_allow_origin_headers` /
+  `serve_without_cors_sends_no_allow_origin` (2026-12-13)
+
 ## Deferred (by design)
 
 - [ ] **IaC / multi-machine bootstrapping** — XCP-NG/Coolify-style recipe
@@ -646,8 +669,6 @@ are listed at the bottom.
       UI preview button) — API/UI parity for the new CLI `--dry-run`
 - [ ] `db prune --force` below the anchor could reset the `state` table's
       `iteration` key (the anchor survives prunes and guards the next one)
-- [ ] `db backup <path>` — consistent offline copy via the SQLite online
-      backup API (rusqlite `backup`) for safe archiving before maintenance
 - [ ] `POST /api/run` with `"dry_run": true` — return the resolved plan as
       JSON without starting; a UI "preview" button beside Start
 - [ ] `mad-orchestra init` — scaffold a fresh project (project.toml + a
@@ -670,8 +691,6 @@ are listed at the bottom.
 - [ ] `run --resume` — continue the chain from the last committed iteration
       (read `state.iteration`) instead of restarting at 1, for crashed-run
       recovery without a full replay
-- [ ] `serve --cors <origin>` — opt-in `Access-Control-Allow-Origin` header so
-  a separately-hosted UI can call the API without a proxy
 - [ ] `serve --read-only` — disable the `/api/*` write endpoints (run/config/
       agents/notes/maintenance/reset) for monitor-only deployments
 - [ ] `[model] timeout_secs` — configurable engine request timeout per project
@@ -731,10 +750,6 @@ are listed at the bottom.
 - [ ] Integration test: `run --stop-on-error` actually halts the chain
   after a failing stage (only unit-level coverage today)
 
-- [ ] `export --include-state` — add the `state` key/value pairs (pipeline
-  flags, iteration anchor) to the dump (today only runs/notes/scores/
-  token_totals are exported; the table is key/value, not per-iteration)
-
 - [ ] `notes --since-unread`-style marker — track the newest note id in state
   so callers can poll only new notes without remembering the last id
 - [ ] `run --print-notes` — print the notes that would be injected per stage
@@ -749,8 +764,6 @@ are listed at the bottom.
   and fail on a corrupt backup
 
 
-- [ ] `export --state-only` — cheap dump of just the `state` key/value
-  pairs (pairs with the planned `--include-state`)
 - [ ] `doctor` check: warn when the db's max stored iteration is below
   `chain.iterations` while STATE.md claims a later iteration (crashed-run
   residue that `run --resume` would misjudge)
@@ -758,3 +771,9 @@ are listed at the bottom.
   the HTTP API, parity with the CLI `scores --stats`
 - [ ] `serve --reload-token` — re-read `--token-file` on SIGHUP so the
   control token can be rotated without restarting an active serve
+- [ ] `db backup` should create missing parent directories for `--out`
+  (parity with `export --out`; today the backup open fails on a fresh dir)
+- [ ] `db backup --json` — machine-readable `{src, dest, bytes}` result for
+  cron jobs (parity with `db maintain --json`)
+- [ ] `serve --cors` preflight could carry `Access-Control-Max-Age` to cut
+  preflight traffic for busy dashboards

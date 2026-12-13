@@ -40,6 +40,9 @@ pub struct ApiState {
     /// Bearer token required by `/api/*` when set (`MAD_UI_TOKEN` or
     /// `serve --token-file`).
     pub token: Option<String>,
+    /// Opt-in `Access-Control-Allow-Origin` value (`serve --cors`), so a
+    /// separately-hosted UI can call the API without a proxy.
+    pub cors: Option<String>,
 }
 
 impl ApiState {
@@ -52,6 +55,7 @@ impl ApiState {
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         })
     }
 }
@@ -249,6 +253,11 @@ pub struct ExportQuery {
     pub runs_only: Option<bool>,
     /// Keep just the `scores` body section (mirrors the CLI `--scores-only`).
     pub scores_only: Option<bool>,
+    /// Add the `state` key/value pairs to the dump (mirrors the CLI
+    /// `--include-state`).
+    pub include_state: Option<bool>,
+    /// Keep just the `state` section (mirrors the CLI `--state-only`).
+    pub state_only: Option<bool>,
     /// Pin the `generated_at` stamp (RFC 3339 UTC) for reproducible dumps
     /// (mirrors the CLI `--generated-at`); invalid shapes get a 400.
     pub generated_at: Option<String>,
@@ -293,7 +302,55 @@ pub fn router(state: Arc<ApiState>) -> Router {
         app = app.route("/", get(index));
     }
     app.layer(axum::middleware::from_fn(log_requests))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            cors_headers,
+        ))
         .with_state(state)
+}
+
+/// Opt-in CORS headers for `serve --cors <origin>`: every response carries
+/// `Access-Control-Allow-Origin`, and preflight (OPTIONS) requests are
+/// answered directly so a separately-hosted UI can call the API without a
+/// proxy. Without the flag no headers are added at all.
+async fn cors_headers(
+    axum::extract::State(state): axum::extract::State<std::sync::Arc<ApiState>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let Some(origin) = state.cors.clone() else {
+        return next.run(req).await;
+    };
+    let Ok(origin) = axum::http::HeaderValue::from_str(&origin) else {
+        // An unrepresentable origin disables the header rather than failing
+        // every request; startup already logged the configured value.
+        return next.run(req).await;
+    };
+    if req.method() == axum::http::Method::OPTIONS {
+        // Answer preflight directly (no route matched OPTIONS).
+        let mut res = (axum::http::StatusCode::NO_CONTENT).into_response();
+        apply_cors_headers(res.headers_mut(), &origin);
+        return res;
+    }
+    let mut res = next.run(req).await;
+    apply_cors_headers(res.headers_mut(), &origin);
+    res
+}
+
+/// Set the CORS response headers for an allowed origin.
+fn apply_cors_headers(headers: &mut axum::http::HeaderMap, origin: &axum::http::HeaderValue) {
+    headers.insert(
+        axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        origin.clone(),
+    );
+    headers.insert(
+        axum::http::header::ACCESS_CONTROL_ALLOW_METHODS,
+        axum::http::HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+    );
+    headers.insert(
+        axum::http::header::ACCESS_CONTROL_ALLOW_HEADERS,
+        axum::http::HeaderValue::from_static("Authorization, Content-Type"),
+    );
 }
 
 /// Content type for a static asset, by extension.
@@ -458,6 +515,8 @@ async fn export(
         &["notes", "scores"]
     } else if q.scores_only.unwrap_or(false) {
         &["runs", "notes"]
+    } else if q.state_only.unwrap_or(false) {
+        &["runs", "notes", "scores", "token_totals"]
     } else {
         &[]
     };
@@ -466,6 +525,18 @@ async fn export(
             for key in drop {
                 obj.remove(*key);
             }
+        }
+    }
+    // The state table rides along with `include_state`/`state_only`.
+    if q.include_state.unwrap_or(false) || q.state_only.unwrap_or(false) {
+        if let Some(obj) = value.as_object_mut() {
+            let pairs: serde_json::Map<String, serde_json::Value> = db
+                .state_pairs()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(k, v)| (k, serde_json::Value::String(v)))
+                .collect();
+            obj.insert("state".to_string(), serde_json::Value::Object(pairs));
         }
     }
     // Tie the dump to its db schema and stamp when it was generated, like
@@ -1376,7 +1447,49 @@ pub async fn serve(
     pid_file: Option<&std::path::Path>,
     shutdown_timeout_secs: Option<u64>,
 ) -> Result<()> {
-    let shutdown_timeout = resolve_shutdown_timeout(shutdown_timeout_secs)?;
+    serve_opts(ServeOpts {
+        project,
+        addr,
+        site,
+        token_file,
+        port_file,
+        pid_file,
+        shutdown_timeout_secs,
+        cors_origin: None,
+    })
+    .await
+}
+
+/// Parameter bundle for [`serve_opts`] (a struct keeps the growing serve
+/// surface under the clippy argument-count limit).
+pub struct ServeOpts<'a> {
+    /// project.toml path (db resolved from its workspace).
+    pub project: &'a std::path::Path,
+    /// Bind address as `host:port`.
+    pub addr: &'a str,
+    /// Built UI site root, when set.
+    pub site: Option<&'a std::path::Path>,
+    /// Control-token file (`--token-file`).
+    pub token_file: Option<&'a std::path::Path>,
+    /// Bound-port output file (`--port-file`).
+    pub port_file: Option<&'a std::path::Path>,
+    /// PID output file (`--pid-file`).
+    pub pid_file: Option<&'a std::path::Path>,
+    /// SIGINT drain cap in seconds (`--shutdown-timeout`).
+    pub shutdown_timeout_secs: Option<u64>,
+    /// Opt-in `Access-Control-Allow-Origin` value (`--cors`).
+    pub cors_origin: Option<&'a str>,
+}
+
+/// [`serve`] with the full option surface, incl. the `--cors` override.
+pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
+    let project = opts.project;
+    let addr = opts.addr;
+    let site = opts.site;
+    let token_file = opts.token_file;
+    let port_file = opts.port_file;
+    let pid_file = opts.pid_file;
+    let shutdown_timeout = resolve_shutdown_timeout(opts.shutdown_timeout_secs)?;
     let dir = project
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1423,6 +1536,7 @@ pub async fn serve(
         runner: Runner::default(),
         site: site.map(|p| p.to_path_buf()),
         token,
+        cors: opts.cors_origin.map(str::to_string),
     });
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -1822,6 +1936,7 @@ mod tests {
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
 
         // total ignores limit/offset: the unpaginated match count.
@@ -1850,6 +1965,22 @@ mod tests {
         // Without the param, no total field.
         let (_, body, _) = req(state.clone(), axum::http::Method::GET, "/runs", &[], "").await;
         assert!(body.get("total").is_none());
+    }
+
+    #[tokio::test]
+    async fn export_state_filters_mirror_cli() {
+        let db = Db::open_memory().unwrap();
+        db.set_state("iteration", "1").unwrap();
+        let state = ApiState::read_only(db);
+        // `state_only` keeps just the state section + stamps.
+        let (_, body) = get_json(state.clone(), "/export?state_only=true").await;
+        assert_eq!(body["state"]["iteration"], "1", "{body}");
+        assert!(body["runs"].is_null() && body["notes"].is_null(), "{body}");
+        assert!(body["schema_version"].is_number(), "{body}");
+        // `include_state` adds state without dropping bodies.
+        let (_, body) = get_json(state, "/export?include_state=true").await;
+        assert_eq!(body["state"]["iteration"], "1", "{body}");
+        assert!(body["runs"].is_array(), "{body}");
     }
 
     #[tokio::test]
@@ -1970,6 +2101,7 @@ mod tests {
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
 
         let (_, body, _) = req(
@@ -2081,6 +2213,7 @@ mod tests {
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
 
         // Empty body is rejected.
@@ -2161,6 +2294,7 @@ mod tests {
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
 
         // Without confirm: refused, data untouched.
@@ -2203,6 +2337,7 @@ mod tests {
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
 
         let (status, body, _) = req(
@@ -2268,6 +2403,7 @@ mod tests {
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
 
         // tokens_only drops the bodies, keeps token_totals.
@@ -2380,6 +2516,7 @@ mod tests {
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
 
         // Stats: file size, pages, table counts.
@@ -2478,6 +2615,7 @@ iterations = 1
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
         let (status, _, _) = req(
             state.clone(),
@@ -2512,6 +2650,7 @@ iterations = 1
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
         let (status, _, _) = req(
             state.clone(),
@@ -2550,6 +2689,7 @@ iterations = 1
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
 
         // Stopping an idle runner conflicts.
@@ -2610,6 +2750,7 @@ iterations = 1
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
 
         // GET returns the raw text.
@@ -2667,6 +2808,7 @@ iterations = 1
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
         // PUT creates the role with description + variant.
         let body = r#"{"description":"Dev writes code.","set_variants":{"strict":"Be strict."}}"#;
@@ -2767,6 +2909,7 @@ iterations = 1
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
 
         let (status, body, _) = req(
@@ -2827,6 +2970,7 @@ iterations = 1
             runner: Runner::default(),
             site: None,
             token: Some("secret".into()),
+            cors: None,
         });
 
         // /api without the token: 401. Read-only routes stay open.
@@ -2884,6 +3028,7 @@ iterations = 1
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
         state
             .runner
@@ -2940,6 +3085,7 @@ iterations = 1
             runner: Runner::default(),
             site: None,
             token: None,
+            cors: None,
         });
         let (status, _, text) = req(
             state.clone(),
@@ -2969,6 +3115,7 @@ iterations = 1
             runner: Runner::default(),
             site: Some(site.path().to_path_buf()),
             token: None,
+            cors: None,
         });
 
         // / serves the site index.

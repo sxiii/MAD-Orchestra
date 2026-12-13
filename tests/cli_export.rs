@@ -807,3 +807,71 @@ fn export_schema_only_conflicts_with_range_flags() {
         );
     }
 }
+
+#[test]
+fn export_include_state_adds_the_state_section() {
+    let dir = scaffold();
+    {
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.set_state("iteration", "2").unwrap();
+        db.set_state("skip_deployer", "true").unwrap();
+    }
+    // Without the flag there is no state section.
+    let plain: serde_json::Value = serde_json::from_str(&export_cmd(dir.path(), &[])).unwrap();
+    assert!(
+        plain.get("state").is_none(),
+        "state must be opt-in: {plain}"
+    );
+    // With `--include-state` the state table rides along.
+    let v: serde_json::Value =
+        serde_json::from_str(&export_cmd(dir.path(), &["--include-state"])).unwrap();
+    assert_eq!(v["state"]["iteration"], "2", "{v}");
+    assert_eq!(v["state"]["skip_deployer"], "true", "{v}");
+    // The body sections are untouched.
+    assert!(v["notes"].is_array());
+    assert!(v["token_totals"].is_array());
+}
+
+#[test]
+fn export_state_only_keeps_just_state_and_stamps() {
+    let dir = scaffold();
+    {
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.set_state("iteration", "2").unwrap();
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&export_cmd(dir.path(), &["--state-only"])).unwrap();
+    assert_eq!(v["state"]["iteration"], "2", "{v}");
+    for key in ["runs", "notes", "scores", "token_totals"] {
+        assert!(v.get(key).is_none(), "--state-only must drop {key}: {v}");
+    }
+    assert!(v["schema_version"].is_number(), "{v}");
+    assert!(v["generated_at"].is_string(), "{v}");
+}
+
+#[test]
+fn export_state_flags_reject_conflicting_combinations() {
+    let dir = scaffold();
+    for args in [
+        vec!["--include-state", "--tokens-only"],
+        vec!["--include-state", "--schema-only"],
+        vec!["--state-only", "--include-state"],
+        vec!["--state-only", "--scores-only"],
+        vec!["--state-only", "--role", "manager"],
+        vec!["--state-only", "--iteration", "1"],
+        vec!["--state-only", "--since", "1"],
+        vec!["--state-only", "--until", "1"],
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+            .args(["export", "--project"])
+            .arg(dir.path().join("project.toml"))
+            .args(&args)
+            .output()
+            .expect("running mad-orchestra export");
+        assert!(
+            !out.status.success(),
+            "{args:?} must conflict (stderr: {})",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

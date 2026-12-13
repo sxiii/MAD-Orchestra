@@ -1077,3 +1077,50 @@ fn serve_pid_file_records_pid_and_removed_on_shutdown() {
         pid_path.display()
     );
 }
+
+/// `serve --cors` adds `Access-Control-Allow-Origin` to responses and answers
+/// OPTIONS preflight directly, for a separately-hosted UI without a proxy.
+#[test]
+fn serve_cors_flag_sets_allow_origin_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+    let (mut child, base) = spawn_serve(dir.path(), &["--cors", "http://example.test"]);
+    let client = reqwest::blocking::Client::new();
+    let res = client
+        .get(format!("{base}/health"))
+        .send()
+        .expect("GET /health");
+    assert_eq!(
+        res.headers()["access-control-allow-origin"],
+        "http://example.test"
+    );
+    // Preflight is answered without hitting a route.
+    let res = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/api/config"))
+        .send()
+        .expect("OPTIONS preflight");
+    assert!(res.status().is_success());
+    assert_eq!(
+        res.headers()["access-control-allow-origin"],
+        "http://example.test"
+    );
+    child.kill().unwrap();
+    let _ = child.wait();
+}
+
+/// Without `--cors` no allow-origin header is added (default-off behavior).
+#[test]
+fn serve_without_cors_sends_no_allow_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+    let (mut child, base) = spawn_serve(dir.path(), &[]);
+    let res = reqwest::blocking::Client::new()
+        .get(format!("{base}/health"))
+        .send()
+        .expect("GET /health");
+    assert!(res.headers().get("access-control-allow-origin").is_none());
+    child.kill().unwrap();
+    let _ = child.wait();
+}

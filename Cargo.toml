@@ -11,7 +11,7 @@ axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 rig-core = { version = "0.47.2", default-features = false, features = ["reqwest", "rustls"] }
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 subtle = "2"
 schemars = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

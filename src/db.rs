@@ -624,6 +624,30 @@ impl Db {
             .and_then(|v| v.trim().parse().ok()))
     }
 
+    /// All `state` key/value pairs, sorted by key — the machine-readable
+    /// pipeline state (skip flags, iteration anchors). Used by the
+    /// `export --include-state`/`--state-only` dumps.
+    pub fn state_pairs(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT key, value FROM state ORDER BY key")
+            .context("preparing state_pairs")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
+    /// Copy this database to `path` using SQLite's online backup API — a
+    /// consistent snapshot even while other connections write (WAL data
+    /// included), for safe archiving before maintenance.
+    pub fn backup_to(&self, path: &Path) -> Result<()> {
+        self.conn
+            .backup("main", path, rusqlite::backup::NO_PROGRESS)
+            .with_context(|| format!("backing up database to {}", path.display()))
+    }
+
     /// All runs, newest first.
     pub fn all_runs(&self) -> Result<Vec<Run>> {
         let mut stmt = self
@@ -1662,6 +1686,44 @@ mod tests {
         assert_eq!(v["notes"][0]["from_role"], "manager");
         assert_eq!(v["notes"][0]["to_role"], "developer");
         assert_eq!(v["scores"][0]["score"], 0.5);
+    }
+
+    #[test]
+    fn state_pairs_lists_state_sorted_by_key() {
+        let db = Db::open_memory().unwrap();
+        db.set_state("iteration", "3").unwrap();
+        db.set_state("skip_developer", "true").unwrap();
+        let pairs = db.state_pairs().unwrap();
+        assert_eq!(
+            pairs,
+            vec![
+                ("iteration".to_string(), "3".to_string()),
+                ("skip_developer".to_string(), "true".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn backup_to_copies_data_into_a_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("src.db")).unwrap();
+        let r = AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(2, 1, "manager", None, Ok(&r), None).unwrap();
+        db.set_state("iteration", "2").unwrap();
+        let copy = dir.path().join("copy.db");
+        db.backup_to(&copy).unwrap();
+        let restored = Db::open(&copy).unwrap();
+        let runs = restored.all_runs().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].role, "manager");
+        assert_eq!(restored.state_iteration().unwrap(), Some(2));
     }
 
     #[test]

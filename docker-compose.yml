@@ -1,0 +1,27 @@
+# MAD-Orchestra on Coolify (or any Docker Compose host).
+#
+# Coolify: New Resource -> Docker Compose (from this repo). Coolify's proxy
+# routes the domain to the container port below — no host port binding, no
+# Traefik labels needed. Set MAD_UI_TOKEN in the Coolify environment; it
+# gates /api/* (the read-only endpoints and the embedded UI work without
+# it, the control endpoints do not).
+#
+# /data is the workspace: project.toml and agents/ come from the repo
+# (read-only), orchestra.db / PLAN.md / STATE.md persist in the named
+# volume.
+services:
+  mad-orchestra:
+    build: .
+    restart: unless-stopped
+    environment:
+      MAD_UI_TOKEN: ${MAD_UI_TOKEN:-}
+      # Optional: RUST_LOG=debug,mad_orchestra=debug for verbose logs.
+    volumes:
+      - mad-data:/data
+      - ./project.toml:/data/project.toml:ro
+      - ./agents:/data/agents:ro
+    expose:
+      - "7878"
+
+volumes:
+  mad-data:

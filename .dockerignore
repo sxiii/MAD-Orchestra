@@ -1,0 +1,9 @@
+# Keep the Docker build context small: build artifacts and runtime state
+# must never leak into the image.
+/target
+/ui/target
+**/*.db
+**/*.db-wal
+**/*.db-shm
+/PLAN.md
+/STATE.md

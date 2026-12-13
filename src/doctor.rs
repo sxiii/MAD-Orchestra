@@ -62,6 +62,10 @@ impl Check {
 /// Default TCP-probe timeout for the engine reachability check.
 pub const DEFAULT_ENGINE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Upper bound for the `--engine-timeout` probe budget (seconds), shared by
+/// the CLI flag validation and the docs so default/max live in one place.
+pub const MAX_ENGINE_TIMEOUT_SECS: u64 = 3600;
+
 /// Run all preflight checks against `project` (a project.toml path), using
 /// the default engine probe timeout.
 /// Returns the check list; never fails unless the project path itself is

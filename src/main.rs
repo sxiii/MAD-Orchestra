@@ -484,7 +484,7 @@ enum Command {
         no_engine: bool,
         /// Engine reachability probe timeout in seconds (default 2, max
         /// 3600) — raise it for slow or remote engines.
-        #[arg(long, value_name = "SECS", default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=3600))]
+        #[arg(long, value_name = "SECS", default_value_t = mad_orchestra::doctor::DEFAULT_ENGINE_TIMEOUT.as_secs(), value_parser = clap::value_parser!(u64).range(1..=mad_orchestra::doctor::MAX_ENGINE_TIMEOUT_SECS))]
         engine_timeout: u64,
         /// Emit a machine-readable JSON check report.
         #[arg(long)]

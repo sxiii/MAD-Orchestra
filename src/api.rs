@@ -1394,6 +1394,11 @@ async fn doctor_api(State(state): State<Arc<ApiState>>) -> axum::response::Respo
     }
 }
 
+/// Env var carrying the `/api/*` control token (same role as
+/// [`ENV_BASE_URL`]/[`ENV_API_KEY`] in config: one named source, no string
+/// literals scattered across the code).
+pub const ENV_UI_TOKEN: &str = "MAD_UI_TOKEN";
+
 /// Resolve the `/api/*` control token. `token_file` (`serve
 /// --token-file`) wins over `MAD_UI_TOKEN`: the file's trimmed contents
 /// become the token, and a missing or empty file is an error — an explicit
@@ -1409,7 +1414,7 @@ pub fn resolve_ui_token(token_file: Option<&std::path::Path>) -> Result<Option<S
         }
         return Ok(Some(token.to_string()));
     }
-    Ok(std::env::var("MAD_UI_TOKEN")
+    Ok(std::env::var(ENV_UI_TOKEN)
         .ok()
         .filter(|v| !v.trim().is_empty()))
 }
@@ -1543,7 +1548,7 @@ pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
         if token.is_some() {
             tracing::info!("UI control token loaded from {}", path.display());
         }
-        if std::env::var("MAD_UI_TOKEN").is_ok_and(|v| !v.trim().is_empty()) {
+        if std::env::var(ENV_UI_TOKEN).is_ok_and(|v| !v.trim().is_empty()) {
             tracing::warn!("--token-file takes precedence over MAD_UI_TOKEN");
         }
         if let Some(msg) = token_file_mode_warning(path) {
@@ -2260,7 +2265,7 @@ mod tests {
         // No token file: the env var is the only source. (MAD_UI_TOKEN is
         // not set in the test environment; a whitespace-only value counts
         // as unset, mirroring `serve`'s historical behaviour.)
-        if std::env::var("MAD_UI_TOKEN").is_ok() {
+        if std::env::var(ENV_UI_TOKEN).is_ok() {
             return; // tolerate a stray env var rather than fail the test
         }
         assert!(super::resolve_ui_token(None).unwrap().is_none());

@@ -260,7 +260,8 @@ fn dry_run_invalid_config_fails() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("project.toml"),
-        "[model]\nbase_url = \"http://x/v1\"\nmodel = \"m\"\n[chain]\nstages = []\n",
+        "[model]\nbase_url = \"http://x/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\"]\niterations = 0\n",
     )
     .unwrap();
 

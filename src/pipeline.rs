@@ -1225,6 +1225,47 @@ stages = ["manager", "developer", "verifyer"]
     }
 
     #[tokio::test]
+    async fn git_snapshot_disabled_commits_nothing() {
+        let f = fixture();
+        let git = |args: &[&str]| {
+            let mut c = std::process::Command::new("git");
+            c.arg("-C").arg(&f.dir).args(args);
+            c.output().unwrap()
+        };
+        git(&["init", "--quiet"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        let db = Db::open_memory().unwrap();
+        let engine = registry(MockEngine::with_responses(vec![
+            result_json("i1"),
+            result_json("i2"),
+        ]));
+        let stages = vec![Stage::One("manager".into())];
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            2,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        )
+        .with_git_snapshot(false);
+        p.run().await.unwrap();
+        let log = git(&["log", "--format=%s"]);
+        let log = String::from_utf8_lossy(&log.stdout).into_owned();
+        assert!(
+            !log.contains("snapshot"),
+            "no snapshot commits expected, git log: {log}"
+        );
+        // STATE.md is still written — only the git commit is skipped.
+        assert!(f.dir.join("STATE.md").exists());
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
     async fn unknown_role_stages_warn_and_are_skipped() {
         let f = fixture();
         let db = Db::open_memory().unwrap();

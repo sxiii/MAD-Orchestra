@@ -112,6 +112,14 @@ enum Command {
         /// Halt the pipeline on the first failed stage (debugging aid).
         #[arg(long)]
         stop_on_error: bool,
+        /// Exit with code 2 when any stage failed (CI gating; the run itself
+        /// still completes and commits).
+        #[arg(long)]
+        exit_code_on_failure: bool,
+        /// Disable `[snapshot]` git commits for this run (one-off override,
+        /// e.g. experimental iterations).
+        #[arg(long)]
+        no_snapshot: bool,
         /// Print per-stage latency and tokens/sec benchmark rows after the run.
         #[arg(long)]
         benchmark: bool,
@@ -461,6 +469,11 @@ enum Command {
         /// fail on a corrupt result (`db backup` only).
         #[arg(long)]
         verify: bool,
+        /// After a `backup`, keep only the newest N files sharing the
+        /// backup's filename prefix in its directory (`db backup` only) —
+        /// an archive dir doesn't grow unbounded.
+        #[arg(long, value_name = "N")]
+        rotate: Option<u32>,
     },
     /// Validate project.toml only (parse + lint; no agents/, db, or engine).
     Validate {
@@ -597,6 +610,8 @@ async fn run(cli: Cli) -> Result<()> {
             print_config,
             max_iterations,
             stop_on_error,
+            exit_code_on_failure,
+            no_snapshot,
             benchmark,
             json,
             ..
@@ -609,7 +624,16 @@ async fn run(cli: Cli) -> Result<()> {
                 if json {
                     anyhow::bail!("--json requires --dry-run");
                 }
-                cmd_run(&project, base_url, max_iterations, stop_on_error, benchmark).await
+                cmd_run(
+                    &project,
+                    base_url,
+                    max_iterations,
+                    stop_on_error,
+                    exit_code_on_failure,
+                    no_snapshot,
+                    benchmark,
+                )
+                .await
             }
         }
         Command::Init { dir } => cmd_init(&dir),
@@ -786,6 +810,7 @@ async fn run(cli: Cli) -> Result<()> {
             force,
             out,
             verify,
+            rotate,
         } => cmd_db(&DbArgs {
             project: &project,
             action,
@@ -796,6 +821,7 @@ async fn run(cli: Cli) -> Result<()> {
             force,
             out: out.as_deref(),
             verify,
+            rotate,
         }),
         Command::Validate {
             project,
@@ -915,6 +941,8 @@ async fn cmd_run(
     base_url: Option<String>,
     max_iterations: Option<u32>,
     stop_on_error: bool,
+    exit_code_on_failure: bool,
+    no_snapshot: bool,
     benchmark: bool,
 ) -> Result<()> {
     use mad_orchestra::{
@@ -972,7 +1000,7 @@ async fn cmd_run(
     )
     .with_stop_flag(stop_flag)
     .with_stop_on_error(stop_on_error)
-    .with_git_snapshot(cfg.snapshot.git);
+    .with_git_snapshot(cfg.snapshot.git && !no_snapshot);
     let report = pipeline.run().await?;
     println!(
         "done: {} iterations, {} ok, {} failed, {} skipped",
@@ -998,7 +1026,23 @@ async fn cmd_run(
             );
         }
     }
+    // CI gating: `--exit-code-on-failure` turns recorded stage failures into
+    // a non-zero process exit (after everything else is committed/printed).
+    let code = stage_failure_exit_code(&report, exit_code_on_failure);
+    if code != 0 {
+        std::process::exit(code);
+    }
     Ok(())
+}
+
+/// Exit code for `run --exit-code-on-failure`: 2 when the flag is set and
+/// the report recorded failed stages, 0 otherwise (pure helper, testable).
+fn stage_failure_exit_code(report: &mad_orchestra::pipeline::PipelineReport, flag: bool) -> i32 {
+    if flag && report.stages_failed > 0 {
+        2
+    } else {
+        0
+    }
 }
 
 /// Print the resolved chain, agents, variants, and node assignments without
@@ -2461,6 +2505,7 @@ struct DbArgs<'a> {
     force: bool,
     out: Option<&'a Path>,
     verify: bool,
+    rotate: Option<u32>,
 }
 
 fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
@@ -2472,6 +2517,7 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
     let dry_run = args.dry_run;
     let force = args.force;
     let verify = args.verify;
+    let rotate = args.rotate;
     if json
         && action != DbAction::Stats
         && action != DbAction::Maintain
@@ -2506,6 +2552,12 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
     if action != DbAction::Backup && verify {
         anyhow::bail!("--verify is only supported for `db backup`");
     }
+    if action != DbAction::Backup && rotate.is_some() {
+        anyhow::bail!("--rotate is only supported for `db backup`");
+    }
+    if rotate == Some(0) {
+        anyhow::bail!("--rotate must be >= 1 (0 would delete the backup just written)");
+    }
     let db_path = db_path_for(project)?;
     let db = mad_orchestra::Db::open(&db_path)?;
     match action {
@@ -2531,6 +2583,32 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
                     anyhow::bail!("backup verification failed: {result}");
                 }
             }
+            // `--rotate <n>` keeps only the newest n files sharing the
+            // backup's filename prefix in its directory, so a cron-driven
+            // archive dir doesn't grow unbounded.
+            let rotated = if let Some(keep) = rotate {
+                let dir = match out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    Some(parent) => parent.to_path_buf(),
+                    None => std::env::current_dir().context("resolving cwd")?,
+                };
+                // Group numbered variants (`snap-1.db`, `snap-2.db`, …) under
+                // one prefix: strip the trailing digit run from the backup's
+                // filename. A fixed name has no digits and matches itself.
+                let name = out
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .context("backup dest has no filename")?;
+                let prefix = match name.rfind(|c: char| c.is_ascii_digit()) {
+                    Some(i) => name[..name[..i]
+                        .rfind(|c: char| !c.is_ascii_digit())
+                        .map_or(0, |j| j + 1)]
+                        .to_string(),
+                    None => name,
+                };
+                mad_orchestra::Db::rotate_backups(&dir, &prefix, keep as usize)?
+            } else {
+                Vec::new()
+            };
             let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
             if json {
                 // Machine-readable result for cron/automation, mirroring
@@ -2542,16 +2620,22 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
                         "dest": out,
                         "bytes": size,
                         "verified": verify,
+                        "rotated_removed": rotated,
                     }))?
                 );
                 return Ok(());
             }
             println!(
-                "backup complete: {} -> {} ({}{})",
+                "backup complete: {} -> {} ({}{}{})",
                 db_path.display(),
                 out.display(),
                 human_bytes(size),
-                if verify { ", verified" } else { "" }
+                if verify { ", verified" } else { "" },
+                if rotated.is_empty() {
+                    String::new()
+                } else {
+                    format!(", rotated {} old backup(s)", rotated.len())
+                }
             );
         }
         DbAction::Prune => {
@@ -2764,4 +2848,24 @@ fn cmd_reset(project: &Path) -> Result<()> {
         workspace.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stage_failure_exit_code;
+    use mad_orchestra::pipeline::PipelineReport;
+
+    #[test]
+    fn exit_code_on_failure_only_fires_with_flag_and_failures() {
+        let ok = PipelineReport::default();
+        assert_eq!(stage_failure_exit_code(&ok, true), 0);
+        assert_eq!(stage_failure_exit_code(&ok, false), 0);
+        let failed = PipelineReport {
+            stages_failed: 2,
+            ..Default::default()
+        };
+        assert_eq!(stage_failure_exit_code(&failed, true), 2);
+        // Without the flag, stage failures stay a zero exit (back-compat).
+        assert_eq!(stage_failure_exit_code(&failed, false), 0);
+    }
 }

@@ -396,9 +396,9 @@ impl ProjectConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.chain.stages().is_empty() {
-            bail!("chain.stages is empty");
-        }
+        // Empty `chain.stages` parses but is a silent no-op: `doctor`/
+        // `validate` surface it as a lint warning (see `lint_checks`), not a
+        // hard error.
         if self.chain.iterations == 0 {
             bail!("chain.iterations must be >= 1");
         }
@@ -707,7 +707,9 @@ node = "ghost"
     }
 
     #[test]
-    fn rejects_empty_chain() {
+    fn empty_chain_parses_and_validates() {
+        // Empty stages is a silent no-op the linter warns about, not a hard
+        // config error.
         let cfg: ProjectConfig = toml::from_str(
             r#"
 [model]
@@ -718,7 +720,8 @@ stages = []
 "#,
         )
         .unwrap();
-        assert!(cfg.validate().is_err());
+        assert!(cfg.validate().is_ok());
+        assert!(cfg.chain.stages().is_empty());
     }
 
     #[test]

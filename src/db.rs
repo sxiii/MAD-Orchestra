@@ -689,6 +689,45 @@ impl Db {
             .with_context(|| format!("backing up database to {}", path.display()))
     }
 
+    /// Keep only the newest `keep` regular files in `dir` whose names start
+    /// with `prefix`; delete the rest and return the removed paths, oldest
+    /// first. Powers `db backup --rotate <n>` so a cron-driven archive dir
+    /// doesn't grow unbounded. Ties in mtime break by name (newest name
+    /// first) so the outcome is deterministic.
+    pub fn rotate_backups(
+        dir: &Path,
+        prefix: &str,
+        keep: usize,
+    ) -> Result<Vec<std::path::PathBuf>> {
+        let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = Vec::new();
+        for entry in std::fs::read_dir(dir)
+            .with_context(|| format!("reading backup dir {}", dir.display()))?
+        {
+            let entry = entry?;
+            let path = entry.path();
+            let matches_prefix = path
+                .file_name()
+                .map(|n| n.to_string_lossy().starts_with(prefix))
+                .unwrap_or(false);
+            if !path.is_file() || !matches_prefix {
+                continue;
+            }
+            let mtime = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            files.push((path, mtime));
+        }
+        files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        let mut removed: Vec<_> = files.into_iter().skip(keep).map(|(p, _)| p).collect();
+        removed.reverse(); // oldest first, per the doc comment
+        for path in &removed {
+            std::fs::remove_file(path)
+                .with_context(|| format!("removing rotated backup {}", path.display()))?;
+        }
+        Ok(removed)
+    }
+
     /// All runs, newest first.
     pub fn all_runs(&self) -> Result<Vec<Run>> {
         let mut stmt = self
@@ -1742,6 +1781,37 @@ mod tests {
                 ("skip_developer".to_string(), "true".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn rotate_backups_keeps_newest_matching_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = |name: &str, secs: u64| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, name.as_bytes()).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap();
+            path
+        };
+        let old1 = stamp("snap-1.db", 100);
+        let old2 = stamp("snap-2.db", 200);
+        let new1 = stamp("snap-3.db", 300);
+        let new2 = stamp("snap-4.db", 400);
+        // Unrelated files must never be touched.
+        let other = stamp("other.db", 500);
+        let removed = Db::rotate_backups(dir.path(), "snap-", 2).unwrap();
+        // Oldest first; the two newest survive.
+        assert_eq!(removed, vec![old1.clone(), old2.clone()]);
+        assert!(!old1.exists() && !old2.exists());
+        assert!(new1.exists() && new2.exists() && other.exists());
+        // A no-op when everything already fits.
+        assert!(Db::rotate_backups(dir.path(), "snap-", 5)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

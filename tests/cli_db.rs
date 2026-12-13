@@ -650,3 +650,49 @@ fn verify_flag_is_backup_only() {
     let out = db_cmd_extra(dir.path(), "stats", &["--verify"]);
     assert!(!out.status.success(), "--verify must be rejected for stats");
 }
+
+#[test]
+fn backup_rotate_keeps_only_newest_backups() {
+    let dir = scaffold();
+    let archive = dir.path().join("archive");
+    for i in 1..=3 {
+        let out = archive.join(format!("snap-{i}.db"));
+        let res = db_cmd_extra(
+            dir.path(),
+            "backup",
+            &["--out", out.to_str().unwrap(), "--rotate", "2", "--json"],
+        );
+        assert!(
+            res.status.success(),
+            "backup --rotate failed: {}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        let value: serde_json::Value =
+            serde_json::from_slice(&res.stdout).expect("backup --json must emit JSON");
+        let removed = value["rotated_removed"].as_array().unwrap();
+        if i == 3 {
+            // The third backup rotated out the oldest one.
+            assert_eq!(removed.len(), 1);
+            assert!(removed[0].as_str().unwrap().ends_with("snap-1.db"));
+        } else {
+            assert!(removed.is_empty());
+        }
+    }
+    assert!(!archive.join("snap-1.db").exists());
+    assert!(archive.join("snap-2.db").exists());
+    assert!(archive.join("snap-3.db").exists());
+    // --rotate is rejected outside `db backup`, and 0 would be a footgun.
+    let out = db_cmd_extra(dir.path(), "vacuum", &["--rotate", "2"]);
+    assert!(!out.status.success(), "--rotate must be backup-only");
+    let out = db_cmd_extra(
+        dir.path(),
+        "backup",
+        &[
+            "--out",
+            archive.join("snap-x.db").to_str().unwrap(),
+            "--rotate",
+            "0",
+        ],
+    );
+    assert!(!out.status.success(), "--rotate 0 must be rejected");
+}

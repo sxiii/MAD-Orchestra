@@ -58,7 +58,7 @@ fn invalid_config_fails_with_nonzero_exit() {
     std::fs::write(
         dir.path().join("project.toml"),
         "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
-         [chain]\nstages = []\n",
+         [chain]\nstages = [\"manager\"]\niterations = 0\n",
     )
     .unwrap();
     let out = validate_cmd(dir.path());
@@ -188,4 +188,21 @@ fn json_report_names_the_resolved_project_path() {
         "the directory input must resolve to the config file: {project}"
     );
     assert_eq!(v["problems"], 0);
+}
+
+#[test]
+fn empty_chain_stages_warns_as_noop() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = []\niterations = 1\n",
+    )
+    .unwrap();
+    let out = validate_cmd(dir.path());
+    // A warning, not a hard error — validate still passes.
+    assert!(out.status.success(), "warn must not fail validate");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("stages is empty"), "{stdout}");
+    assert!(stdout.contains("silent no-op"), "{stdout}");
 }

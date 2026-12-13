@@ -6,6 +6,16 @@ are listed at the bottom.
 
 ## Done (2026-12-13)
 
+- [x] `run --exit-code-on-failure` — exit 2 when the report recorded failed
+  stages (after everything is committed/printed); the default stays exit 0
+- [x] `run --no-snapshot` — one-off override disabling `[snapshot]` git
+  commits (STATE.md still written; `Pipeline::with_git_snapshot(false)`)
+- [x] `doctor`/`validate` lint warning for empty `[chain] stages` (silent
+  no-op) with a fix hint; the hard `chain.stages is empty` config error was
+  downgraded to this warning so `lint_checks` can surface it
+- [x] `db backup --rotate <n>` — keep the newest N numbered backups sharing
+  the destination's filename prefix (`Db::rotate_backups`); `rotated_removed`
+  in the `--json` result; rejected for other actions and for `--rotate 0`
 - [x] `show --stats` — per-section counts plus the per-recipient note
   summary (reuses `notes_stats`, parity with `notes --stats`); conflicts
   with `--json`/`--markdown`/`--summary`
@@ -672,8 +682,7 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] `run --exit-code-on-failure` — exit non-zero when any stage failed
-  (CI gating; `run` currently exits 0 even on stage failures)
+
 - [ ] `doctor --no-db` — skip the db checks (writability, tracked files,
   auto-vacuum) for config-only CI machines without a db
 - [ ] UI: search input in the notes browser backed by `?search=`, with the
@@ -744,8 +753,7 @@ are listed at the bottom.
   (SQL-side filter, unlike the client-side sorts) to spot outlier cost runs
 - [ ] `run --label <text>` — tag every run of one invocation with a label,
   plus a `runs --label` filter; cheap A/B bookkeeping across experiments
-- [ ] `run --no-snapshot` — one-off override disabling `[snapshot]` git
-  commits for a single run (e.g. experimental iterations)
+
 - [ ] `/runs`/`/notes`/`/scores` `?fields=` projection — trim list payloads
   for large pages (e.g. `?fields=id,iteration,role` instead of full
   summaries)
@@ -790,18 +798,14 @@ are listed at the bottom.
   residue that `run --resume` would misjudge)
 - [ ] `serve --reload-token` — re-read `--token-file` on SIGHUP so the
   control token can be rotated without restarting an active serve
-- [ ] `doctor` check: warn when `[chain] stages` is empty — a chain run would
-  silently do nothing (no-op iterations); warning carries a fix hint, shared
-  with `validate` via `lint_checks`
+
 - [ ] UI: maintenance-panel trend of `db_file_bytes` from `/health` polling,
   to see db growth over time without a manual `db stats`
 - [ ] `run --stop-on-error` with parallel stage groups: clarify/test the
   semantics when one group member fails; e2e test with a failing concurrent
   role
 
-- [ ] `db backup --rotate <n>` — keep only the newest N backups in the
-  destination directory (numeric-suffix pattern) so an archive dir doesn't
-  grow unbounded
+
 - [ ] `run --max-runtime <mins>` — abort the chain when total wall-clock
   exceeds a budget (CI guard beyond `--stop-on-error`)
 - [ ] `doctor` check: warn when the db's `-wal` file is much larger than

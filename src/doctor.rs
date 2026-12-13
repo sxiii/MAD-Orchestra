@@ -381,6 +381,15 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
             )),
         );
     }
+    if cfg.chain.stages().is_empty() {
+        checks.push(
+            Check::warn(
+                "[chain] stages is empty — a chain run would iterate without \
+                 doing anything (silent no-op)",
+            )
+            .with_fix("add at least one stage, e.g. stages = [\"manager\"]"),
+        );
+    }
     if let Some(desc) = placeholder_model_description(&cfg.model.model) {
         checks.push(
             Check::warn(format!(
@@ -1493,7 +1502,7 @@ stages = ["manager"]
         std::fs::write(
             dir.path().join("project.toml"),
             "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
-             [chain]\nstages = []\n",
+             [chain]\nstages = [\"manager\"]\niterations = 0\n",
         )
         .unwrap();
         let checks = validate(&dir.path().join("project.toml")).unwrap();

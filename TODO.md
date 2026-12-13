@@ -6,6 +6,19 @@ are listed at the bottom.
 
 ## Done (2026-12-13)
 
+- [x] `export --markdown` — human-readable full-export digest
+      (pipeline/runs/notes/scores/token-total/state sections) rendered from
+      the filtered dump, so every section filter/range/field projection
+      applies; conflicts with `--compact`/`--pretty`; tests
+      `export_markdown_*`
+- [x] `db backup --compress` — gzip-wrapped backup archive (`.gz` appended
+      via an atomic tmp+rename, plain copy removed; `--verify` checks the
+      SQLite copy before compressing; `--json` reports `compressed`); tests
+      `backup_compress_*`
+- [x] `serve --log-file <path>` — mirror the log stream into a file
+      (created/appended, parent dirs made, ANSI off) alongside stderr, for
+      hosts without a log collector; test
+      `serve_log_file_mirrors_logs_to_disk`
 - [x] `export --notes-fields <csv>` — per-note field projection (same
       validation/ordered-dedupe rules as `--runs-fields`); shared
       `parse_field_projection` helper; tests `export_notes_fields_*` +

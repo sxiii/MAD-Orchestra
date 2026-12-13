@@ -1369,3 +1369,50 @@ fn serve_max_body_bytes_rejects_oversized_bodies() {
         .unwrap();
     assert_ne!(res.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+/// `serve --log-file <path>` mirrors the log stream into a file (created,
+/// appended) while stderr keeps working — for hosts without a log collector.
+#[test]
+fn serve_log_file_mirrors_logs_to_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    seeded_db(dir.path());
+    let log_path = dir.path().join("logs").join("serve.log");
+    let (mut child, base) = spawn_serve(
+        dir.path(),
+        &["--log-file", log_path.to_str().unwrap()],
+    );
+
+    // Generate a bit of log traffic the request logger will emit.
+    let client = reqwest::blocking::Client::new();
+    client
+        .get(format!("{base}/runs"))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    // Give the async logger a moment to flush (writes are unbuffered).
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let text = std::fs::read_to_string(&log_path)
+        .unwrap_or_else(|e| panic!("log file should exist: {e}"));
+    assert!(text.contains("api request"), "request log mirrored to file");
+    assert!(text.contains("/runs"), "request path in file log");
+    assert!(
+        text.contains("listening") || text.contains("serving"),
+        "startup line mirrored too: {text}"
+    );
+    // A fresh log file is created (and its parent dirs made) on startup.
+    let dir2 = tempfile::tempdir().unwrap();
+    seeded_db(dir2.path());
+    let log2 = dir2.path().join("nested").join("serve.log");
+    let (mut child2, _b) = spawn_serve(
+        dir2.path(),
+        &["--log-file", log2.to_str().unwrap()],
+    );
+    let _ = child2.kill();
+    let _ = child2.wait();
+    let text2 = std::fs::read_to_string(&log2).unwrap();
+    assert!(text2.contains("listening"), "second run logged to its own file");
+}

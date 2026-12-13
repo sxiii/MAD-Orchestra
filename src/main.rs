@@ -398,6 +398,11 @@ enum Command {
         /// Single-line JSON.
         #[arg(long, conflicts_with = "pretty")]
         compact: bool,
+        /// Human-readable Markdown digest (pipeline/runs/notes/scores/token
+        /// sections) instead of JSON — respects the same section filters,
+        /// ranges, and field projections.
+        #[arg(long, conflicts_with_all = ["pretty", "compact"])]
+        markdown: bool,
         /// Write the JSON to this file instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -531,6 +536,12 @@ enum Command {
         /// fail on a corrupt result (`db backup` only).
         #[arg(long)]
         verify: bool,
+        /// Gzip the backup (`.gz` appended to `--out` when not already
+        /// present) so rotated archives of large dbs stay cheap on disk
+        /// (`db backup` only). `--verify` checks the SQLite copy before it
+        /// is compressed; gzip's own CRC guards the archive on disk.
+        #[arg(long)]
+        compress: bool,
         /// After a `backup`, keep only the newest N files sharing the
         /// backup's filename prefix in its directory (`db backup` only) —
         /// an archive dir doesn't grow unbounded.
@@ -596,6 +607,11 @@ enum Command {
         /// the human-readable format — parity with `run --json-logs`.
         #[arg(long)]
         json_logs: bool,
+        /// Also append the log stream to this file (in addition to stderr),
+        /// for deployments without a journald-style log collector; the file
+        /// (and its parent dir) is created on startup.
+        #[arg(long, value_name = "PATH")]
+        log_file: Option<PathBuf>,
         /// Write the actually-bound port to this file after binding — a
         /// robust way to discover the kernel-assigned port when `--addr`
         /// requests port 0, without scraping the log stream.
@@ -662,8 +678,59 @@ async fn main() {
         }
     });
     // Logs go to stderr so stdout stays free for machine-readable output;
-    // service managers (journald, systemd) capture both anyway.
-    if json_logs {
+    // service managers (journald, systemd) capture both anyway. `serve
+    // --log-file` adds a second sink for hosts without a log collector.
+    let log_file = match &cli.command {
+        Command::Serve { log_file, .. } => log_file.clone(),
+        _ => None,
+    };
+    if let Some(path) = log_file {
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::util::SubscriberInitExt;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        // O_APPEND keeps every write at the end, so concurrent layer writes
+        // never interleave mid-line.
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path);
+        let file = match file {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("error: cannot open --log-file {}: {e}", path.display());
+                std::process::exit(1);
+            }
+        };
+        // The JSON and plain layers have distinct types, so the two sinks
+        // are wired up per format instead of switching layers in place.
+        if json_logs {
+            let stderr_layer =
+                tracing_subscriber::fmt::layer().json().with_writer(std::io::stderr);
+            let file_layer = tracing_subscriber::fmt::layer()
+                .json()
+                .with_ansi(false)
+                .with_writer(file);
+            tracing_subscriber::registry()
+                .with(stderr_layer)
+                .with(file_layer)
+                .with(filter)
+                .init();
+        } else {
+            let stderr_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+            let file_layer = tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(file);
+            tracing_subscriber::registry()
+                .with(stderr_layer)
+                .with(file_layer)
+                .with(filter)
+                .init();
+        }
+    } else if json_logs {
         tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_writer(std::io::stderr)
@@ -868,6 +935,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Export {
             project,
             compact,
+            markdown,
             role,
             iteration,
             since,
@@ -888,6 +956,7 @@ async fn run(cli: Cli) -> Result<()> {
         } => cmd_export(&ExportArgs {
             project: &project,
             compact,
+            markdown,
             role: role.as_deref(),
             iteration,
             since,
@@ -916,6 +985,7 @@ async fn run(cli: Cli) -> Result<()> {
             force,
             out,
             verify,
+            compress,
             rotate,
         } => cmd_db(&DbArgs {
             project: &project,
@@ -927,6 +997,7 @@ async fn run(cli: Cli) -> Result<()> {
             force,
             out: out.as_deref(),
             verify,
+            compress,
             rotate,
         }),
         Command::Validate {
@@ -2492,6 +2563,7 @@ fn scores_markdown(scores: &[mad_orchestra::db::Score]) -> String {
 struct ExportArgs<'a> {
     project: &'a Path,
     compact: bool,
+    markdown: bool,
     role: Option<&'a str>,
     iteration: Option<u32>,
     since: Option<u32>,
@@ -2603,7 +2675,9 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
             .as_object_mut()
             .expect("json object")
             .insert("generated_at".to_string(), serde_json::json!(stamp));
-        let text = if args.compact {
+        let text = if args.markdown {
+            export_markdown(&value)
+        } else if args.compact {
             serde_json::to_string(&value)?
         } else {
             serde_json::to_string_pretty(&value)?
@@ -2727,12 +2801,171 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
             eprintln!("warning: cannot read pipeline config, omitting `pipeline` section: {err}");
         }
     }
-    let text = if args.compact {
+    let text = if args.markdown {
+        export_markdown(&value)
+    } else if args.compact {
         serde_json::to_string(&value)?
     } else {
         serde_json::to_string_pretty(&value)?
     };
     write_export_out(args.out, &text)
+}
+
+/// Render the export dump as a human-readable Markdown digest. Sections
+/// absent from `value` (dropped by the `--tokens-only`/`--runs-only`/…
+/// filters or never dumped) are skipped entirely; present-but-empty sections
+/// get a placeholder line. Field projections (`--runs-fields`/`--notes-fields`)
+/// may have trimmed keys, so every field read is optional.
+fn export_markdown(value: &serde_json::Value) -> String {
+    let mut out = String::from("# MAD-Orchestra Export\n\n");
+    // Stamps first, so a digest can always be told apart from another.
+    let mut stamps = Vec::new();
+    if let Some(v) = value.get("schema_version") {
+        stamps.push(format!("schema v{}", v));
+    }
+    if let Some(v) = value.get("generated_at").and_then(|v| v.as_str()) {
+        stamps.push(format!("generated {v}"));
+    }
+    if !stamps.is_empty() {
+        out.push_str(&format!("{}  \n", stamps.join(" · ")));
+    }
+    // Resolved pipeline (only present when project.toml loaded).
+    if let Some(p) = value.get("pipeline") {
+        out.push_str("\n## Pipeline\n\n");
+        if let Some(iterations) = p.get("iterations").and_then(|v| v.as_u64()) {
+            out.push_str(&format!("- {iterations} iteration(s)\n"));
+        }
+        if let Some(stages) = p.get("stages").and_then(|v| v.as_array()) {
+            let rendered: Vec<String> = stages
+                .iter()
+                .map(|s| match s {
+                    serde_json::Value::String(role) => role.clone(),
+                    serde_json::Value::Array(group) => group
+                        .iter()
+                        .filter_map(|r| r.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" + "),
+                    _ => "?".to_string(),
+                })
+                .map(|s| format!("`{s}`"))
+                .collect();
+            out.push_str(&format!("- chain: {}\n", rendered.join(" → ")));
+        }
+    }
+    // Runs: one bullet per run object, tolerant of projected fields.
+    if let Some(runs) = value.get("runs").and_then(|v| v.as_array()) {
+        out.push_str("\n## Runs\n\n");
+        if runs.is_empty() {
+            out.push_str("_No runs in this dump._\n");
+        }
+        for r in runs {
+            let id = r.get("id").map(|v| v.to_string()).unwrap_or_default();
+            let role = r.get("role").and_then(|v| v.as_str()).unwrap_or("?");
+            let status = match r.get("ok").and_then(|v| v.as_bool()) {
+                Some(true) => "ok",
+                Some(false) => "FAIL",
+                None => "?",
+            };
+            let mut line = format!("- `#{id}` **{role}** [{status}]");
+            if let Some(it) = r.get("iteration").and_then(|v| v.as_u64()) {
+                line.push_str(&format!(" (iter {it})"));
+            }
+            // Failed runs carry an empty summary, so fall through to `error`
+            // when the summary is missing OR blank.
+            let detail = r
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| r.get("error").and_then(|v| v.as_str()))
+                .unwrap_or("");
+            if !detail.is_empty() {
+                line.push_str(&format!(" — {}", detail.replace('\n', " ")));
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    // Notes: one bullet per note, broadcast addressed notes as `-> team`.
+    if let Some(notes) = value.get("notes").and_then(|v| v.as_array()) {
+        out.push_str("\n## Notes\n\n");
+        if notes.is_empty() {
+            out.push_str("_No notes in this dump._\n");
+        }
+        for n in notes {
+            let id = n.get("id").map(|v| v.to_string()).unwrap_or_default();
+            let from = n.get("from_role").and_then(|v| v.as_str()).unwrap_or("?");
+            let to = n.get("to_role").and_then(|v| v.as_str()).unwrap_or("");
+            let to = if to.is_empty() { "team" } else { to };
+            let body = n.get("body").and_then(|v| v.as_str()).unwrap_or("");
+            let mut line = format!("- `#{id}` **{from}** -> {to}");
+            if let Some(it) = n.get("iteration").and_then(|v| v.as_u64()) {
+                line.push_str(&format!(" (iter {it})"));
+            }
+            if !body.is_empty() {
+                line.push_str(&format!(": {}", body.replace('\n', " ")));
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    // Scores: one bullet per score.
+    if let Some(scores) = value.get("scores").and_then(|v| v.as_array()) {
+        out.push_str("\n## Scores\n\n");
+        if scores.is_empty() {
+            out.push_str("_No scores in this dump._\n");
+        }
+        for s in scores {
+            let id = s.get("id").map(|v| v.to_string()).unwrap_or_default();
+            let role = s.get("role").and_then(|v| v.as_str()).unwrap_or("?");
+            let score = s.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+            let mut line = format!("- `#{id}` **{role}**: {score:.2}");
+            if let Some(it) = s.get("iteration").and_then(|v| v.as_u64()) {
+                line.push_str(&format!(" (iter {it})"));
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    // Token totals: a table plus a total row.
+    if let Some(totals) = value.get("token_totals").and_then(|v| v.as_array()) {
+        out.push_str("\n## Token totals\n\n");
+        if totals.is_empty() {
+            out.push_str("_No token usage in this dump._\n");
+        } else {
+            out.push_str("| Iter | Role | Runs | Prompt | Completion |\n");
+            out.push_str("|---:|---|---:|---:|---:|\n");
+            let mut tp = 0u64;
+            let mut tc = 0u64;
+            for t in totals {
+                let it = t.get("iteration").and_then(|v| v.as_u64()).unwrap_or(0);
+                let role = t.get("role").and_then(|v| v.as_str()).unwrap_or("?");
+                let runs = t.get("runs").and_then(|v| v.as_u64()).unwrap_or(0);
+                let p = t.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                let c = t.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                tp += p;
+                tc += c;
+                out.push_str(&format!("| {it} | {role} | {runs} | {p} | {c} |\n"));
+            }
+            out.push_str(&format!("| **total** | | | **{tp}** | **{tc}** |\n"));
+        }
+    }
+    // State key/values, when included.
+    if let Some(state) = value.get("state") {
+        out.push_str("\n## State\n\n");
+        if let Some(obj) = state.as_object() {
+            if obj.is_empty() {
+                out.push_str("_No state recorded._\n");
+            }
+            for (k, v) in obj {
+                let vs = match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                out.push_str(&format!("- `{k}`: {vs}\n"));
+            }
+        }
+    }
+    out
 }
 
 /// Write an export dump to `--out <file>` (creating missing parent dirs) or
@@ -2751,6 +2984,25 @@ fn write_export_out(out: Option<&Path>, text: &str) -> Result<()> {
         }
         None => println!("{text}"),
     }
+    Ok(())
+}
+
+/// Gzip-copy `src` into `dst` at the default compression level — powers
+/// `db backup --compress` so rotated archives of large dbs stay cheap.
+/// `GzEncoder::finish` flushes the trailing gzip CRC, so a fully-written
+/// `dst` is a valid archive.
+fn gzip_file(src: &Path, dst: &Path) -> Result<()> {
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::BufWriter;
+    let input =
+        std::fs::File::open(src).with_context(|| format!("opening {}", src.display()))?;
+    let output =
+        std::fs::File::create(dst).with_context(|| format!("creating {}", dst.display()))?;
+    let mut encoder = GzEncoder::new(BufWriter::new(output), Compression::default());
+    std::io::copy(&mut std::io::BufReader::new(input), &mut encoder)
+        .with_context(|| format!("compressing {} into {}", src.display(), dst.display()))?;
+    encoder.finish()?;
     Ok(())
 }
 
@@ -2867,6 +3119,7 @@ struct DbArgs<'a> {
     force: bool,
     out: Option<&'a Path>,
     verify: bool,
+    compress: bool,
     rotate: Option<u32>,
 }
 
@@ -2879,6 +3132,7 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
     let dry_run = args.dry_run;
     let force = args.force;
     let verify = args.verify;
+    let compress = args.compress;
     let rotate = args.rotate;
     if json
         && action != DbAction::Stats
@@ -2917,6 +3171,9 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
     if action != DbAction::Backup && rotate.is_some() {
         anyhow::bail!("--rotate is only supported for `db backup`");
     }
+    if action != DbAction::Backup && compress {
+        anyhow::bail!("--compress is only supported for `db backup`");
+    }
     if rotate == Some(0) {
         anyhow::bail!("--rotate must be >= 1 (0 would delete the backup just written)");
     }
@@ -2945,18 +3202,50 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
                     anyhow::bail!("backup verification failed: {result}");
                 }
             }
+            // `--compress` gzip-wraps the backup: the plain copy is written
+            // first (so `--verify` can integrity-check it), then gzipped to
+            // `out` (a `.gz` suffix is appended when not already present)
+            // and the plain file removed.
+            let final_out = if compress {
+                let gz = match out.extension().and_then(|e| e.to_str()) {
+                    Some("gz") => out.to_path_buf(),
+                    _ => {
+                        let mut p = out.as_os_str().to_os_string();
+                        p.push(".gz");
+                        p.into()
+                    }
+                };
+                // Compress via a `.tmp` sibling and rename into place: the
+                // source can BE the destination when `--out` already ends in
+                // `.gz`, and the rename also makes the archive atomic.
+                let mut tmp = gz.as_os_str().to_os_string();
+                tmp.push(".tmp");
+                let tmp = std::path::PathBuf::from(tmp);
+                gzip_file(out, &tmp)
+                    .with_context(|| format!("compressing backup into {}", gz.display()))?;
+                std::fs::rename(&tmp, &gz)
+                    .with_context(|| format!("installing compressed backup {}", gz.display()))?;
+                if gz != out {
+                    std::fs::remove_file(out).with_context(|| {
+                        format!("removing uncompressed backup {}", out.display())
+                    })?;
+                }
+                gz
+            } else {
+                out.to_path_buf()
+            };
             // `--rotate <n>` keeps only the newest n files sharing the
             // backup's filename prefix in its directory, so a cron-driven
             // archive dir doesn't grow unbounded.
             let rotated = if let Some(keep) = rotate {
-                let dir = match out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                let dir = match final_out.parent().filter(|p| !p.as_os_str().is_empty()) {
                     Some(parent) => parent.to_path_buf(),
                     None => std::env::current_dir().context("resolving cwd")?,
                 };
                 // Group numbered variants (`snap-1.db`, `snap-2.db`, …) under
                 // one prefix: strip the trailing digit run from the backup's
                 // filename. A fixed name has no digits and matches itself.
-                let name = out
+                let name = final_out
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .context("backup dest has no filename")?;
@@ -2971,7 +3260,7 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
             } else {
                 Vec::new()
             };
-            let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+            let size = std::fs::metadata(&final_out).map(|m| m.len()).unwrap_or(0);
             if json {
                 // Machine-readable result for cron/automation, mirroring
                 // `db maintain --json`.
@@ -2979,20 +3268,22 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "src": db_path,
-                        "dest": out,
+                        "dest": final_out,
                         "bytes": size,
                         "verified": verify,
+                        "compressed": compress,
                         "rotated_removed": rotated,
                     }))?
                 );
                 return Ok(());
             }
             println!(
-                "backup complete: {} -> {} ({}{}{})",
+                "backup complete: {} -> {} ({}{}{}{})",
                 db_path.display(),
-                out.display(),
+                final_out.display(),
                 human_bytes(size),
                 if verify { ", verified" } else { "" },
+                if compress { ", compressed" } else { "" },
                 if rotated.is_empty() {
                     String::new()
                 } else {

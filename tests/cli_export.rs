@@ -1005,3 +1005,81 @@ fn export_notes_fields_rejects_unknown_field() {
     assert!(stderr.contains("nosuchfield"), "{stderr}");
     assert!(stderr.contains("from_role"), "{stderr}");
 }
+
+#[test]
+fn export_markdown_renders_digest_sections() {
+    let dir = scaffold();
+    {
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let r = mad_orchestra::types::AgentResult {
+            summary: "all done".into(),
+            next_hint: None,
+            notes: vec![],
+            score: Some(0.75),
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&r), Some((5, 10)))
+            .unwrap();
+        db.insert_run(1, 1, "developer", None, Err("boom"), None)
+            .unwrap();
+        db.insert_score(1, "manager", 0.75).unwrap();
+    }
+    let stdout = export_cmd(dir.path(), &["--markdown"]);
+    assert!(stdout.starts_with("# MAD-Orchestra Export\n"), "digest heading");
+    assert!(stdout.contains("schema v"), "schema stamp");
+    assert!(stdout.contains("generated "), "generated stamp");
+    assert!(stdout.contains("## Pipeline"), "pipeline section");
+    assert!(stdout.contains("`manager`"), "stage roles rendered");
+    assert!(stdout.contains("## Runs"), "runs section");
+    assert!(stdout.contains("**manager** [ok]"), "ok run bullet");
+    assert!(stdout.contains("all done"), "run summary rendered");
+    assert!(stdout.contains("**developer** [FAIL]"), "failed run bullet");
+    assert!(stdout.contains("boom"), "run error rendered");
+    assert!(stdout.contains("## Notes"), "notes section");
+    assert!(stdout.contains("**manager** -> developer"), "note bullet");
+    assert!(stdout.contains("start here"), "note body rendered");
+    assert!(stdout.contains("## Scores"), "scores section");
+    assert!(stdout.contains("**manager**: 0.75"), "score bullet");
+    assert!(stdout.contains("## Token totals"), "token totals section");
+    assert!(stdout.contains("| 1 | manager | 1 | 5 | 10 |"), "totals row");
+    assert!(stdout.contains("**total**"), "totals total row");
+    // Not JSON when --markdown is given.
+    assert!(serde_json::from_str::<serde_json::Value>(&stdout).is_err());
+}
+
+#[test]
+fn export_markdown_respects_section_filters() {
+    let dir = scaffold();
+    // --tokens-only: no run/note/score sections, but the totals table stays.
+    let stdout = export_cmd(dir.path(), &["--markdown", "--tokens-only"]);
+    assert!(stdout.contains("## Token totals"));
+    assert!(!stdout.contains("## Runs"));
+    assert!(!stdout.contains("## Notes"));
+    assert!(!stdout.contains("## Scores"));
+    // --runs-only keeps the runs section with a placeholder when empty.
+    let stdout = export_cmd(dir.path(), &["--markdown", "--runs-only"]);
+    assert!(stdout.contains("## Runs"));
+    assert!(stdout.contains("_No runs in this dump._"));
+    assert!(!stdout.contains("## Notes"));
+    // --include-state adds the state section.
+    let stdout = export_cmd(dir.path(), &["--markdown", "--include-state"]);
+    assert!(stdout.contains("## State"));
+    // --markdown conflicts with the JSON formatters.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["export", "--markdown", "--compact"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "--markdown conflicts with --compact");
+}
+
+#[test]
+fn export_markdown_out_writes_file() {
+    let dir = scaffold();
+    let dest = dir.path().join("digest.md");
+    let stdout = export_cmd(dir.path(), &["--markdown", "--out", dest.to_str().unwrap()]);
+    assert!(stdout.is_empty(), "--out should keep stdout quiet");
+    let text = std::fs::read_to_string(&dest).expect("digest file written");
+    assert!(text.starts_with("# MAD-Orchestra Export"));
+    assert!(text.contains("## Notes"));
+}

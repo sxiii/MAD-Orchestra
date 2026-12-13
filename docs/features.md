@@ -114,7 +114,10 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   active run (default 30, max 3600; 0 exits without waiting).
   `serve --max-body-bytes <n>` rejects request bodies larger than n bytes
   with 413 before handlers see them (bounds memory use of the JSON write
-  endpoints on exposed binds). `serve --probe-engine` TCP-probes the
+  endpoints on exposed binds). `serve --log-file <path>` mirrors the log
+  stream into a file (created on startup, appended, parent dirs made) while
+  stderr keeps working — for hosts without a journald-style collector.
+  `serve --probe-engine` TCP-probes the
   `[model] base_url` after startup (the same check as `doctor`) and logs the
   outcome — a misconfigured engine surfaces before the first run instead of
   failing inside the first stage; `serve --probe-engine-timeout <secs>`
@@ -125,7 +128,9 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   `generated_at` UTC timestamp (RFC 3339, so repeated dumps can be told
   apart), and a self-describing `pipeline` section (resolved chain stages
   and iteration count) for external tooling; pretty by default (`--compact` for one
-  line), `--out <file>` writes to a file instead of stdout (creating missing
+  line), `--markdown` renders the same dump as a human-readable digest
+  (pipeline/runs/notes/scores/token-total/state sections, respecting the
+  same filters and field projections), `--out <file>` writes to a file instead of stdout (creating missing
   parent directories), `--role <role>`
   narrows the dump to one agent role (its runs, authored notes, scores, and
   token totals), `--iteration <n>` narrows it to one iteration (conflicts
@@ -234,7 +239,12 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   `--json` emits a
   machine-readable `{"older_than", "keep_latest", "cutoff", "dry_run",
   "state_iteration", "forced", "pruned": {...}}` object for cron/automation
-  (the anchor-guard inputs are reported so cron logs can explain the cutoff). `[maintenance] auto_vacuum_mb = <n>` additionally vacuums
+  (the anchor-guard inputs are reported so cron logs can explain the cutoff).
+  `mad-orchestra db backup --out <path>` writes a consistent copy via
+  SQLite's online backup API (`--verify` runs `integrity_check` on the copy,
+  `--rotate <n>` trims an archive dir, `--json` reports a machine-readable
+  result; `--compress` gzip-wraps the archive — a `.gz` suffix is appended —
+  so rotated backups of large dbs stay cheap on disk). `[maintenance] auto_vacuum_mb = <n>` additionally vacuums
   automatically after `run` when the db file grew past the threshold.
 - **Preflight checks** — `mad-orchestra doctor` (config, agent files, engine
   reachability, plain-HTTP-without-key warning, db schema-drift warning,

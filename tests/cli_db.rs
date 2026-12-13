@@ -701,3 +701,87 @@ fn backup_rotate_keeps_only_newest_backups() {
     );
     assert!(!out.status.success(), "--rotate 0 must be rejected");
 }
+
+#[test]
+fn backup_compress_writes_gzip_archive() {
+    let dir = scaffold();
+    let copy = dir.path().join("archive").join("snap.db");
+    let out = db_cmd_extra(
+        dir.path(),
+        "backup",
+        &["--out", copy.to_str().unwrap(), "--compress"],
+    );
+    assert!(
+        out.status.success(),
+        "backup --compress failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The plain copy is gone; a `.gz` suffix was appended.
+    assert!(!copy.exists(), "uncompressed copy must be removed");
+    let gz_path = dir.path().join("archive").join("snap.db.gz");
+    let bytes = std::fs::read(&gz_path).expect("gzipped backup written");
+    assert_eq!(&bytes[..2], &[0x1f, 0x8b], "gzip magic bytes");
+    // The archive decompresses to a real SQLite database.
+    let plain = flate2::read::GzDecoder::new(&bytes[..]);
+    let mut buf = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::BufReader::new(plain), &mut buf).unwrap();
+    assert!(buf.starts_with(b"SQLite format 3"), "valid SQLite header");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("compressed"), "human output mentions it");
+}
+
+#[test]
+fn backup_compress_keeps_existing_gz_suffix() {
+    let dir = scaffold();
+    let copy = dir.path().join("snap.db.gz");
+    let out = db_cmd_extra(
+        dir.path(),
+        "backup",
+        &["--out", copy.to_str().unwrap(), "--compress"],
+    );
+    assert!(out.status.success());
+    let bytes = std::fs::read(&copy).expect("backup written in place");
+    assert_eq!(&bytes[..2], &[0x1f, 0x8b]);
+}
+
+#[test]
+fn backup_compress_json_reports_compressed_flag() {
+    let dir = scaffold();
+    let copy = dir.path().join("snap.db");
+    let out = db_cmd_extra(
+        dir.path(),
+        "backup",
+        &[
+            "--out",
+            copy.to_str().unwrap(),
+            "--compress",
+            "--json",
+        ],
+    );
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["compressed"], true);
+    assert_eq!(
+        v["dest"].as_str().expect("dest path"),
+        dir.path().join("snap.db.gz").to_str().unwrap()
+    );
+    // --verify still validates the SQLite copy before compressing.
+    let out = db_cmd_extra(
+        dir.path(),
+        "backup",
+        &[
+            "--out",
+            dir.path().join("v.db").to_str().unwrap(),
+            "--compress",
+            "--verify",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "--verify --compress must pass on a healthy db"
+    );
+    assert!(dir.path().join("v.db.gz").exists());
+    // --compress is rejected outside `db backup`.
+    let out = db_cmd_extra(dir.path(), "vacuum", &["--compress"]);
+    assert!(!out.status.success(), "--compress must be backup-only");
+}

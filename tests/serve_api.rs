@@ -555,9 +555,32 @@ fn serve_token_file_gates_api() {
     assert_eq!(res.status(), 200);
 }
 
+/// Guard that kills the serve child when the test ends — including on
+/// panic — so no test run can ever leak a `mad-orchestra serve` process
+/// (`std::process::Child::drop` does NOT kill the process).
+struct ServeChild(std::process::Child);
+
+impl std::ops::Deref for ServeChild {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for ServeChild {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+impl Drop for ServeChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Spawn the real `mad-orchestra serve` binary with the given extra flags,
 /// wait for `/health`, return the child and its base URL.
-fn spawn_serve(dir: &std::path::Path, extra: &[&str]) -> (std::process::Child, String) {
+fn spawn_serve(dir: &std::path::Path, extra: &[&str]) -> (ServeChild, String) {
     let addr = format!("127.0.0.1:{}", free_port());
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"));
     cmd.args(["serve", "--project"])
@@ -576,7 +599,7 @@ fn spawn_serve(dir: &std::path::Path, extra: &[&str]) -> (std::process::Child, S
             .send()
             .is_ok_and(|r| r.status().is_success())
         {
-            return (child, base);
+            return (ServeChild(child), base);
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }

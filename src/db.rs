@@ -102,6 +102,13 @@ pub struct ScoreFilter<'a> {
     pub role: Option<&'a str>,
     /// Exact iteration.
     pub iteration: Option<u32>,
+    /// Cumulative window: keep scores from this iteration onward
+    /// (`iteration >= since`).
+    pub since: Option<u32>,
+    /// Inclusive upper bound: keep scores up to this iteration
+    /// (`iteration <= until`). An inverted window (`since > until`) simply
+    /// matches nothing.
+    pub until: Option<u32>,
     /// Keep only the newest N matches.
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
@@ -228,6 +235,14 @@ fn score_conds(filter: &ScoreFilter<'_>) -> (Vec<String>, Vec<String>) {
     if let Some(iteration) = filter.iteration {
         conds.push("iteration = ?".to_string());
         params.push(iteration.to_string());
+    }
+    if let Some(since) = filter.since {
+        conds.push("iteration >= ?".to_string());
+        params.push(since.to_string());
+    }
+    if let Some(until) = filter.until {
+        conds.push("iteration <= ?".to_string());
+        params.push(until.to_string());
     }
     (conds, params)
 }
@@ -1182,6 +1197,41 @@ mod tests {
         assert_eq!(paged.len(), 1);
         assert_eq!(paged[0].role, "developer");
 
+        // Iteration window bounds: `since=2` keeps only the iteration-2
+        // score; `until=1` keeps the two iteration-1 scores; the bounds
+        // combine; an inverted window matches nothing.
+        let since2 = db
+            .query_scores(&ScoreFilter {
+                since: Some(2),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(since2.iter().map(|s| s.iteration).collect::<Vec<_>>(), [2]);
+        let until1 = db
+            .query_scores(&ScoreFilter {
+                until: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(until1.len(), 2);
+        let window = db
+            .query_scores(&ScoreFilter {
+                since: Some(1),
+                until: Some(1),
+                role: Some("manager"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(window.iter().map(|s| s.id).collect::<Vec<_>>(), [1]);
+        let inverted = db
+            .query_scores(&ScoreFilter {
+                since: Some(2),
+                until: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(inverted.is_empty());
+
         // Counts match the filters but ignore limit/offset.
         assert_eq!(db.count_scores(&ScoreFilter::default()).unwrap(), 3);
         assert_eq!(
@@ -1200,6 +1250,23 @@ mod tests {
             })
             .unwrap(),
             3
+        );
+        // Counts honor the iteration window like the listing does.
+        assert_eq!(
+            db.count_scores(&ScoreFilter {
+                since: Some(2),
+                ..Default::default()
+            })
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.count_scores(&ScoreFilter {
+                until: Some(1),
+                ..Default::default()
+            })
+            .unwrap(),
+            2
         );
     }
 

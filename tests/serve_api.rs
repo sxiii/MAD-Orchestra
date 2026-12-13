@@ -302,6 +302,30 @@ fn serve_serves_health_runs_notes_scores_over_http() {
     assert_eq!(scores[0]["role"], "developer");
     assert!((scores[0]["score"].as_f64().unwrap() - 0.75).abs() < f64::EPSILON);
 
+    // /scores?since=&until= bound the iteration window (the seeded score is
+    // iteration 1; an inverted window matches nothing).
+    let body: serde_json::Value = client
+        .get(format!("{base}/scores?since=1"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["scores"].as_array().unwrap().len(), 1);
+    let body: serde_json::Value = client
+        .get(format!("{base}/scores?until=0"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["scores"].as_array().unwrap().len(), 0);
+    let body: serde_json::Value = client
+        .get(format!("{base}/scores?since=2&until=1"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(body["scores"].as_array().unwrap().len(), 0);
+
     // /runs?since=1 keeps only iteration >= 1 (the developer run).
     let body: serde_json::Value = client
         .get(format!("{base}/runs?since=1"))

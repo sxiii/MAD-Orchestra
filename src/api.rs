@@ -215,6 +215,11 @@ pub struct ScoreQuery {
     pub role: Option<String>,
     /// Exact iteration.
     pub iteration: Option<u32>,
+    /// Cumulative window: scores from this iteration onward.
+    pub since: Option<u32>,
+    /// Inclusive upper bound: scores up to this iteration (pairs with `since`
+    /// for a range window; an inverted window matches nothing).
+    pub until: Option<u32>,
     /// Keep only the newest N matches.
     pub limit: Option<usize>,
     /// Skip the newest N matches before `limit` applies (pagination).
@@ -521,6 +526,8 @@ async fn scores(
     let filter = crate::db::ScoreFilter {
         role: q.role.as_deref(),
         iteration: q.iteration,
+        since: q.since,
+        until: q.until,
         limit: q.limit,
         offset: q.offset,
     };

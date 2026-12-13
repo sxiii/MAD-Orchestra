@@ -345,6 +345,9 @@ are listed at the bottom.
       `--since`, plus the matching `?until=` API params (`RunFilter`/
       `NoteFilter.until`, honored by `count_*`; inverted windows simply match
       nothing); db/cli/api tests (2026-12-13)
+- [x] `scores` listing `--since/--until` window filters + `?since=&until=`
+      API params (`ScoreFilter.since/until` honored by `count_scores`;
+      inverted windows simply match nothing); db/cli/api tests (2026-12-13)
 
 ## Deferred (by design)
 
@@ -430,3 +433,11 @@ are listed at the bottom.
   the `runs`/`notes` listings (currently only `--role`/`--iteration`)
 - [ ] `doctor` check: warn when `orchestra.db` (or its `-wal`/`-shm` files)
   is tracked by git in the workspace — machine state shouldn't be committed
+- [ ] `scores --search <substr>` — case-insensitive role-name substring
+  filter mirroring `notes --search` (`ScoreFilter.search` + `?search=`)
+- [ ] `doctor` check: warn when a chain role has an empty `variants/`
+  directory (a selected role with no prompt variants would fail at run time)
+- [ ] `serve` removes its `--port-file` on shutdown, so stale files don't
+  mislead automation after the process exits
+- [ ] `run --no-snapshot` — one-off override disabling `[snapshot]` git
+  commits for a single run (e.g. experimental iterations)

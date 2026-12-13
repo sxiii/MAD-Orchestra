@@ -49,7 +49,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?since=`, `?until=`, `?search=`, `?limit=`,
   `?offset=`, `?total=`; `/notes` accepts `?to=`, `?from=`, `?iteration=`,
   `?since=`, `?until=`, `?search=`, `?limit=`, `?offset=`, `?total=`; `/scores` accepts `?role=`,
-  `?iteration=`, `?limit=`, `?offset=` (same filter semantics as the
+  `?iteration=`, `?since=`, `?until=`, `?limit=`, `?offset=` (same filter semantics as the
   `runs`/`notes` CLI commands; `?total=true` adds the unpaginated match
   count as a `total` field, like the CLI `--total`);
   `/export` mirrors the CLI export JSON with `?role=`, `?iteration=`,
@@ -133,7 +133,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   emits a machine-readable array (or `--total`-wrapped object); `--tokens`
   appends per-run prompt/completion usage plus a total line.
 - **Score browsing** — `mad-orchestra scores` lists DB scores read-only,
-  filterable by `--role`, `--iteration`, and `--limit` (with `--offset` for
+  filterable by `--role`, `--iteration`, `--since`/`--until` (iteration
+  window), and `--limit` (with `--offset` for
   pagination); `--sort id|iteration|score` reorders the listing (newest
   first by default); `--json` emits a machine-readable array, or
   `{"total": N, "items": [...]}` with `--total` for paging consumers.

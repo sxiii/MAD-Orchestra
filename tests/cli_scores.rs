@@ -82,6 +82,47 @@ fn scores_respects_filters_and_pagination() {
 }
 
 #[test]
+fn scores_since_until_window_filters() {
+    let dir = scaffold();
+
+    // --since is the cumulative lower bound (only the iteration-2 score).
+    let stdout = scores_cmd(dir.path(), &["--json", "--since", "2"]);
+    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = scores.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["iteration"], 2);
+
+    // --until is the inclusive upper bound (the two iteration-1 scores).
+    let stdout = scores_cmd(dir.path(), &["--json", "--until", "1"]);
+    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = scores.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert!(arr.iter().all(|s| s["iteration"] == 1));
+
+    // The bounds combine with other filters.
+    let stdout = scores_cmd(
+        dir.path(),
+        &[
+            "--json", "--since", "1", "--until", "1", "--role", "manager",
+        ],
+    );
+    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = scores.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], 1);
+
+    // An inverted window simply matches nothing.
+    let stdout = scores_cmd(dir.path(), &["--json", "--since", "2", "--until", "1"]);
+    let scores: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(scores.as_array().unwrap().is_empty());
+
+    // --total counts the windowed matches, ignoring pagination.
+    let stdout = scores_cmd(dir.path(), &["--json", "--total", "--until", "1"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["total"], 2);
+}
+
+#[test]
 fn scores_json_total_wraps_page() {
     let dir = scaffold();
     let stdout = scores_cmd(dir.path(), &["--json", "--total", "--limit", "1"]);

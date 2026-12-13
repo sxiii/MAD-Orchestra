@@ -225,6 +225,13 @@ enum Command {
         /// Only scores from this iteration.
         #[arg(long)]
         iteration: Option<u32>,
+        /// Cumulative window: keep scores from this iteration onward.
+        #[arg(long)]
+        since: Option<u32>,
+        /// Inclusive upper bound: keep scores up to this iteration (`--since`
+        /// for a range window; an inverted window matches nothing).
+        #[arg(long)]
+        until: Option<u32>,
         /// Sort order for the listing (applied after `--limit`/`--offset`).
         #[arg(long, value_enum, default_value = "id")]
         sort: ScoreSort,
@@ -526,6 +533,8 @@ async fn run(cli: Cli) -> Result<()> {
             project,
             role,
             iteration,
+            since,
+            until,
             sort,
             limit,
             offset,
@@ -536,6 +545,8 @@ async fn run(cli: Cli) -> Result<()> {
             &ScoresArgs {
                 role: role.as_deref(),
                 iteration,
+                since,
+                until,
                 sort,
                 limit,
                 offset,
@@ -1311,6 +1322,8 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
 struct ScoresArgs<'a> {
     role: Option<&'a str>,
     iteration: Option<u32>,
+    since: Option<u32>,
+    until: Option<u32>,
     sort: ScoreSort,
     limit: Option<usize>,
     offset: Option<usize>,
@@ -1325,6 +1338,8 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
     let filter = ScoreFilter {
         role: args.role,
         iteration: args.iteration,
+        since: args.since,
+        until: args.until,
         limit: args.limit,
         offset: args.offset,
     };

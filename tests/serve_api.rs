@@ -824,3 +824,62 @@ fn serve_rejects_oversized_shutdown_timeout() {
         "error should name the flag: {stderr}"
     );
 }
+
+/// `serve --site` pointing at a missing (or index-less) directory warns at
+/// startup instead of silently 404ing every `/` request.
+#[test]
+fn serve_warns_on_unusable_site_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+    let missing_site = dir.path().join("no-such-site");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let base = format!("http://{addr}");
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"));
+    cmd.args(["serve", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .arg("--addr")
+        .arg(&addr)
+        .arg("--site")
+        .arg(&missing_site)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawning mad-orchestra serve");
+    let stderr = child.stderr.take().unwrap();
+
+    // A reader thread keeps a full copy of the log for the failure path.
+    let all = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let all_log = all.clone();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines() {
+            let line = line.unwrap_or_default();
+            if line.contains("--site") {
+                let _ = tx.send(line.clone());
+            }
+            all_log.lock().unwrap().push(line);
+        }
+    });
+    let warning = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .unwrap_or_else(|_| {
+            let log = all.lock().unwrap().join("\n");
+            panic!("no --site warning in log:\n{log}")
+        });
+    assert!(
+        warning.contains("does not exist"),
+        "warning should name the problem: {warning}"
+    );
+
+    // The server is still up, and `/` 404s as before — only the warning is
+    // new.
+    let client = reqwest::blocking::Client::new();
+    let res = client.get(format!("{base}/health")).send().unwrap();
+    assert!(res.status().is_success());
+    let res = client.get(format!("{base}/")).send().unwrap();
+    assert_eq!(res.status(), 404);
+
+    let _ = child.kill();
+    let _ = child.wait();
+}

@@ -1346,6 +1346,11 @@ pub async fn serve(
              /api control endpoints are unauthenticated"
         );
     }
+    if let Some(site) = site {
+        if let Some(msg) = site_dir_warning(site) {
+            tracing::warn!("{msg}");
+        }
+    }
     let state = Arc::new(ApiState {
         db: Mutex::new(db),
         project: Some(project.to_path_buf()),
@@ -1407,6 +1412,31 @@ fn bound_addr_message(requested: &str, bound: std::net::SocketAddr) -> String {
         format!("listening on {bound} (ephemeral port for --addr {requested})")
     } else {
         format!("listening on {bound}")
+    }
+}
+
+/// Warning for a `--site` directory that can't actually serve the UI:
+/// missing, not a directory, or missing its `index.html`. Without this, the
+/// misconfiguration is silent — every request to `/` just returns 404.
+fn site_dir_warning(site: &std::path::Path) -> Option<String> {
+    let build_hint = "build it with ui/build.sh, or omit --site to serve \
+                      the embedded page";
+    match std::fs::metadata(site) {
+        Err(_) => Some(format!(
+            "--site {} does not exist — GET / will return 404; {build_hint}",
+            site.display()
+        )),
+        Ok(md) if !md.is_dir() => Some(format!(
+            "--site {} is not a directory — GET / will return 404; \
+             {build_hint}",
+            site.display()
+        )),
+        Ok(_) if !site.join("index.html").is_file() => Some(format!(
+            "--site {} has no index.html — GET / will return 404; \
+             {build_hint}",
+            site.display()
+        )),
+        Ok(_) => None,
     }
 }
 
@@ -1503,6 +1533,33 @@ mod tests {
         assert!(!path.exists());
         // A missing file is not an error (best-effort cleanup).
         remove_port_file(&path);
+    }
+
+    #[test]
+    fn site_dir_warning_flags_unusable_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Missing directory: warned.
+        let missing = dir.path().join("nope");
+        let msg = site_dir_warning(&missing).expect("missing dir should warn");
+        assert!(msg.contains("does not exist"), "{msg}");
+        assert!(msg.contains("ui/build.sh"), "{msg}");
+
+        // A regular file is not a site directory.
+        let file = dir.path().join("file.txt");
+        std::fs::write(&file, "x").unwrap();
+        let msg = site_dir_warning(&file).expect("file should warn");
+        assert!(msg.contains("not a directory"), "{msg}");
+
+        // An existing directory without index.html still can't serve `/`.
+        let empty = dir.path().join("site");
+        std::fs::create_dir(&empty).unwrap();
+        let msg = site_dir_warning(&empty).expect("index-less dir should warn");
+        assert!(msg.contains("index.html"), "{msg}");
+
+        // A proper site directory is silent.
+        std::fs::write(empty.join("index.html"), "<html>").unwrap();
+        assert!(site_dir_warning(&empty).is_none());
     }
 
     #[test]

@@ -410,6 +410,11 @@ are listed at the bottom.
       fix hint, so `validate` gets it too; pure
       `placeholder_model_description` + doctor/validate tests
       (2026-12-13)
+- [x] `serve` warning when `--site <dir>` can't actually serve the UI — missing
+      dir, non-directory path, or a dir without `index.html` now logs a startup
+      warning with a fix hint instead of silently 404ing every `/` request
+      (pure `site_dir_warning` + unit test + subprocess test
+      `serve_warns_on_unusable_site_dir`) (2026-12-13)
 - [x] `doctor --engine-timeout <secs>` — configurable engine probe timeout
       (was a fixed 2s constant in `check_engine_reachability`); clap range
       1..=3600 validated at parse; new `doctor_with_engine_timeout` +
@@ -551,11 +556,26 @@ are listed at the bottom.
   dump (today only runs/notes/scores/token_totals are exported)
 - [ ] `mad-orchestra validate --json` should report the resolved project path
   (file vs directory input) so CI logs show what was actually checked
-- [ ] `serve` warning when `--site <dir>` points at a missing/empty directory
-  (it silently falls back to the embedded page)
 - [ ] README exit-code table — one place documenting which commands exit
   non-zero and when (`--strict` gating, doctor errors, db corruption)
 - [ ] `doctor` check: warn when `chain.iterations` is 0 (the run would
   complete doing no work at all — likely a typo)
 - [ ] `run --print-config` — dump the fully resolved config (env overrides
   applied) as TOML, for debugging monorepo/env-override setups
+
+- [ ] `doctor` check: warn when the config pins a `root` path that doesn't
+  exist (db/workspace lookups would silently create dirs somewhere surprising)
+- [ ] `export --schema-only` — dump just the `schema_version`/table-shape info
+  for cheap db compatibility probes
+- [ ] `notes --since-unread`-style marker — track the newest note id in state
+  so callers can poll only new notes without remembering the last id
+- [ ] `run --print-notes` — print the notes that would be injected per stage
+  during `--dry-run`, to sanity-check note routing without engine calls
+- [ ] API `HEAD` support on `/health` for lightweight liveness probes in load
+  balancers that dislike GET bodies
+- [ ] `db prune` guard: refuse to prune below the iteration recorded in the
+  `state` table's `iteration` key without an explicit `--force` (protects the
+  current run's anchor)
+- [ ] UI: keyboard shortcut hints (/? for a help overlay) in the dashboard
+- [ ] `serve` startup info line listing which read endpoints are enabled when
+  `--read-only` lands, so operators see the mode without guessing

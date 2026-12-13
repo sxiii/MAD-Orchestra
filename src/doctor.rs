@@ -127,6 +127,21 @@ pub fn doctor(project: &Path, check_engine: bool) -> Result<Vec<Check>> {
                     )),
                 );
             }
+            let blank = chain_roles_with_blank_agent_md(&cfg, &agents_dir);
+            if !blank.is_empty() {
+                checks.push(
+                    Check::warn(format!(
+                        "chain roles with an empty AGENT.md (blank role \
+                         description): {}",
+                        blank.join(", ")
+                    ))
+                    .with_fix(format!(
+                        "write a role description into agents/<role>/AGENT.md \
+                         for each of [{}]",
+                        blank.join(", ")
+                    )),
+                );
+            }
         }
         Err(e) => checks.push(Check::error(format!("agents/: {e:#}"))),
     }
@@ -299,6 +314,29 @@ fn chain_roles_without_variants(cfg: &ProjectConfig, agents_dir: &Path) -> Vec<S
                 })
                 .unwrap_or(false);
             if !has_variant {
+                out.push(role);
+            }
+        }
+    }
+    out
+}
+
+/// Chain roles whose `AGENT.md` exists but is empty or whitespace-only —
+/// the role would run with a blank description, so it is worth flagging;
+/// roles with no agent dir are covered by [`AgentStore::unknown_stage_roles`],
+/// and a missing AGENT.md fails the `AgentStore::load` check as an error.
+fn chain_roles_with_blank_agent_md(cfg: &ProjectConfig, agents_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for stage in cfg.chain.stages() {
+        for role in stage.roles() {
+            if out.contains(&role) {
+                continue;
+            }
+            let path = agents_dir.join(&role).join("AGENT.md");
+            let blank = std::fs::read_to_string(&path)
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(false); // unreadable/missing → reported elsewhere
+            if blank {
                 out.push(role);
             }
         }
@@ -559,6 +597,74 @@ stages = ["manager"]
         // ghost belongs to the unknown-role warning, not this one.
         assert!(empty.message.contains("manager"), "{empty:?}");
         assert!(!empty.message.contains("ghost"), "{empty:?}");
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.message.contains("ghost") && c.severity == Severity::Warn),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn empty_agent_md_warns_with_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        // agents/manager exists with an empty AGENT.md.
+        std::fs::create_dir_all(dir.path().join("agents/manager")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "   \n\t\n").unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\"]\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let c = checks
+            .iter()
+            .find(|c| c.message.contains("empty AGENT.md"))
+            .expect("blank-AGENT.md warning");
+        assert_eq!(c.severity, Severity::Warn);
+        assert!(c.message.contains("manager"), "{c:?}");
+        assert!(
+            c.fix
+                .as_deref()
+                .is_some_and(|f| f.contains("agents/<role>/AGENT.md")),
+            "{c:?}"
+        );
+        // Still not an error — the store loads an empty description fine.
+        assert!(!checks.iter().any(|c| c.severity == Severity::Error));
+    }
+
+    #[test]
+    fn nonempty_agent_md_is_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None); // AGENT.md has content
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.message.contains("empty AGENT.md")),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn blank_agent_md_of_unknown_role_is_not_double_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        // manager's AGENT.md is blank; ghost has no agent dir at all.
+        std::fs::create_dir_all(dir.path().join("agents/manager")).unwrap();
+        std::fs::write(dir.path().join("agents/manager/AGENT.md"), "").unwrap();
+        std::fs::write(
+            dir.path().join("project.toml"),
+            "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+             [chain]\nstages = [\"manager\", \"ghost\"]\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let blank = checks
+            .iter()
+            .find(|c| c.message.contains("empty AGENT.md"))
+            .expect("blank-AGENT.md warning");
+        // ghost belongs to the unknown-role warning, not this one.
+        assert!(blank.message.contains("manager"), "{blank:?}");
+        assert!(!blank.message.contains("ghost"), "{blank:?}");
         assert!(
             checks
                 .iter()

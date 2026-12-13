@@ -368,6 +368,13 @@ are listed at the bottom.
   left to the unknown-role warning); doctor unit tests
   `empty_variants_dir_warns_with_hint`, `role_with_variant_files_is_silent`,
   `missing_variants_dir_and_unknown_roles_do_not_double_report` (2026-12-13)
+- [x] `doctor` check: warn when an `AGENT.md` is empty or whitespace-only
+  (the role would run with a blank description; `chain_roles_with_blank_agent_md`
+  in doctor.rs, warning carries a fix hint, unknown roles and a missing
+  AGENT.md are left to the unknown-role/load checks to avoid double
+  reporting); doctor unit tests `empty_agent_md_warns_with_hint`,
+  `nonempty_agent_md_is_silent`,
+  `blank_agent_md_of_unknown_role_is_not_double_reported` (2026-12-13)
 
 ## Deferred (by design)
 
@@ -478,3 +485,15 @@ are listed at the bottom.
 - [ ] `serve --allowed-origin-check` style startup warning when the UI site
   is served but no token is set and the bind is non-loopback (surfaced more
   loudly than the current single warn line)
+- [ ] `runs --tokens-gt`/`--tokens-lt` SQL-side bounds on the token totals,
+  complementing `--sort tokens` for outlier hunting
+- [ ] `export --min-iteration`/alias clarity doc note — `--since` is
+  inclusive; a short README line so users don't guess off-by-one
+- [ ] `doctor` check: warn when a variant `.md` file is empty or
+  whitespace-only (mirror of the AGENT.md blank check, for variants/)
+- [ ] `serve --shutdown-timeout <secs>` — configurable cap for the SIGINT
+  run-drain wait (currently a fixed 30s) instead of a constant
+- [ ] `notes --from <agent>` — filter the note listing by author/source
+  field, mirroring `--to` (needs a check whether notes carry a source)
+- [ ] Integration test: `run --stop-on-error` actually halts the chain
+  after a failing stage (only unit-level coverage today)

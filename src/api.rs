@@ -1245,12 +1245,15 @@ pub fn resolve_ui_token(token_file: Option<&std::path::Path>) -> Result<Option<S
 /// project.toml path; the db is resolved from it (best-effort: a broken
 /// config still serves, falling back to the db next to the project file).
 /// The `/api/*` control endpoints are gated by `MAD_UI_TOKEN` (non-empty)
-/// or `token_file` (`--token-file`), which takes precedence.
+/// or `token_file` (`--token-file`), which takes precedence. When
+/// `port_file` is set, the actually-bound port is written to it after
+/// binding (for `--addr ...:0` automation without scraping the log).
 pub async fn serve(
     project: &std::path::Path,
     addr: &str,
     site: Option<&std::path::Path>,
     token_file: Option<&std::path::Path>,
+    port_file: Option<&std::path::Path>,
 ) -> Result<()> {
     let dir = project
         .parent()
@@ -1296,6 +1299,10 @@ pub async fn serve(
         .with_context(|| format!("binding {addr}"))?;
     let bound = listener.local_addr().context("reading bound address")?;
     tracing::info!("{}", bound_addr_message(addr, bound));
+    if let Some(path) = port_file {
+        write_port_file(path, bound)?;
+        tracing::info!("wrote bound port {} to {}", bound.port(), path.display());
+    }
     let shutdown_state = state.clone();
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async move {
@@ -1329,6 +1336,14 @@ fn bound_addr_message(requested: &str, bound: std::net::SocketAddr) -> String {
     }
 }
 
+/// Write the bound port (decimal, trailing newline) to `path`, replacing
+/// any previous contents. Called right after binding so automation can read
+/// the kernel-assigned port without parsing the log stream.
+fn write_port_file(path: &std::path::Path, bound: std::net::SocketAddr) -> Result<()> {
+    std::fs::write(path, format!("{}\n", bound.port()))
+        .with_context(|| format!("writing port file {}", path.display()))
+}
+
 /// True when a bind address targets loopback only.
 fn is_loopback_addr(addr: &str) -> bool {
     let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr);
@@ -1349,6 +1364,21 @@ mod tests {
         // An explicit port keeps the plain message.
         let msg = bound_addr_message("127.0.0.1:7878", bound);
         assert_eq!(msg, "listening on 127.0.0.1:43211");
+    }
+
+    #[test]
+    fn write_port_file_records_bound_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("port");
+        let bound: std::net::SocketAddr = "127.0.0.1:43211".parse().unwrap();
+        write_port_file(&path, bound).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "43211\n");
+        // Overwrites a stale file rather than appending.
+        std::fs::write(&path, "12345\n").unwrap();
+        write_port_file(&path, bound).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "43211\n");
+        // Unwritable location is a hard error.
+        assert!(write_port_file(&dir.path().join("no/such/dir/port"), bound).is_err());
     }
 
     #[test]

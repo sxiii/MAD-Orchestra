@@ -90,7 +90,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and
   `?token=` for EventSource, compared in constant time) when set; a
   non-loopback bind without a token warns. `serve --json-logs` switches the
   control-plane logs (including the per-request log) to structured JSON,
-  parity with `run --json-logs`.
+  parity with `run --json-logs`. `serve --port-file <path>` writes the
+  actually-bound port to a file after binding — the robust way to discover
+  the kernel-assigned port for `--addr ...:0` automation.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration), a `schema_version` stamp from the db's `schema_meta` table, a

@@ -66,7 +66,7 @@ fn serve_control_api_over_http() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, None, None)
+        api::serve(&project, &addr, None, None, None)
             .await
             .expect("api::serve");
     });
@@ -150,7 +150,7 @@ fn serve_serves_built_site_at_root() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, Some(site.path()), None)
+        api::serve(&project, &addr, Some(site.path()), None, None)
             .await
             .expect("api::serve");
     });
@@ -187,7 +187,7 @@ fn serve_serves_health_runs_notes_scores_over_http() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, None, None)
+        api::serve(&project, &addr, None, None, None)
             .await
             .expect("api::serve");
     });
@@ -349,7 +349,7 @@ fn serve_token_file_gates_api() {
         .unwrap();
     let base = format!("http://{addr}");
     rt.spawn(async move {
-        api::serve(&project, &addr, None, Some(token_file.as_path()))
+        api::serve(&project, &addr, None, Some(token_file.as_path()), None)
             .await
             .expect("api::serve");
     });
@@ -496,6 +496,67 @@ fn serve_port_zero_logs_bound_port() {
 
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// `serve --port-file <path>` writes the actually-bound port (decimal +
+/// newline) right after binding — the robust way for automation to find the
+/// kernel-assigned port with `--addr 127.0.0.1:0`, no log scraping needed.
+#[test]
+fn serve_port_file_records_bound_port() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    seeded_db(dir.path());
+    let port_path = dir.path().join("bound.port");
+
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"));
+    cmd.args(["serve", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .arg("--addr")
+        .arg("127.0.0.1:0")
+        .arg("--port-file")
+        .arg(&port_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawning mad-orchestra serve");
+
+    // Wait for the port file to appear (the server writes it right after
+    // binding, before accepting connections).
+    let contents = loop {
+        match std::fs::read_to_string(&port_path) {
+            Ok(c) => break c,
+            Err(_) => {
+                if let Ok(Some(_)) = child.try_wait() {
+                    let _ = child.wait();
+                    panic!("serve exited before writing the port file");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+    };
+    let port: u16 = contents
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("port file is not a plain port: {contents:?}"));
+    assert_ne!(port, 0, "kernel did not assign an ephemeral port");
+
+    // The recorded port really serves /health.
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::blocking::Client::new();
+    let mut ready = false;
+    for _ in 0..200 {
+        if client
+            .get(format!("{base}/health"))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+        {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(ready, "server not reachable on {base}");
 }
 
 /// `serve --json-logs` emits structured JSON log lines (including the

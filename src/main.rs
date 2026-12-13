@@ -372,6 +372,11 @@ enum Command {
         /// the human-readable format — parity with `run --json-logs`.
         #[arg(long)]
         json_logs: bool,
+        /// Write the actually-bound port to this file after binding — a
+        /// robust way to discover the kernel-assigned port when `--addr`
+        /// requests port 0, without scraping the log stream.
+        #[arg(long)]
+        port_file: Option<PathBuf>,
     },
     /// Print a shell completion script (install it per your shell's docs).
     Completions {
@@ -572,9 +577,17 @@ async fn run(cli: Cli) -> Result<()> {
             addr,
             site,
             token_file,
+            port_file,
             ..
         } => {
-            mad_orchestra::api::serve(&project, &addr, site.as_deref(), token_file.as_deref()).await
+            mad_orchestra::api::serve(
+                &project,
+                &addr,
+                site.as_deref(),
+                token_file.as_deref(),
+                port_file.as_deref(),
+            )
+            .await
         }
         Command::Completions { shell } => cmd_completions(shell),
     }

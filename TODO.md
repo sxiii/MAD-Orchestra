@@ -330,6 +330,11 @@ are listed at the bottom.
       the kernel-assigned port; pure `bound_addr_message` helper (unit
       test) + subprocess test `serve_port_zero_logs_bound_port` that
       parses the log line and queries `/health` on it (2026-12-13)
+- [x] `serve --port-file <path>` — write the bound port to a file on startup
+      (robust alternative to scraping the `listening on` log line for
+      `--addr 127.0.0.1:0` automation); hard error on unwritable path, pure
+      `write_port_file` unit test + subprocess test
+      `serve_port_file_records_bound_port` (2026-12-13)
 
 ## Deferred (by design)
 
@@ -387,6 +392,12 @@ are listed at the bottom.
   a separately-hosted UI can call the API without a proxy
 - [ ] `serve --read-only` — disable the `/api/*` write endpoints (run/config/
       agents/notes/maintenance/reset) for monitor-only deployments
+- [ ] `[model] timeout_secs` — configurable engine request timeout per project
+      instead of the client default, surfaced by `doctor` in the resolved view
+- [ ] `serve --log-file <path>` — also write logs to a file, for deployments
+      without journald
+- [ ] `export --until <n>` — iteration upper bound complementing `--since`
+      (range dumps: `--since a --until b`)
 - [ ] `run --stage-timeout <secs>` — per-stage timeout so one hung agent
       doesn't stall the whole chain
 - [ ] API `?sort=` param parity for `/runs`, `/notes`, `/scores` — same
@@ -401,6 +412,4 @@ are listed at the bottom.
       `n` consecutive stages (crash-loop guard beyond `--stop-on-error`)
 - [ ] `doctor` disk-space check — warn when the db directory has less free
       space than a rough run-size estimate (WAL growth headroom)
-- [ ] `serve --port-file <path>` — write the bound port to a file on startup
-      (robust alternative to scraping the `listening on` log line for
-      `--addr 127.0.0.1:0` automation)
+

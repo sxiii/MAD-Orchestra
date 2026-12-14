@@ -6,6 +6,27 @@ are listed at the bottom.
 
 ## Done (2026-12-14)
 
+- [x] `db prune` stale-anchor reset — a prune that deletes the anchored
+      iteration (`anchor < cutoff`) now clears the `state` `iteration` key
+      instead of leaving a stale anchor to guard/misreport the next prune
+      (a cutoff at or below the anchor keeps it); new `Db::clear_state_key`
+      (exact match); `--json` reports `state_reset`; tests
+      `clear_state_key_removes_only_the_exact_key` + extended
+      `prune_below_state_anchor_requires_force`
+- [x] `run --only-iteration <n>` — execute exactly one iteration (re-run
+      debugging) without rewinding/replaying the chain; `>= 1` enforced,
+      beyond-chain values warn; `Pipeline::with_only_iteration`; report
+      counts executed iterations (1, not n); tests
+      `only_iteration_runs_just_that_iteration`,
+      `tests/cli_only_iteration.rs`
+- [x] `show --compare` docs — `docs/cli.md` section with flags and the
+      `--json` shape; `docs/features.md` mentions for compare and
+      `--only-iteration`
+- [x] Fix: plain `show` (no `--compare`) regressed in 8dc3c5d — the
+      dispatch bailed on `compare.len() != 2` even when `--compare` was
+      absent, breaking every non-compare `show` invocation; now `None` /
+      pair / error; regression tests `plain_show_works_without_compare` +
+      three-iteration rejection
 - [x] `show --compare <ITER_A> <ITER_B>` — side-by-side digest of two
       iterations (run counts/failures, optional token totals, note counts,
       per-role score deltas, per-role ok/FAIL/absent status); `--json` emits
@@ -903,8 +924,7 @@ are listed at the bottom.
       (observed 2026-12-14)
 - [ ] UI: maintenance "dry-run preview" button for `POST /api/db/maintenance`
       (`"dry_run": true` is implemented API-side; the UI preview is missing)
-- [ ] `show --compare` note in `docs/cli.md` with the JSON shape of the
-      `--json` output
+
 
 - [ ] UI: `error_kind` badge on failed runs in the runs browser
 
@@ -915,11 +935,12 @@ are listed at the bottom.
 - [ ] API `GET /api/config/schema` — JSON schema of project.toml so the UI
       config editor can validate client-side
 
-- [ ] `run --only-iteration <n>` — re-run a single iteration for debugging
-      without rewinding the chain
 
-- [ ] `db prune --force` below the anchor could reset the `state` table's
-      `iteration` key (the anchor survives prunes and guards the next one)
+
+- [ ] Revisit the `db prune` anchor guard direction: it refuses
+      `cutoff <= anchor` but allows `cutoff > anchor`, which deletes the
+      anchored iteration itself (now papered over by the stale-anchor
+      reset); decide whether the guard should protect the other side
 - [ ] `POST /api/run` with `"dry_run": true` — return the resolved plan as
       JSON without starting; a UI "preview" button beside Start
 - [ ] `doctor` check for stale db locks/WAL left behind by a crashed process
@@ -961,8 +982,6 @@ are listed at the bottom.
   bound abuse on exposed binds
   after a failing stage (only unit-level coverage today)
 
-- [ ] `notes --since-unread`-style marker — track the newest note id in state
-  so callers can poll only new notes without remembering the last id
 - [ ] UI: keyboard shortcut hints (/? for a help overlay) in the dashboard
 - [ ] `serve` startup info line listing which read endpoints are enabled when
   `--read-only` lands, so operators see the mode without guessing
@@ -989,3 +1008,11 @@ are listed at the bottom.
 - [ ] `serve --tls-cert <path>`/`--tls-key <path>` — native TLS so exposed
       binds don't need a reverse proxy for the token to travel encrypted
 
+- [ ] Run `cargo test` before every commit: the plain-`show` regression
+      (8dc3c5d) and the stale-anchor prune both shipped without a full-suite
+      pass; a pre-commit hook or CI job would catch both
+- [ ] Concurrent-session guard (see idea above) is now urgent: a parallel
+      agent session committed another session's half-done work mid-edit
+      (abfe50a) and left the tree uncompilable — a lockfile alone is not
+      enough; the committing session should verify `cargo test` passes on
+      its staged tree

@@ -4,6 +4,28 @@ Remaining work for MAD-Orchestra. Everything from the original list is done
 except the explicitly-deferred IaC layer; new items discovered along the way
 are listed at the bottom.
 
+## Done (2026-12-14)
+
+- [x] `doctor --json` per-check `id` field — every `Check` now carries a
+      stable dotted-slug id (`config.parse`, `db.open`, `engine.reachability`,
+      `lint.*`, …) required at construction, so CI dashboards can track
+      individual checks across versions instead of matching on message text;
+      tests `json_report_checks_carry_stable_ids` + existing doctor suite
+- [x] API `?sort=` param parity — `/runs?sort=id|tokens|role`,
+      `/notes?sort=id|iteration|to`, `/scores?sort=id|iteration|score`; the
+      sort enums and `sort_runs`/`sort_notes`/`sort_scores` helpers moved
+      into `db.rs` and are shared by the CLI `--sort` flags and the API
+      (applied after limit/offset, like the CLI; unknown slugs → 400); tests
+      `sort_runs_reorders_by_tokens_and_role`,
+      `sort_notes_and_scores_cover_every_ordering`,
+      `runs_endpoint_sort_param`, `notes_and_scores_sort_and_fields`
+- [x] `/runs`/`/notes`/`/scores` `?fields=` projection — trim list payloads
+      per item (`?fields=id,iteration,role`); `parse_field_projection` moved
+      to `db.rs` (shared with the CLI export flags), new
+      `project_json_fields`; unknown fields → 400 with the valid set named;
+      tests `field_projection_parses_and_projects`,
+      `runs_endpoint_fields_projection`, `notes_and_scores_sort_and_fields`
+
 ## Done (2026-12-13)
 
 - [x] `export --markdown` — human-readable full-export digest

@@ -57,11 +57,15 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
 - **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores`, and
   `/export` over Axum, with every request logged (method, path, status).
   `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?ever_failed=`, `?since=`, `?until=`, `?search=`, `?limit=`,
-  `?offset=`, `?total=`; `/notes` accepts `?to=`, `?from=`, `?iteration=`,
-  `?since=`, `?until=`, `?search=`, `?limit=`, `?offset=`, `?total=`; `/scores` accepts `?role=`,
-  `?iteration=`, `?since=`, `?until=`, `?search=`, `?min=`, `?max=`, `?limit=`, `?offset=` (same filter semantics as the
+  `?offset=`, `?total=`, `?sort=id|tokens|role`, `?fields=<csv>`; `/notes` accepts `?to=`, `?from=`, `?iteration=`,
+  `?since=`, `?until=`, `?search=`, `?limit=`, `?offset=`, `?total=`, `?sort=id|iteration|to`, `?fields=<csv>`; `/scores` accepts `?role=`,
+  `?iteration=`, `?since=`, `?until=`, `?search=`, `?min=`, `?max=`, `?limit=`, `?offset=`, `?sort=id|iteration|score`, `?fields=<csv>` (same filter semantics as the
   `runs`/`notes` CLI commands; `?total=true` adds the unpaginated match
-  count as a `total` field, like the CLI `--total`; `/runs`, `/notes`, and
+  count as a `total` field, like the CLI `--total`; `?sort=` mirrors the
+  CLI `--sort` enums and is applied after limit/offset — unknown slugs are
+  a 400; `?fields=` keeps only the named item keys per row, e.g.
+  `?fields=id,iteration,role`, with unknown fields rejected as 400;
+  `/runs`, `/notes`, and
   `/scores` also answer `HEAD` as body-less liveness probes);
   `/export` mirrors the CLI export JSON with `?role=`, `?iteration=`,
   `?since=`, `?until=`, plus the section filters `?tokens_only=`, `?notes_only=`, and
@@ -254,7 +258,10 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   `mad-orchestra validate`
   (config-only) print actionable `hint:` fix suggestions per warning, and
   support `--json` (machine-readable report for CI dashboards, carrying the
-  resolved `project` path so logs show exactly what was checked) and
+  resolved `project` path so logs show exactly what was checked, and a
+  stable dotted-slug `id` per check — `config.parse`, `db.open`,
+  `engine.reachability`, … — so dashboards can track individual checks
+  across versions without matching on message text) and
   `--strict` (warnings fail the check — CI gating). `doctor
   --engine-timeout <secs>` adjusts the engine probe budget (default 2,
   max 3600) for slow or remote engines. `doctor --no-db` skips every

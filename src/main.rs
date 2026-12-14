@@ -3699,7 +3699,8 @@ mod tests {
             ("critic".to_string(), 0.4),
         ];
         // Scores exactly at the threshold pass (the gate is `<`).
-        assert!(min_score_violations(&latest, 0.82).is_empty());
+        let at_threshold = vec![("manager".to_string(), 0.9), ("scorer".to_string(), 0.82)];
+        assert!(min_score_violations(&at_threshold, 0.82).is_empty());
         let violations = min_score_violations(&latest, 0.85);
         assert_eq!(violations.len(), 2);
         assert_eq!(violations[0], ("scorer".to_string(), 0.82));

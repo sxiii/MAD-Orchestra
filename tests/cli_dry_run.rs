@@ -606,7 +606,10 @@ fn print_notes_lists_stored_notes_per_chain_role() {
     let manager_section = stdout
         .split("  manager:")
         .nth(1)
-        .expect("manager section present");
+        .expect("manager section present")
+        .split("\n  tester:")
+        .next()
+        .unwrap();
     assert!(
         manager_section.contains("all hands") && !manager_section.contains("watch the"),
         "manager should see only the broadcast: {manager_section}"

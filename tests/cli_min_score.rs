@@ -105,8 +105,10 @@ fn min_score_gate_fails_and_passes_on_score_threshold() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("min-score gate"), "{stderr}");
     assert!(stderr.contains("scorer"), "{stderr}");
-    // The run itself still completed (the gate runs after commit).
-    assert!(stderr.contains("done:"), "{stderr}");
+    // The run itself still completed (the gate runs after commit); the
+    // human-readable summary goes to stdout unless `--json-summary -` is set.
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("done:"), "{stdout}");
 
     // A 0.5 threshold passes with the normal zero exit.
     let out = harness.run_with(&["--min-score", "0.5"]);
@@ -132,7 +134,7 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
         if entry.path().is_dir() {
             copy_dir(&entry.path(), &target);
         } else {
-            std::fs::copy(from, &target).unwrap();
+            std::fs::copy(&entry.path(), &target).unwrap();
         }
     }
 }

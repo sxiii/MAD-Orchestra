@@ -285,6 +285,10 @@ enum Command {
         /// (SQL-side, strictly less); pairs with `--tokens-gt` for a range.
         #[arg(long, value_name = "N")]
         tokens_lt: Option<u64>,
+        /// Keep only runs recorded at least this many wall-clock minutes
+        /// ago (SQL-side age gate; rows without a timestamp are dropped).
+        #[arg(long, value_name = "MINUTES")]
+        older_than: Option<u64>,
         /// Keep only the newest N matches.
         #[arg(long)]
         limit: Option<usize>,
@@ -854,6 +858,7 @@ async fn run(cli: Cli) -> Result<()> {
             error_kind,
             tokens_gt,
             tokens_lt,
+            older_than,
             limit,
             offset,
             json,
@@ -876,6 +881,7 @@ async fn run(cli: Cli) -> Result<()> {
                 error_kind: error_kind.as_deref(),
                 tokens_gt,
                 tokens_lt,
+                older_than,
                 limit,
                 offset,
                 json,
@@ -2220,6 +2226,7 @@ struct RunsArgs<'a> {
     error_kind: Option<&'a str>,
     tokens_gt: Option<u64>,
     tokens_lt: Option<u64>,
+    older_than: Option<u64>,
     limit: Option<usize>,
     offset: Option<usize>,
     json: bool,
@@ -2252,6 +2259,7 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
         error_kind: args.error_kind,
         tokens_gt: args.tokens_gt,
         tokens_lt: args.tokens_lt,
+        older_than: args.older_than,
         limit: args.limit,
         offset: args.offset,
     };

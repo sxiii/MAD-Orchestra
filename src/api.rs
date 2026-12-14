@@ -247,6 +247,9 @@ pub struct RunQuery {
     /// Keep only runs whose total token usage is below this bound (strictly
     /// less; mirrors the CLI `runs --tokens-lt`).
     pub tokens_lt: Option<u64>,
+    /// Keep only runs recorded at least this many wall-clock minutes ago
+    /// (mirrors the CLI `runs --older-than`).
+    pub older_than: Option<u64>,
     /// Listing sort order (mirrors the CLI `runs --sort`): `id` (default,
     /// newest first), `tokens`, or `role`. Applied after limit/offset.
     pub sort: Option<crate::db::RunSort>,
@@ -715,6 +718,7 @@ async fn runs(
         error_kind: q.error_kind.as_deref(),
         tokens_gt: q.tokens_gt,
         tokens_lt: q.tokens_lt,
+        older_than: q.older_than,
     };
     let mut runs = state
         .db

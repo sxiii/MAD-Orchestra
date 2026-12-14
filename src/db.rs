@@ -31,6 +31,9 @@ pub struct Run {
     pub error: Option<String>,
     pub prompt_tokens: Option<u32>,
     pub completion_tokens: Option<u32>,
+    /// Unix seconds when the run was recorded (`NULL` on rows written before
+    /// schema v2); backs the wall-clock age filters (`runs --older-than`).
+    pub started_ts: Option<i64>,
 }
 
 /// Stable failure-mode slug for a run record (`runs --json` / `/runs`
@@ -216,6 +219,10 @@ pub struct RunFilter<'a> {
     /// `timeout`/`output`/`engine` (failure modes only; SQL-side, so
     /// `--limit` applies after the filter).
     pub error_kind: Option<&'a str>,
+    /// Keep only runs recorded at least this many wall-clock minutes ago
+    /// (`started_ts <= now - minutes*60`); rows without a timestamp (pre-v2)
+    /// are dropped.
+    pub older_than: Option<u64>,
 }
 
 /// WHERE-clause builder shared by [`Db::query_runs`] and
@@ -291,6 +298,15 @@ fn run_conds(filter: &RunFilter<'_>) -> (Vec<String>, Vec<String>) {
             _ => "1=0".to_string(),
         };
         conds.push(cond);
+    }
+    if let Some(mins) = filter.older_than {
+        // Wall-clock age gate: SQLite's strftime('%s','now') is plain UTC
+        // epoch seconds, directly comparable to the stored `started_ts`.
+        conds.push(
+            "started_ts IS NOT NULL AND started_ts <= CAST(strftime('%s','now') AS INTEGER) - CAST(? AS INTEGER) * 60"
+                .to_string(),
+        );
+        params.push(mins.to_string());
     }
     (conds, params)
 }
@@ -549,7 +565,7 @@ pub fn project_json_fields(
 /// carrying a different version were written by another mad-orchestra build;
 /// `doctor` warns on the mismatch (future migrations will read the stamp and
 /// upgrade step by step).
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Persisted pipeline state (skip flags, iteration markers, digests).
 #[derive(Debug)]
@@ -597,7 +613,8 @@ impl Db {
                  summary TEXT NOT NULL DEFAULT '',
                  error TEXT,
                  prompt_tokens INTEGER,
-                 completion_tokens INTEGER
+                 completion_tokens INTEGER,
+                 started_ts INTEGER
              );
              CREATE INDEX IF NOT EXISTS idx_runs_iter ON runs(iteration, stage);
              CREATE TABLE IF NOT EXISTS notes (
@@ -623,13 +640,44 @@ impl Db {
                  value TEXT NOT NULL
              );",
         )?;
-        // Schema versioning: stamp the current version; future migrations
-        // read this and upgrade step by step. `INSERT OR IGNORE` keeps an
+        // Schema versioning: stamp the current version; migrations below
+        // upgrade older stamps step by step. `INSERT OR IGNORE` keeps an
         // existing stamp (even a drifted one) so doctor can flag the mismatch.
         self.conn.execute(
             "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('version', ?1)",
             [SCHEMA_VERSION.to_string()],
         )?;
+        self.migrate_from_v1()?;
+        Ok(())
+    }
+
+    /// v1 -> v2: add `runs.started_ts` (unix seconds, wall-clock age of each
+    /// run row) and move the version stamp forward. Idempotent: the column
+    /// probe makes it a no-op on v2+ databases, and a stamp *ahead* of this
+    /// build (a db written by a newer version) is left untouched so doctor
+    /// can still flag the mismatch.
+    fn migrate_from_v1(&self) -> Result<()> {
+        let version = self.schema_version()?;
+        if version == 0 || version > SCHEMA_VERSION {
+            return Ok(());
+        }
+        let has_col: bool = self
+            .conn
+            .prepare_cached("SELECT 1 FROM pragma_table_info('runs') WHERE name = 'started_ts'")
+            .context("preparing column probe")?
+            .exists([])
+            .context("probing runs.started_ts")?;
+        if !has_col {
+            self.conn
+                .execute_batch("ALTER TABLE runs ADD COLUMN started_ts INTEGER")
+                .context("migrating runs.started_ts")?;
+        }
+        self.conn
+            .execute(
+                "UPDATE schema_meta SET value = ?1 WHERE key = 'version'",
+                [SCHEMA_VERSION.to_string()],
+            )
+            .context("stamping schema version")?;
         Ok(())
     }
 
@@ -650,8 +698,8 @@ impl Db {
         self.conn
             .execute(
                 "INSERT INTO runs (iteration, stage, role, variant, ok, summary, error,
-                                   prompt_tokens, completion_tokens)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                   prompt_tokens, completion_tokens, started_ts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, strftime('%s','now'))",
                 rusqlite::params![
                     iteration,
                     stage,
@@ -980,7 +1028,7 @@ impl Db {
             .conn
             .prepare_cached(
                 "SELECT id, iteration, stage, role, variant, ok, summary, error,
-                                    prompt_tokens, completion_tokens
+                                    prompt_tokens, completion_tokens, started_ts
                              FROM runs ORDER BY id DESC",
             )
             .context("preparing all_runs")?;
@@ -997,6 +1045,7 @@ impl Db {
                     error: r.get(7)?,
                     prompt_tokens: r.get(8)?,
                     completion_tokens: r.get(9)?,
+                    started_ts: r.get(10)?,
                 })
             })?
             .filter_map(Result::ok)
@@ -1010,7 +1059,7 @@ impl Db {
             .conn
             .prepare_cached(
                 "SELECT id, iteration, stage, role, variant, ok, summary, error,
-                                prompt_tokens, completion_tokens
+                                prompt_tokens, completion_tokens, started_ts
                          FROM runs WHERE id = ?",
             )
             .context("preparing run_by_id")?;
@@ -1026,6 +1075,7 @@ impl Db {
                 error: r.get(7)?,
                 prompt_tokens: r.get(8)?,
                 completion_tokens: r.get(9)?,
+                started_ts: r.get(10)?,
             })
         })
         .optional()
@@ -1070,7 +1120,7 @@ impl Db {
         let page = page_clause(filter.limit, filter.offset);
         let sql = format!(
             "SELECT id, iteration, stage, role, variant, ok, summary, error,
-                            prompt_tokens, completion_tokens
+                            prompt_tokens, completion_tokens, started_ts
                      FROM runs WHERE {} ORDER BY id DESC{}",
             conds.join(" AND "),
             page.as_deref().map(|c| format!(" {c}")).unwrap_or_default()
@@ -1093,6 +1143,7 @@ impl Db {
                     error: r.get(7)?,
                     prompt_tokens: r.get(8)?,
                     completion_tokens: r.get(9)?,
+                    started_ts: r.get(10)?,
                 })
             })?
             .filter_map(Result::ok)
@@ -1408,6 +1459,7 @@ mod tests {
             error: None,
             prompt_tokens: tokens,
             completion_tokens: None,
+            started_ts: None,
         }
     }
 
@@ -3165,7 +3217,97 @@ mod tests {
     #[test]
     fn schema_version_stamped() {
         let db = Db::open_memory().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 1);
+        assert_eq!(db.schema_version().unwrap(), crate::db::SCHEMA_VERSION);
+        assert_eq!(crate::db::SCHEMA_VERSION, 2);
+    }
+
+    #[test]
+    fn v1_db_migrates_started_ts_column_and_stamp() {
+        // A file db built with the exact v1 runs schema (no `started_ts`,
+        // version stamp 1); opening it with the current build must add the
+        // column, move the stamp to the current version, and keep the rows.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orchestra.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE runs (
+                     id INTEGER PRIMARY KEY,
+                     iteration INTEGER NOT NULL,
+                     stage INTEGER NOT NULL,
+                     role TEXT NOT NULL,
+                     variant TEXT,
+                     ok INTEGER NOT NULL,
+                     summary TEXT NOT NULL DEFAULT '',
+                     error TEXT,
+                     prompt_tokens INTEGER,
+                     completion_tokens INTEGER
+                 );
+                 CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO schema_meta (key, value) VALUES ('version', '1');
+                 INSERT INTO runs (iteration, stage, role, ok, summary)
+                 VALUES (1, 0, 'manager', 1, 'old row');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), crate::db::SCHEMA_VERSION);
+        // Old rows survive with a NULL timestamp; new rows get one.
+        let runs = db.all_runs().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].started_ts, None);
+        let ok = AgentResult {
+            summary: "new".into(),
+            ..Default::default()
+        };
+        db.insert_run(1, 0, "developer", None, Ok(&ok), None).unwrap();
+        let runs = db.all_runs().unwrap();
+        assert_eq!(runs.len(), 2);
+        let new = runs.iter().find(|r| r.role == "developer").unwrap();
+        assert!(new.started_ts.unwrap() > 0);
+        // Re-opening is a no-op (idempotent migration).
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), crate::db::SCHEMA_VERSION);
+        assert_eq!(db.all_runs().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn older_than_filter_gates_on_wall_clock_age() {
+        let db = Db::open_memory().unwrap();
+        let ok = AgentResult {
+            summary: "ok".into(),
+            ..Default::default()
+        };
+        db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+        // Age the row two hours into the past; `--older-than 60` keeps it,
+        // a fresh insert is excluded.
+        db.conn
+            .execute("UPDATE runs SET started_ts = started_ts - 7200", [])
+            .unwrap();
+        db.insert_run(2, 0, "manager", None, Ok(&ok), None).unwrap();
+        let old_only = db
+            .query_runs(&RunFilter {
+                older_than: Some(60),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(old_only.len(), 1);
+        assert_eq!(old_only[0].iteration, 1);
+        assert_eq!(db.count_runs(&RunFilter {
+            older_than: Some(60),
+            ..Default::default()
+        }).unwrap(), 1);
+        // A zero-minute gate keeps every timestamped row.
+        assert_eq!(
+            db.query_runs(&RunFilter {
+                older_than: Some(0),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
+            2
+        );
     }
 
     #[test]

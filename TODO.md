@@ -6,6 +6,25 @@ are listed at the bottom.
 
 ## Done (2026-12-14)
 
+- [x] `doctor` STATE.md/db iteration-consistency check — warns (`db.state_ahead`)
+      when STATE.md's `_Last iteration: N_` stamp claims a later iteration than
+      the db actually holds (crashed-run residue or a reset that kept STATE.md);
+      `Db::max_iteration` made pub for the cross-check; tests
+      `db_state_ahead_flags_crashed_run_residue`, `state_md_iteration_parses_the_stamp`
+- [x] `doctor` stray db-family check — warns (`db.stray_family`) when the
+      workspace holds stray `orchestra`-family db files beyond the canonical
+      `orchestra.db` + `-wal`/`-shm`/`-journal` (leftover copies or two
+      projects sharing a directory silently cross-contaminate state); test
+      `stray_db_family_flags_copies_and_second_dbs`
+- [x] `serve --open` — launch the default browser (`xdg-open`/`open`/
+      `cmd start`) at the actually-bound address after binding (ephemeral
+      `--addr :0` ports resolve); best-effort, logged not fatal; tests
+      `open_url_uses_the_bound_address`
+- [x] Verified already-implemented ideas pruned from "New ideas":
+      `run --min-score` (exit-3 CI gate), `run --dry-run --print-notes`,
+      `doctor` disk-space check, API `?sort=`/`?fields=` parity,
+      `doctor --json` check ids, `serve --log-file`, `export --markdown`,
+      `db backup --compress`
 - [x] `doctor --json` per-check `id` field — every `Check` now carries a
       stable dotted-slug id (`config.parse`, `db.open`, `engine.reachability`,
       `lint.*`, …) required at construction, so CI dashboards can track
@@ -881,8 +900,6 @@ are listed at the bottom.
       minimal agents/manager skeleton) so a new repo can pass `doctor`
 - [ ] `doctor` check for stale db locks/WAL left behind by a crashed process
       (probe write access, hint at `db maintain` or removing `-wal`/`-shm`)
-- [ ] `serve --open` — launch the default browser at the UI address after
-      binding (local-use convenience)
 - [ ] `runs --since`/`--until`-style time filters — filter by wall-clock age
       (`--older-than <minutes>`) complementing the iteration-based `--since`
 
@@ -899,28 +916,15 @@ are listed at the bottom.
       agents/notes/maintenance/reset) for monitor-only deployments
 - [ ] `[model] timeout_secs` — configurable engine request timeout per project
       instead of the client default, surfaced by `doctor` in the resolved view
-- [ ] `serve --log-file <path>` — also write logs to a file, for deployments
-      without journald
 - [ ] `run --stage-timeout <secs>` — per-stage timeout so one hung agent
       doesn't stall the whole chain
-- [ ] API `?sort=` param parity for `/runs`, `/notes`, `/scores` — same
-      sort enums as the CLI `--sort` flags, for UI/API consumers
-
-- [ ] `run --min-score <f>` — exit non-zero when the newest score for a
-      role is below a threshold, as a CI quality gate on run artifacts
 - [ ] `run --stop-after-failures <n>` — halt the chain when one role fails
       `n` consecutive stages (crash-loop guard beyond `--stop-on-error`)
-- [ ] `doctor` disk-space check — warn when the db directory has less free
-      space than a rough run-size estimate (WAL growth headroom)
 
 - [ ] UI: "export" download button — fetch `/export` and save the JSON dump
   from the browser
 - [ ] `run --label <text>` — tag every run of one invocation with a label,
   plus a `runs --label` filter; cheap A/B bookkeeping across experiments
-
-- [ ] `/runs`/`/notes`/`/scores` `?fields=` projection — trim list payloads
-  for large pages (e.g. `?fields=id,iteration,role` instead of full
-  summaries)
 
 - [ ] `serve --allowed-origin-check` style startup warning when the UI site
   is served but no token is set and the bind is non-loopback (surfaced more
@@ -940,18 +944,10 @@ are listed at the bottom.
 
 - [ ] `notes --since-unread`-style marker — track the newest note id in state
   so callers can poll only new notes without remembering the last id
-- [ ] `run --print-notes` — print the notes that would be injected per stage
-  during `--dry-run`, to sanity-check note routing without engine calls
 - [ ] UI: keyboard shortcut hints (/? for a help overlay) in the dashboard
 - [ ] `serve` startup info line listing which read endpoints are enabled when
   `--read-only` lands, so operators see the mode without guessing
 
-- [ ] `export --markdown` — human-readable full-export digest (runs/notes/
-  scores/token sections) next to the JSON dump
-
-- [ ] `doctor` check: warn when the db's max stored iteration is below
-  `chain.iterations` while STATE.md claims a later iteration (crashed-run
-  residue that `run --resume` would misjudge)
 - [ ] `serve --reload-token` — re-read `--token-file` on SIGHUP so the
   control token can be rotated without restarting an active serve
 
@@ -966,18 +962,17 @@ are listed at the bottom.
   control for free)
 - [ ] `run --resume --dry-run` — preview which iterations/stages a resumed
   run would execute (from `state.iteration`) without touching the engine
-- [ ] `doctor --json` per-check `id` field (stable slugs like `db.schema`,
-  `engine.reachability`) so CI dashboards can track individual checks
-  across versions instead of matching on message text
 - [ ] UI: score-range inputs in the scores panel backed by the new
   `/scores?min=&max=` params (parity with the runs/notes search inputs)
 - [ ] UI: show a per-stage duration sparkline on the dashboard from the SSE
       event stream (stage start/finish deltas)
 
-- [ ] `doctor` check: warn when the workspace db directory contains more than
-      one `orchestra.db*` family (two projects sharing a dir would silently
-      cross-contaminate state)
-
-- [ ] `db backup --compress` — gzip the backup file so rotated backups of
-      large dbs stay cheap on disk
+- [ ] `mad-orchestra status` — one-shot "is my project healthy?" summary
+      (db stats, newest runs/scores, STATE.md stamp, engine reachability) in
+      one command instead of chaining `doctor` + `db stats` + `show --stats`
+- [ ] `serve --tls-cert <path>`/`--tls-key <path>` — native TLS so exposed
+      binds don't need a reverse proxy for the token to travel encrypted
+- [ ] `run --notes-file <path>` — inject an operator note into the chain
+      context before the first stage (human-in-the-loop steering without
+      editing agent files)
 

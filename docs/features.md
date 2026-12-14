@@ -126,6 +126,9 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   outcome — a misconfigured engine surfaces before the first run instead of
   failing inside the first stage; `serve --probe-engine-timeout <secs>`
   raises that probe budget (default 2, max 3600) for slow or remote engines.
+  `serve --open` launches the default browser at the actually-bound address
+  after binding (an ephemeral `--addr ...:0` port still resolves); a missing
+  browser opener is logged, never fatal.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration), a `schema_version` stamp from the db's `schema_meta` table, a
@@ -254,7 +257,10 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   reachability, plain-HTTP-without-key warning, db schema-drift warning,
   chain roles with an empty/missing `variants/` dir, empty/placeholder
   `[model] model` warning, unwritable db directory warning, db files
-  tracked by git warning) and
+  tracked by git warning, a STATE.md-ahead-of-db crashed-run residue
+  warning (`db.state_ahead`), and a stray `orchestra`-family db file
+  warning (`db.stray_family`) — leftover db copies in the workspace or two
+  projects sharing a directory silently cross-contaminate state) and
   `mad-orchestra validate`
   (config-only) print actionable `hint:` fix suggestions per warning, and
   support `--json` (machine-readable report for CI dashboards, carrying the

@@ -157,6 +157,23 @@ enum Command {
         /// context like any other team note.
         #[arg(long, value_name = "FILE", conflicts_with = "dry_run")]
         notes_file: Option<PathBuf>,
+        /// Tag every run of this invocation with an experiment label — cheap
+        /// A/B bookkeeping across experiments; `runs --label <text>` filters
+        /// on it afterwards.
+        #[arg(long, value_name = "TEXT", conflicts_with = "dry_run")]
+        label: Option<String>,
+        /// Continue the chain from the last committed iteration (the `state`
+        /// anchor) instead of restarting at 1 — crashed-run recovery without
+        /// a full replay. A missing anchor runs the full chain; an anchor at
+        /// or beyond the resolved chain runs nothing.
+        #[arg(long, conflicts_with = "only_iteration")]
+        resume: bool,
+        /// Tee the pipeline's lifecycle event stream (iteration/stage
+        /// start/finish, one JSON object per line with its sequence id) to
+        /// this file for post-hoc stage-timing analysis without a live SSE
+        /// subscriber; `-` writes to stdout.
+        #[arg(long, value_name = "FILE")]
+        json_events: Option<PathBuf>,
     },
     /// Scaffold an agents/ directory and project.toml template.
     Init {
@@ -345,6 +362,15 @@ enum Command {
         /// ago (SQL-side age gate; rows without a timestamp are dropped).
         #[arg(long, value_name = "MINUTES")]
         older_than: Option<u64>,
+        /// Keep only runs carrying this exact experiment label
+        /// (`run --label <text>` bookkeeping; exact match).
+        #[arg(long, value_name = "TEXT")]
+        label: Option<String>,
+        /// Print a one-shot digest of the newest failed run (id, iteration,
+        /// role, error, `error_kind`) and exit — a CI alerting hook;
+        /// conflicts with the other render modes and pagination.
+        #[arg(long, conflicts_with_all = ["markdown", "total", "stats", "limit", "offset"])]
+        last_failure: bool,
         /// Keep only the newest N matches.
         #[arg(long)]
         limit: Option<usize>,
@@ -705,6 +731,48 @@ enum Command {
         /// `--addr` port still resolves).
         #[arg(long)]
         open: bool,
+        /// Monitor-only mode: reject every `/api/*` write (non-GET/HEAD)
+        /// request with 403 — run/config/agents/notes/maintenance/reset stay
+        /// readable, nothing mutates. The startup log lists the enabled read
+        /// endpoints.
+        #[arg(long)]
+        read_only: bool,
+        /// Listen on this Unix domain socket instead of TCP
+        /// (`--addr`): local-only deployments need no port and get
+        /// filesystem-permission access control for free. Conflicts with
+        /// `--addr`, `--port-file`, `--tls-cert`, and `--tls-key`.
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["addr", "port_file", "tls_cert", "tls_key"])]
+        socket: Option<PathBuf>,
+        /// Serve TLS with this certificate chain (PEM); requires
+        /// `--tls-key` and a TCP `--addr` (not valid with `--socket`).
+        /// Exposed binds then carry the control token encrypted without a
+        /// reverse proxy.
+        #[arg(
+            long,
+            value_name = "PATH",
+            requires = "tls_key",
+            conflicts_with = "socket"
+        )]
+        tls_cert: Option<PathBuf>,
+        /// Private key for `--tls-cert` (PEM).
+        #[arg(long, value_name = "PATH")]
+        tls_key: Option<PathBuf>,
+        /// Re-read `--token-file` on SIGHUP, so the control token can be
+        /// rotated without restarting an active serve (requires
+        /// `--token-file`).
+        #[arg(long, requires = "token_file")]
+        reload_token: bool,
+        /// Structured one-line access log for `/api/*` calls (method, path,
+        /// status, duration ms) in addition to the per-request trace —
+        /// request visibility on exposed binds without a reverse proxy.
+        #[arg(long)]
+        access_log: bool,
+        /// Per-client request rate limit for `/api/*` write endpoints: at
+        /// most N requests per minute per token (or per client IP when no
+        /// token is configured); excess requests get 429. Bounds abuse on
+        /// exposed binds.
+        #[arg(long, value_name = "N")]
+        rate_limit: Option<u64>,
     },
     /// Print a shell completion script (install it per your shell's docs).
     Completions {
@@ -834,10 +902,20 @@ async fn run(cli: Cli) -> Result<()> {
             json_summary,
             dump_prompts,
             notes_file,
+            label,
+            resume,
+            json_events,
             ..
         } => {
             if dry_run {
-                cmd_dry_run(&project, base_url.as_deref(), &variant, json, print_notes)
+                cmd_dry_run(
+                    &project,
+                    base_url.as_deref(),
+                    &variant,
+                    json,
+                    print_notes,
+                    resume,
+                )
             } else if print_config {
                 cmd_print_config(&project, base_url.as_deref())
             } else {
@@ -862,6 +940,9 @@ async fn run(cli: Cli) -> Result<()> {
                     json_summary.as_deref(),
                     dump_prompts.as_deref(),
                     notes_file.as_deref(),
+                    label.as_deref(),
+                    resume,
+                    json_events.as_deref(),
                 )
                 .await
             }
@@ -960,6 +1041,8 @@ async fn run(cli: Cli) -> Result<()> {
             tokens_gt,
             tokens_lt,
             older_than,
+            label,
+            last_failure,
             limit,
             offset,
             json,
@@ -983,6 +1066,8 @@ async fn run(cli: Cli) -> Result<()> {
                 tokens_gt,
                 tokens_lt,
                 older_than,
+                label: label.as_deref(),
+                last_failure,
                 limit,
                 offset,
                 json,
@@ -1133,6 +1218,13 @@ async fn run(cli: Cli) -> Result<()> {
             probe_engine,
             probe_engine_timeout,
             open,
+            read_only,
+            socket,
+            tls_cert,
+            tls_key,
+            reload_token,
+            access_log,
+            rate_limit,
             ..
         } => {
             mad_orchestra::api::serve_opts(mad_orchestra::api::ServeOpts {
@@ -1148,6 +1240,13 @@ async fn run(cli: Cli) -> Result<()> {
                 probe_engine,
                 probe_engine_timeout_secs: probe_engine_timeout,
                 open,
+                read_only,
+                socket: socket.as_deref(),
+                tls_cert: tls_cert.as_deref(),
+                tls_key: tls_key.as_deref(),
+                reload_token,
+                access_log,
+                rate_limit_per_minute: rate_limit,
             })
             .await
         }
@@ -1301,6 +1400,9 @@ async fn cmd_run(
     json_summary: Option<&Path>,
     prompt_dump: Option<&Path>,
     notes_file: Option<&Path>,
+    label: Option<&str>,
+    resume: bool,
+    json_events: Option<&Path>,
 ) -> Result<()> {
     use mad_orchestra::{
         config::AgentStore, engine::EngineRegistry, pipeline::ensure_plan_md, Db, Pipeline,
@@ -1356,6 +1458,22 @@ async fn cmd_run(
             );
         }
     }
+    if let Some(0) = stage_timeout {
+        anyhow::bail!("`--stage-timeout` must be >= 1");
+    }
+    if let Some("") = label {
+        anyhow::bail!("`--label` must not be empty");
+    }
+    // `[model] timeout_secs` is the per-stage budget default; the CLI flag
+    // wins for one invocation. A configured 0 would disable the guard
+    // silently — reject it like the flag's 0.
+    if cfg.model.timeout_secs == Some(0) {
+        anyhow::bail!("`[model] timeout_secs` must be >= 1 (or unset)");
+    }
+    let stage_timeout = stage_timeout.or(cfg.model.timeout_secs);
+    if let Some(0) = stop_after_failures {
+        anyhow::bail!("`--stop-after-failures` must be >= 1");
+    }
     for line in cfg.active_env_overrides().describe() {
         tracing::info!("{line}");
     }
@@ -1366,6 +1484,14 @@ async fn cmd_run(
     }
     let db_path = db_path_for(project)?;
     let db = Db::open(&db_path)?;
+    if resume {
+        match db.get_state("iteration")? {
+            Some(anchor) => {
+                tracing::info!(%anchor, "resuming after the state iteration anchor (--resume)")
+            }
+            None => tracing::info!("resume: no iteration anchor in state — running the full chain"),
+        }
+    }
     let stages = cfg.chain.stages();
     ensure_plan_md(&workspace, &stages)?;
     if let Some(path) = notes_file {
@@ -1399,7 +1525,17 @@ async fn cmd_run(
     .with_stop_on_error(stop_on_error)
     .with_prompt_dump(prompt_dump.map(|p| p.to_path_buf()))
     .with_git_snapshot(cfg.snapshot.git && !no_snapshot);
-    let mut pipeline = match (only_iteration, max_runtime_mins) {
+    let pipeline = if let Some(secs) = stage_timeout {
+        pipeline.with_stage_timeout(std::time::Duration::from_secs(secs))
+    } else {
+        pipeline
+    };
+    let pipeline = if let Some(n) = stop_after_failures {
+        pipeline.with_stop_after_failures(n)
+    } else {
+        pipeline
+    };
+    let pipeline = match (only_iteration, max_runtime_mins) {
         (Some(n), mins) => {
             let p = pipeline.with_only_iteration(n);
             match mins {
@@ -1410,7 +1546,69 @@ async fn cmd_run(
         (None, Some(mins)) => pipeline.with_max_runtime(std::time::Duration::from_secs(mins * 60)),
         (None, None) => pipeline,
     };
+    let mut pipeline = pipeline
+        .with_label(label.map(str::to_string))
+        .with_resume(resume);
+    // `--json-events <file|->`: tee the pipeline lifecycle stream (the same
+    // events the SSE endpoint serves) to a file as JSON lines. The subscriber
+    // thread owns the receiver; the hub closes the channel once the pipeline
+    // (and our local clone) are dropped, so the thread drains and exits.
+    let (events_hub, events_thread) = match json_events {
+        Some(path) => {
+            let hub = mad_orchestra::pipeline::EventHub::new();
+            let mut rx = hub.subscribe();
+            let path = path.to_path_buf();
+            let handle = tokio::spawn(async move {
+                use std::io::Write;
+                let mut writer: Box<dyn Write + Send> = if path == Path::new("-") {
+                    Box::new(std::io::stdout())
+                } else {
+                    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match std::fs::File::create(&path) {
+                        Ok(f) => Box::new(std::io::BufWriter::new(f)),
+                        Err(e) => {
+                            eprintln!("error: cannot open --json-events {}: {e}", path.display());
+                            return;
+                        }
+                    }
+                };
+                use tokio::sync::broadcast::error::RecvError;
+                loop {
+                    match rx.recv().await {
+                        Ok((seq, ev)) => {
+                            let line = serde_json::json!({ "seq": seq, "event": ev });
+                            if let Ok(text) = serde_json::to_string(&line) {
+                                let _ = writeln!(writer, "{text}");
+                            }
+                        }
+                        Err(RecvError::Closed) => break,
+                        Err(RecvError::Lagged(n)) => {
+                            tracing::warn!("json-events subscriber lagged by {n} events");
+                        }
+                    }
+                }
+                let _ = writer.flush();
+            });
+            (Some(hub), Some(handle))
+        }
+        None => (None, None),
+    };
+    if let Some(hub) = events_hub.as_ref() {
+        pipeline = pipeline.with_event_tx(hub.clone());
+    }
     let report = pipeline.run().await?;
+    // Close the event stream before printing the report: drop the pipeline
+    // (releases its hub clone), then the local hub — the subscriber thread
+    // sees the channel closed, drains, and exits.
+    drop(pipeline);
+    if let Some(handle) = events_thread {
+        drop(events_hub);
+        if let Err(e) = handle.await {
+            tracing::warn!("json-events writer task failed: {e:?}");
+        }
+    }
     // `--json-summary -` puts the JSON on stdout; the human-readable lines go
     // to stderr so the stream stays pipeable into `jq`.
     let summary_to_stdout = json_summary == Some(std::path::Path::new("-"));
@@ -1523,6 +1721,7 @@ fn cmd_dry_run(
     variant_overrides: &[String],
     json: bool,
     print_notes: bool,
+    resume: bool,
 ) -> Result<()> {
     let mut cfg = load_cfg_with_overrides(project, base_url_override)?;
     // `--variant` overrides apply here too, so the dry-run plan reflects them.
@@ -1534,6 +1733,9 @@ fn cmd_dry_run(
         let mut value = dry_run_plan_json(project, &cfg)?;
         if print_notes {
             value["notes_routing"] = serde_json::to_value(note_routing_preview(project, &cfg)?)?;
+        }
+        if resume {
+            value["resume"] = resume_preview(project, &cfg)?;
         }
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
@@ -1557,6 +1759,16 @@ fn cmd_dry_run(
 
     // --- chain section ---
     println!("\n== chain ({} iterations) ==", cfg.chain.iterations);
+    if resume {
+        let preview = resume_preview(project, &cfg)?;
+        match preview["anchor"].as_i64() {
+            Some(a) => println!(
+                "  (resume) last committed iteration {a}; would run iterations {}..={}",
+                preview["would_run_from"], preview["would_run_to"]
+            ),
+            None => println!("  (resume) no state anchor — would run the full chain"),
+        }
+    }
     let stages = cfg.chain.stages();
     for (i, stage) in stages.iter().enumerate() {
         match stage {
@@ -1776,94 +1988,39 @@ fn dry_run_plan_json(
     project: &Path,
     cfg: &mad_orchestra::config::ProjectConfig,
 ) -> Result<serde_json::Value> {
-    use mad_orchestra::config::{AgentStore, Stage};
+    // Shared with the API's `POST /api/run` dry-run preview (`plan` module).
+    mad_orchestra::plan::plan_json(&workspace_for(project)?, cfg)
+}
 
-    let role_json = |role: &str| {
-        let sel = cfg.selection_of(role);
-        serde_json::json!({
-            "role": role,
-            "variant": sel.and_then(|s| s.variant.clone()),
-            "node": sel.and_then(|s| s.node.clone()),
-            "temperature": sel.and_then(|s| s.temperature),
-            "max_tokens": sel.and_then(|s| s.max_tokens),
-        })
+/// `run --resume --dry-run` preview: the `state` iteration anchor and the
+/// iteration window a resumed run would execute. A missing/unreadable db
+/// (or missing anchor) means a full-chain run; best-effort — a dry run must
+/// not fail because the db cannot be opened.
+fn resume_preview(
+    project: &Path,
+    cfg: &mad_orchestra::config::ProjectConfig,
+) -> Result<serde_json::Value> {
+    let anchor = match db_path_best_effort(project) {
+        Ok(path) if path.exists() => match mad_orchestra::Db::open(&path) {
+            Ok(db) => db
+                .get_state("iteration")
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<u32>().ok()),
+            Err(_) => None,
+        },
+        _ => None,
     };
-    let stages: Vec<serde_json::Value> = cfg
-        .chain
-        .stages()
-        .iter()
-        .enumerate()
-        .map(|(i, stage)| match stage {
-            Stage::One(role) => serde_json::json!({
-                "stage": i + 1,
-                "parallel": false,
-                "roles": [role_json(role)],
-            }),
-            Stage::Group(roles) => serde_json::json!({
-                "stage": i + 1,
-                "parallel": true,
-                "roles": roles.iter().map(|r| role_json(r)).collect::<Vec<_>>(),
-            }),
-        })
-        .collect();
-    let mut nodes = serde_json::Map::new();
-    for (name, node) in &cfg.nodes {
-        nodes.insert(
-            name.clone(),
-            serde_json::json!({
-                "url": node.base_url.clone().unwrap_or_else(|| {
-                    format!("(from ${})", mad_orchestra::config::env_node_url_var(name))
-                }),
-                "streaming": node.streaming,
-            }),
-        );
-    }
-    let mut agents_on_disk: Vec<serde_json::Value> = Vec::new();
-    let agents_dir = workspace_for(project)?.join("agents");
-    if agents_dir.is_dir() {
-        let store = AgentStore::load(&agents_dir, cfg)?;
-        for (name, desc) in store.roster() {
-            let variant = cfg.selection_of(&name).and_then(|s| s.variant.clone());
-            agents_on_disk.push(serde_json::json!({
-                "role": name, "variant": variant, "description": desc,
-            }));
-        }
-    }
-    let mut warnings: Vec<String> = Vec::new();
-    for role in cfg.unused_agents() {
-        warnings.push(format!("[agents] `{role}` is not used by any chain stage"));
-    }
-    for node in cfg.unused_nodes() {
-        warnings.push(format!("[nodes] `{node}` is not selected by any agent"));
-    }
-    if let Some(n) = cfg.warn_large_iterations() {
-        warnings.push(format!("chain.iterations = {n} (unusually large)"));
-    }
+    let iterations = cfg.chain.iterations;
+    let (from, to) = match anchor {
+        Some(a) if a < iterations => (a + 1, iterations),
+        _ => (1, iterations),
+    };
     Ok(serde_json::json!({
-        "model": {
-            "base_url": cfg.model.base_url,
-            "model": cfg.model.model,
-            "temperature": cfg.model.temperature,
-            "max_tokens": cfg.model.max_tokens,
-            "streaming": cfg.model.streaming,
-            "api_key_set": cfg.model.api_key.is_some(),
-        },
-        "env_overrides": cfg.active_env_overrides().describe(),
-        "iterations": cfg.chain.iterations,
-        "stages": stages,
-        "nodes": nodes,
-        "context": {
-            "note_max_chars": cfg.context.note_max_chars,
-            "state_max_chars": cfg.context.state_max_chars,
-            "state_max_entries": cfg.context.state_max_entries,
-            "note_ttl_iterations": cfg.context.note_ttl_iterations,
-        },
-        "retry": {
-            "attempts": cfg.retry.attempts,
-            "delay_ms": cfg.retry.delay_ms,
-        },
-        "agents_on_disk": agents_on_disk,
-        "warnings": warnings,
+        "anchor": anchor,
+        "would_run_from": from,
+        "would_run_to": to,
+        "noop": matches!(anchor, Some(a) if a >= iterations),
     }))
 }
 
@@ -2406,7 +2563,7 @@ fn format_run_line(r: &mad_orchestra::db::Run, tokens: bool) -> String {
         String::new()
     };
     format!(
-        "  #{} iter{} stage{} {} [{}]{}{}{}",
+        "  #{} iter{} stage{} {} [{}]{}{}{}{}",
         r.id,
         r.iteration,
         r.stage,
@@ -2419,6 +2576,10 @@ fn format_run_line(r: &mad_orchestra::db::Run, tokens: bool) -> String {
         r.error
             .as_deref()
             .map(|e| format!(" — {e}"))
+            .unwrap_or_default(),
+        r.label
+            .as_deref()
+            .map(|l| format!(" label={l}"))
             .unwrap_or_default(),
         token_suffix
     )
@@ -2605,6 +2766,8 @@ struct RunsArgs<'a> {
     tokens_gt: Option<u64>,
     tokens_lt: Option<u64>,
     older_than: Option<u64>,
+    label: Option<&'a str>,
+    last_failure: bool,
     limit: Option<usize>,
     offset: Option<usize>,
     json: bool,
@@ -2640,7 +2803,68 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
         older_than: args.older_than,
         limit: args.limit,
         offset: args.offset,
+        label: args.label,
     };
+    if args.last_failure {
+        // One-shot digest of the newest failed run for CI alerting hooks:
+        // ignores the other filters' pagination, honours the narrowing ones
+        // (role/iteration/windows) so a per-role alert is possible.
+        let newest = db.query_runs(&RunFilter {
+            failed: Some(true),
+            limit: Some(1),
+            ..filter
+        })?;
+        match newest.first() {
+            None => {
+                if args.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "failed": null,
+                        }))?
+                    );
+                } else {
+                    println!("no failed runs match the filters");
+                }
+            }
+            Some(r) => {
+                let kind = mad_orchestra::db::run_error_kind(r.ok, r.error.as_deref());
+                if args.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "failed": {
+                                "id": r.id,
+                                "iteration": r.iteration,
+                                "stage": r.stage,
+                                "role": r.role,
+                                "error": r.error,
+                                "error_kind": kind,
+                                "label": r.label,
+                            },
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "last failure: #{} iter{} stage{} {} [{}]{}",
+                        r.id,
+                        r.iteration,
+                        r.stage,
+                        r.role,
+                        kind.unwrap_or("engine"),
+                        r.label
+                            .as_deref()
+                            .map(|l| format!(" label={l}"))
+                            .unwrap_or_default()
+                    );
+                    if let Some(e) = r.error.as_deref() {
+                        println!("  error: {e}");
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
     if args.stats {
         // Stats cover every matching run, so ignore pagination.
         let all = db.query_runs(&RunFilter {
@@ -3086,6 +3310,7 @@ const RUN_FIELDS: &[&str] = &[
     "error",
     "prompt_tokens",
     "completion_tokens",
+    "label",
 ];
 
 /// The fields a serialized [`mad_orchestra::db::StoredNote`] carries — the
@@ -4132,6 +4357,7 @@ mod tests {
             prompt_tokens: Some(10),
             completion_tokens: Some(5),
             started_ts: None,
+            label: None,
         }
     }
 

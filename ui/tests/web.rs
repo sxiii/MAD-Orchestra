@@ -54,3 +54,17 @@ fn event_labels_describe_pipeline_events() {
         "manager started"
     );
 }
+
+#[wasm_bindgen_test]
+fn error_badge_and_search_helpers() {
+    assert_eq!(
+        mad_ui::error_badge(&serde_json::json!({"ok": false, "error_kind": "timeout"})),
+        "timeout"
+    );
+    assert_eq!(mad_ui::error_badge(&serde_json::json!({"ok": true})), "");
+    assert_eq!(
+        mad_ui::with_search_in("/runs?limit=25", "a b"),
+        "/runs?limit=25&search=a%20b"
+    );
+    assert_eq!(mad_ui::with_search_in("/notes", " "), "/notes");
+}

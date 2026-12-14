@@ -34,6 +34,10 @@ pub struct Run {
     /// Unix seconds when the run was recorded (`NULL` on rows written before
     /// schema v2); backs the wall-clock age filters (`runs --older-than`).
     pub started_ts: Option<i64>,
+    /// Experiment label (`run --label <text>`; `NULL` when unlabeled): tags
+    /// every run of one invocation so A/B bookkeeping across experiments can
+    /// filter with `runs --label`. Added in schema v3.
+    pub label: Option<String>,
 }
 
 /// Stable failure-mode slug for a run record (`runs --json` / `/runs`
@@ -226,6 +230,9 @@ pub struct RunFilter<'a> {
     /// (`started_ts <= now - minutes*60`); rows without a timestamp (pre-v2)
     /// are dropped.
     pub older_than: Option<u64>,
+    /// Keep only runs carrying this exact experiment label (`run --label`);
+    /// unlabeled rows never match (SQL-side, `--limit` applies after).
+    pub label: Option<&'a str>,
 }
 
 /// WHERE-clause builder shared by [`Db::query_runs`] and
@@ -310,6 +317,11 @@ fn run_conds(filter: &RunFilter<'_>) -> (Vec<String>, Vec<String>) {
                 .to_string(),
         );
         params.push(mins.to_string());
+    }
+    if let Some(label) = filter.label.filter(|l| !l.is_empty()) {
+        // Exact experiment-label match (`run --label` bookkeeping).
+        conds.push("label = ?".to_string());
+        params.push(label.to_string());
     }
     (conds, params)
 }
@@ -572,7 +584,7 @@ pub fn project_json_fields(
 /// carrying a different version were written by another mad-orchestra build;
 /// `doctor` warns on the mismatch (future migrations will read the stamp and
 /// upgrade step by step).
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Persisted pipeline state (skip flags, iteration markers, digests).
 #[derive(Debug)]
@@ -621,7 +633,8 @@ impl Db {
                  error TEXT,
                  prompt_tokens INTEGER,
                  completion_tokens INTEGER,
-                 started_ts INTEGER
+                 started_ts INTEGER,
+                 label TEXT
              );
              CREATE INDEX IF NOT EXISTS idx_runs_iter ON runs(iteration, stage);
              CREATE TABLE IF NOT EXISTS notes (
@@ -679,6 +692,19 @@ impl Db {
                 .execute_batch("ALTER TABLE runs ADD COLUMN started_ts INTEGER")
                 .context("migrating runs.started_ts")?;
         }
+        // v2 -> v3: add `runs.label` (experiment tag from `run --label`).
+        // Same idempotent probe as the v1 step: a no-op on v3+ databases.
+        let has_label: bool = self
+            .conn
+            .prepare_cached("SELECT 1 FROM pragma_table_info('runs') WHERE name = 'label'")
+            .context("preparing label column probe")?
+            .exists([])
+            .context("probing runs.label")?;
+        if !has_label {
+            self.conn
+                .execute_batch("ALTER TABLE runs ADD COLUMN label TEXT")
+                .context("migrating runs.label")?;
+        }
         self.conn
             .execute(
                 "UPDATE schema_meta SET value = ?1 WHERE key = 'version'",
@@ -721,6 +747,23 @@ impl Db {
             )
             .context("inserting run")?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Stamp an experiment label on an existing run row (`run --label`):
+    /// called right after [`Db::insert_run`] when the invocation carries a
+    /// label; a no-op for an empty label. Unknown ids are not an error
+    /// (nothing to tag).
+    pub fn set_run_label(&self, run_id: i64, label: &str) -> Result<()> {
+        if label.is_empty() {
+            return Ok(());
+        }
+        self.conn
+            .execute(
+                "UPDATE runs SET label = ?1 WHERE id = ?2",
+                rusqlite::params![label, run_id],
+            )
+            .context("updating run label")?;
+        Ok(())
     }
 
     /// Insert notes left by `from_role` during `iteration`.
@@ -1053,7 +1096,7 @@ impl Db {
             .conn
             .prepare_cached(
                 "SELECT id, iteration, stage, role, variant, ok, summary, error,
-                                    prompt_tokens, completion_tokens, started_ts
+                                    prompt_tokens, completion_tokens, started_ts, label
                              FROM runs ORDER BY id DESC",
             )
             .context("preparing all_runs")?;
@@ -1071,6 +1114,7 @@ impl Db {
                     prompt_tokens: r.get(8)?,
                     completion_tokens: r.get(9)?,
                     started_ts: r.get(10)?,
+                    label: r.get(11)?,
                 })
             })?
             .filter_map(Result::ok)
@@ -1084,7 +1128,7 @@ impl Db {
             .conn
             .prepare_cached(
                 "SELECT id, iteration, stage, role, variant, ok, summary, error,
-                                prompt_tokens, completion_tokens, started_ts
+                                prompt_tokens, completion_tokens, started_ts, label
                          FROM runs WHERE id = ?",
             )
             .context("preparing run_by_id")?;
@@ -1101,6 +1145,7 @@ impl Db {
                 prompt_tokens: r.get(8)?,
                 completion_tokens: r.get(9)?,
                 started_ts: r.get(10)?,
+                label: r.get(11)?,
             })
         })
         .optional()
@@ -1145,7 +1190,7 @@ impl Db {
         let page = page_clause(filter.limit, filter.offset);
         let sql = format!(
             "SELECT id, iteration, stage, role, variant, ok, summary, error,
-                            prompt_tokens, completion_tokens, started_ts
+                            prompt_tokens, completion_tokens, started_ts, label
                      FROM runs WHERE {} ORDER BY id DESC{}",
             conds.join(" AND "),
             page.as_deref().map(|c| format!(" {c}")).unwrap_or_default()
@@ -1169,6 +1214,7 @@ impl Db {
                     prompt_tokens: r.get(8)?,
                     completion_tokens: r.get(9)?,
                     started_ts: r.get(10)?,
+                    label: r.get(11)?,
                 })
             })?
             .filter_map(Result::ok)
@@ -1485,6 +1531,7 @@ mod tests {
             prompt_tokens: tokens,
             completion_tokens: None,
             started_ts: None,
+            label: None,
         }
     }
 
@@ -2954,6 +3001,99 @@ mod tests {
     }
 
     #[test]
+    fn label_column_migrates_v2_and_filters_exactly() {
+        // A v2-era db (no `label` column): opening with the current build
+        // must add the column, move the stamp to v3, and keep the rows.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orchestra.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE runs (
+                     id INTEGER PRIMARY KEY,
+                     iteration INTEGER NOT NULL,
+                     stage INTEGER NOT NULL,
+                     role TEXT NOT NULL,
+                     variant TEXT,
+                     ok INTEGER NOT NULL,
+                     summary TEXT NOT NULL DEFAULT '',
+                     error TEXT,
+                     prompt_tokens INTEGER,
+                     completion_tokens INTEGER,
+                     started_ts INTEGER
+                 );
+                 CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO schema_meta (key, value) VALUES ('version', '2');
+                 INSERT INTO runs (iteration, stage, role, ok, summary)
+                 VALUES (1, 0, 'manager', 1, 'old row');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), crate::db::SCHEMA_VERSION);
+        let ok = run_result("tagged");
+        let id = db
+            .insert_run(2, 0, "developer", None, Ok(&ok), None)
+            .unwrap();
+        db.set_run_label(id, "exp-a").unwrap();
+        db.insert_run(2, 1, "tester", None, Ok(&ok), None).unwrap();
+        // Pre-existing rows keep a NULL label.
+        let old = db.run_by_id(1).unwrap().unwrap();
+        assert_eq!(old.label, None);
+        // Exact-match filter: only the tagged run comes back.
+        let labeled = db
+            .query_runs(&RunFilter {
+                role: None,
+                iteration: None,
+                failed: None,
+                ever_failed: false,
+                since: None,
+                until: None,
+                limit: None,
+                offset: None,
+                search: None,
+                failed_with_reason: None,
+                tokens_gt: None,
+                tokens_lt: None,
+                error_kind: None,
+                older_than: None,
+                label: Some("exp-a"),
+            })
+            .unwrap();
+        assert_eq!(labeled.len(), 1, "{labeled:?}");
+        assert_eq!(labeled[0].role, "developer");
+        assert_eq!(labeled[0].label.as_deref(), Some("exp-a"));
+        // An empty label filter matches everything (no-op), like `search`.
+        let all = db
+            .query_runs(&RunFilter {
+                role: None,
+                iteration: None,
+                failed: None,
+                ever_failed: false,
+                since: None,
+                until: None,
+                limit: None,
+                offset: None,
+                search: None,
+                failed_with_reason: None,
+                tokens_gt: None,
+                tokens_lt: None,
+                error_kind: None,
+                older_than: None,
+                label: Some(""),
+            })
+            .unwrap();
+        assert_eq!(all.len(), 3);
+        // set_run_label with an empty label is a no-op; unknown ids are fine.
+        db.set_run_label(id, "").unwrap();
+        assert_eq!(
+            db.run_by_id(id).unwrap().unwrap().label,
+            Some("exp-a".into())
+        );
+        db.set_run_label(9999, "x").unwrap();
+    }
+
+    #[test]
     fn query_runs_failed_with_reason() {
         let db = Db::open_memory().unwrap();
         db.insert_run(1, 0, "manager", None, Ok(&run_result("ok")), None)
@@ -3321,7 +3461,7 @@ mod tests {
     fn schema_version_stamped() {
         let db = Db::open_memory().unwrap();
         assert_eq!(db.schema_version().unwrap(), crate::db::SCHEMA_VERSION);
-        assert_eq!(crate::db::SCHEMA_VERSION, 2);
+        assert_eq!(crate::db::SCHEMA_VERSION, 3);
     }
 
     #[test]

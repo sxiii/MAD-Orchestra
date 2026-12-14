@@ -146,3 +146,91 @@ fn stop_on_error_halts_the_chain_after_a_failing_stage() {
         "no later iteration may start: {items:?}"
     );
 }
+
+/// Parallel stage groups with `--stop-on-error`: the failing member does
+/// **not** cancel its in-flight sibling — both group outcomes are recorded —
+/// and nothing after the group (no later stage, no later iteration) runs.
+#[test]
+fn stop_on_error_with_parallel_group_lets_members_finish_then_halts() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let port = 31_500 + (std::process::id() as u16 % 1_000);
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for role in ["manager", "developer", "tester"] {
+        let src = manifest.join("agents").join(role);
+        let dst = dir.path().join("agents").join(role);
+        std::fs::create_dir_all(dst.join("variants")).unwrap();
+        std::fs::copy(src.join("AGENT.md"), dst.join("AGENT.md")).unwrap();
+    }
+    std::fs::write(
+        dir.path().join("project.toml"),
+        format!(
+            r#"
+[model]
+base_url = "http://127.0.0.1:{port}/v1"
+model = "test"
+max_tokens = 256
+
+[chain]
+stages = ["manager", ["developer", "tester"]]
+iterations = 2
+"#
+        ),
+    )
+    .unwrap();
+    let mut engine = Command::new("python3")
+        .arg(format!(
+            "{}/tests/fake_engine.py",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .arg(port.to_string())
+        .env("FAKE_ENGINE_FAIL_ROLE", "tester")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(
+        wait_ready(port, Duration::from_secs(10)),
+        "fake engine did not start on port {port}"
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--stop-on-error"])
+        .output()
+        .expect("running mad-orchestra run");
+    let _ = engine.kill();
+    let _ = engine.wait();
+    assert!(
+        out.status.success(),
+        "run should exit 0: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let runs_out = Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["runs", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--json"])
+        .output()
+        .expect("running mad-orchestra runs");
+    let runs: serde_json::Value = serde_json::from_slice(&runs_out.stdout).unwrap();
+    let items = runs.as_array().cloned().unwrap_or_default();
+    let mut roles: Vec<&str> = items.iter().map(|r| r["role"].as_str().unwrap()).collect();
+    roles.sort();
+    // Both group members completed (developer ok alongside the failed
+    // tester); the chain halted before any later iteration.
+    assert_eq!(roles, vec!["developer", "manager", "tester"], "{items:?}");
+    let tester = items.iter().find(|r| r["role"] == "tester").unwrap();
+    assert!(!tester["ok"].as_bool().unwrap(), "tester should be failed");
+    let developer = items.iter().find(|r| r["role"] == "developer").unwrap();
+    assert!(
+        developer["ok"].as_bool().unwrap(),
+        "the in-flight group sibling must finish: {items:?}"
+    );
+    assert!(
+        items.iter().all(|r| r["iteration"].as_u64() == Some(1)),
+        "no later iteration may start: {items:?}"
+    );
+}

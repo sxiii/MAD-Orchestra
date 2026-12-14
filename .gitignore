@@ -31,3 +31,4 @@ rustc-ice-*.txt
 # Runtime artifacts of the repo-root workspace (mad-orchestra run here)
 /PLAN.md
 /STATE.md
+.mad-work.lock

@@ -384,3 +384,74 @@ fn runs_token_bounds_filter() {
     assert_eq!(v["items"].as_array().unwrap().len(), 1);
     assert_eq!(v["items"][0]["id"], 1);
 }
+
+/// `runs --label <text>` filters on the exact experiment label stamped by
+/// `run --label`; unlabeled runs never match.
+#[test]
+fn runs_label_filter_is_exact() {
+    let dir = scaffold();
+    {
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        // Label the newest manager run (iteration 2); the failed developer
+        // run and the older manager run stay unlabeled.
+        let runs = db.all_runs().unwrap();
+        let newest_manager = runs
+            .iter()
+            .find(|r| r.role == "manager" && r.iteration == 2)
+            .unwrap();
+        db.set_run_label(newest_manager.id, "exp-a").unwrap();
+    }
+    let stdout = runs_cmd(dir.path(), &["--label", "exp-a", "--json"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = runs.as_array().unwrap();
+    assert_eq!(arr.len(), 1, "{arr:?}");
+    assert_eq!(arr[0]["label"], "exp-a");
+    // An unknown label matches nothing.
+    let stdout = runs_cmd(dir.path(), &["--label", "nope", "--json"]);
+    let runs: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(runs.as_array().unwrap().is_empty());
+}
+
+/// `runs --last-failure` digests the newest failed run (id, iteration,
+/// role, error, error_kind) for CI alerting hooks — text and JSON.
+#[test]
+fn runs_last_failure_digests_the_newest_failure() {
+    let dir = scaffold();
+    // The scaffold's failure is the iteration-1 developer run ("boom");
+    // add a newer failure so "newest" is unambiguous.
+    {
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.insert_run(3, 0, "manager", None, Err("stage timed out after 5s"), None)
+            .unwrap();
+    }
+    let stdout = runs_cmd(dir.path(), &["--last-failure", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let failed = &value["failed"];
+    assert_eq!(failed["iteration"].as_u64(), Some(3), "{value}");
+    assert_eq!(failed["role"].as_str(), Some("manager"));
+    assert_eq!(failed["error_kind"].as_str(), Some("timeout"), "{value}");
+    assert!(failed["error"].as_str().unwrap().contains("timed out"));
+    // Text mode: one digest block naming the failure.
+    let text = runs_cmd(dir.path(), &["--last-failure"]);
+    assert!(text.contains("last failure:"), "{text}");
+    assert!(text.contains("timeout"), "{text}");
+    // A db without failures reports cleanly (null in JSON).
+    let dir2 = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir2.path().join("project.toml"),
+        r#"
+[model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "test"
+
+[chain]
+stages = ["manager"]
+iterations = 1
+"#,
+    )
+    .unwrap();
+    Db::open(&dir2.path().join("orchestra.db")).unwrap();
+    let stdout = runs_cmd(dir2.path(), &["--last-failure", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(value["failed"].is_null(), "{value}");
+}

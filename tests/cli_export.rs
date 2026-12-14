@@ -458,7 +458,8 @@ fn export_includes_schema_version() {
     let stdout = export_cmd(dir.path(), &[]);
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
     assert_eq!(
-        value["schema_version"], 2,
+        value["schema_version"],
+        mad_orchestra::db::SCHEMA_VERSION,
         "the dump must carry the db schema version stamp"
     );
 }
@@ -496,7 +497,7 @@ fn export_tokens_only_keeps_schema_version() {
     let dir = scaffold();
     let stdout = export_cmd(dir.path(), &["--tokens-only"]);
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
-    assert_eq!(value["schema_version"], 2);
+    assert_eq!(value["schema_version"], mad_orchestra::db::SCHEMA_VERSION);
     assert!(value.get("runs").is_none());
 }
 
@@ -702,7 +703,7 @@ fn export_scores_only_keeps_scores_section() {
     // Metadata sections stay (self-describing dump).
     assert!(value["token_totals"].is_array());
     assert!(value["pipeline"].is_object());
-    assert_eq!(value["schema_version"], 2);
+    assert_eq!(value["schema_version"], mad_orchestra::db::SCHEMA_VERSION);
 }
 
 #[test]
@@ -782,7 +783,8 @@ fn export_schema_only_is_a_stamp_probe() {
     let stdout = export_cmd(dir.path(), &["--schema-only"]);
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON output");
     assert_eq!(
-        value["schema_version"], 2,
+        value["schema_version"],
+        mad_orchestra::db::SCHEMA_VERSION,
         "the probe carries the schema stamp"
     );
     assert!(

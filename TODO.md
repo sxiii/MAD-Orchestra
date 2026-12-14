@@ -4,8 +4,162 @@ Remaining work for MAD-Orchestra. Everything from the original list is done
 except the explicitly-deferred IaC layer; new items discovered along the way
 are listed at the bottom.
 
+## Done (2026-12-14, second session)
+
+Full pass over the remaining "New ideas" list — everything below landed
+with tests; the only open items left are the explicitly-deferred IaC layer.
+
+- [x] `run --label <text>` + `runs --label <text>` — experiment label on
+      every run of one invocation (schema v3 `runs.label` column with an
+      idempotent migration; `Db::set_run_label`; exact-match filter shared
+      by the CLI and `GET /runs?label=`; label rides along in `runs --json`,
+      `export --runs-fields`, and the run-line format); e2e test
+      `run_label_tags_every_run_and_runs_filters` + db/api unit tests
+- [x] `run --resume` (+ `run --resume --dry-run`) — continue the chain from
+      the `state` iteration anchor instead of replaying from 1 (missing
+      anchor → full chain; anchor at/beyond the chain → runs nothing with a
+      warning); `Pipeline::with_resume`; the dry run previews the window it
+      would execute (`resume` section in `run --dry-run --json`); unit tests
+      `resume_continues_from_state_anchor`,
+      `resume_without_anchor_runs_the_full_chain`,
+      `resume_beyond_the_chain_runs_nothing`
+- [x] `run --json-events <file|->` — tee the pipeline lifecycle stream (the
+      same `RunEvent`s the SSE endpoint serves) to a file as JSON lines
+      (`{"seq", "event"}`) via the `EventHub`; e2e test
+      `run_json_events_tees_the_lifecycle_stream`
+- [x] `run --stage-timeout <secs>` / `run --stop-after-failures <n>` —
+      implemented in the previous (uncommitted) tree, verified here: unit
+      tests `stage_timeout_fails_slow_stage_without_retry`,
+      `stop_after_failures_halts_on_repeated_role_failures`,
+      `stop_after_failures_resets_streak_on_success`; CLI validation
+      (`>= 1`) and docs
+- [x] `run --stop-on-error` with parallel stage groups — semantics
+      clarified and tested: group members all run to completion (`join_all`;
+      a failing member does not cancel in-flight siblings), the halt takes
+      effect after the group's outcomes are recorded; unit test
+      `stop_on_error_lets_group_members_finish_then_halts` + e2e
+      `stop_on_error_with_parallel_group_lets_members_finish_then_halts`
+      (`FAKE_ENGINE_FAIL_ROLE=tester` inside a group)
+- [x] `runs --last-failure` — one-shot digest of the newest failed run (id,
+      iteration, stage, role, error, `error_kind`, label) for CI alerting;
+      text + `--json` (`{"failed": ...|null}`); conflicts with the other
+      render modes/pagination; tests `runs_last_failure_digests_the_newest_failure`
+- [x] `serve --read-only` — every `/api/*` write (non-GET/HEAD) is rejected
+      with 403 before auth (`write_guard`); the startup log lists the
+      enabled read endpoints (`read_only_info_line`); test
+      `read_only_mode_rejects_writes_and_keeps_reads`
+- [x] `serve` startup info line for the read-only mode — same `read_only_info_line`
+      (the second TODO item folded into the first)
+- [x] `serve --socket <path>` — Unix domain socket listener (hyper-util
+      accept loop; stale socket file replaced, removed on shutdown;
+      conflicts with `--addr`/`--port-file`/TLS flags)
+- [x] `serve --tls-cert <path>` / `--tls-key <path>` — native TLS via
+      tokio-rustls/rustls (ring provider; PKCS#8/SEC1/PKCS#1 keys); e2e
+      tests `serve_tls_serves_health_over_https` (openssl-generated
+      self-signed cert) + `serve_tls_rejects_bad_key`
+- [x] `serve --reload-token` — re-read `--token-file` on SIGHUP (the token
+      lives behind an `RwLock` in `ApiState`; rotation needs no restart);
+      unix-only, best-effort (an unreadable file keeps the previous token)
+- [x] `serve --access-log` — structured one-line access record per `/api/*`
+      call (`METHOD /path -> STATUS 12ms`, target `mad_orchestra::access`)
+      on top of the per-request trace, which now also carries `duration_ms`;
+      pure formatter `access_log_line` + test
+- [x] `serve --rate-limit <n>` — per-token (or shared-anon) sliding-window
+      cap on `/api/*` writes (429 + `Retry-After`); `RateLimiter` with
+      unit tests + middleware e2e `rate_limit_answers_429_on_write_burst`
+- [x] `serve` exposed-bind warning — loud multi-line startup warnings for a
+      non-loopback bind without a token, escalated when STATE.md/PLAN.md are
+      missing (fresh workspace + exposed bind); pure helper
+      `exposed_bind_warnings` + test (this also covers the doctor-style
+      "missing STATE/PLAN + no token" idea, surfaced where it matters: at
+      serve startup)
+- [x] `[model] timeout_secs` — per-stage engine-call budget from config
+      (same mechanism as `run --stage-timeout`, which overrides it per
+      invocation; wired through `cmd_run` and the API runner); surfaced by
+      `doctor` (`config.model_timeout` check)
+- [x] `[retry]` config surfacing — the section already existed (attempts /
+      delay_ms); `doctor` now reports the resolved values (`config.retry`
+      check) so the resolved-config view shows them
+- [x] `doctor` stale db sidecar check — `db.stale_sidecar` warns on
+      non-trivial `-wal`/`-shm` residue from a crashed process with a
+      `db maintain`/remove hint (complements the existing
+      `db.wal_starvation` ratio check); test
+      `stale_sidecar_check_flags_crash_residue`
+- [x] API `GET /api/config/schema` — JSON schema of `project.toml`
+      (schemars over the config types; nested types under `$defs`); test
+      `config_schema_endpoint_describes_project_toml`
+- [x] API `POST /api/run` `"dry_run": true` — resolved plan JSON without
+      starting (`dry_run_preview`; same shape as `run --dry-run --json`,
+      with the effective capped iteration count); `RunOptions` gained
+      `dry_run` + `label`; test `run_dry_run_returns_the_plan_without_starting`
+- [x] API `POST /api/agents/{role}/variants` — bulk variant import
+      (`{"variants": {name: content}}`); `PUT /api/agents/{role}` already
+      covered multi-variant writes, the dedicated route makes the bulk case
+      explicit; test `bulk_variant_import_writes_every_variant`
+- [x] API `/runs?label=` — label filter parity + `label` in the run items
+      and `?fields=` targets; test `runs_label_param_filters_exactly`
+- [x] e2e smoke test `serve --site <dir>` — `tests/serve_site.rs`: index.html
+      at `/`, static files under the site root, `/api/health` + `/runs`
+      working alongside
+- [x] Fix: `tests/cli_only_iteration.rs` used `export --json`, a flag that
+      does not exist (`export` prints JSON by default) — the test shipped
+      without a full-suite pass (exactly the failure mode the pre-commit
+      item below exists for); fixed and the suite is green
+- [x] Fix: `tests/cli_export.rs` asserted schema version `2` literally —
+      now compares against `mad_orchestra::db::SCHEMA_VERSION`
+- [x] Process: run `cargo test` before every commit — `.githooks/pre-commit`
+      runs the full suite and blocks the commit on failure; install with
+      `git config core.hooksPath .githooks` (documented in
+      `docs/development.md`)
+- [x] Process: concurrent-session guard — `scripts/mad-work-lock.sh`
+      (`.mad-work.lock` with pid + heartbeat; acquire/heartbeat/release/
+      status; stale locks reclaimed) + the pre-commit hook verifying the
+      tree on commit; documented in `docs/development.md`
+- [x] UI: maintenance "dry-run preview" button — Preview beside the prune
+      input posts `{"action":"prune","older_than":N,"dry_run":true}` and
+      shows the `would_prune` counts (`prune_preview_body`/
+      `prune_preview_label` helpers, host tests)
+- [x] UI: "export" download button — fetches `/api/export` and saves the
+      JSON dump via Blob + object URL (`export_filename` helper, host test)
+- [x] UI: score-range inputs in the scores panel — min/max backed by
+      `/api/scores?min=&max=`, invalid numbers rejected client-side, the
+      committed range rides along on pagination (`ScoreRange`/`score_range`/
+      `with_range_in`, host tests)
+- [x] UI: "jump to iteration" input in the runs/notes browser — sets
+      `?iteration=N` and carries it across pages (`jump_param`/
+      `with_iteration_in`/`list_path`, host tests)
+- [x] UI: maintenance-panel `db_file_bytes` trend — polls `/api/health`
+      (on open + every 10s, cleaned up on unmount), keeps the last 30
+      samples, renders a size delta + text sparkline (`format_bytes`/
+      `trend_summary`/`text_sparkline`, host tests)
+- [x] UI: per-stage duration sparkline on the dashboard — collects
+      `stage_finished` `duration_ms` from the SSE stream (last 20) and
+      renders an SVG sparkline (generic `number_sparkline`; the old
+      `sparkline` delegates to it, `stage_duration_ms` helper, host tests)
+- [x] UI: keyboard shortcut hints — `?` toggles a help overlay (Esc /
+      click-outside closes; typing in inputs is ignored), dashboard hint
+      line (`is_help_key`/`help_overlay_lines`, host tests)
+- [x] UI: run "Preview" button beside Start — posts the start options with
+      `"dry_run": true` and renders the resolved plan (iterations, stages
+      with parallel groups, warnings) without starting (`preview_summary`,
+      host tests)
+- [x] Decision: `db prune` anchor guard direction — kept as is. The guard
+      refuses `cutoff <= anchor` (protecting the live anchor) and allows
+      `cutoff > anchor`; when such a prune deletes the anchored iteration,
+      the stale `state` anchor is reset (the 2026-12-14 `state_reset`
+      work), which covers the dangerous side. No change needed.
+
 ## Done (2026-12-14)
 
+- [x] UI: `error_kind` badge on failed runs — the runs browser badges FAIL
+      rows with the API's `error_kind` slug (timeout/output/engine) via the
+      new `mad_ui::error_badge` helper (host + wasm tests)
+- [x] UI: search input in the runs browser backed by `/runs?search=` — the
+      committed needle rides along on Prev/Next pagination
+      (`mad_ui::with_search_in` + `encode_query_component`, percent-encoded;
+      empty box drops the param; host + wasm tests)
+- [x] UI: search input in the notes browser backed by `/notes?search=`,
+      same pagination-needle pattern as the runs browser
 - [x] `db prune` stale-anchor reset — a prune that deletes the anchored
       iteration (`anchor < cutoff`) now clears the `state` `iteration` key
       instead of leaving a stale anchor to guard/misreport the next prune
@@ -918,101 +1072,5 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
-- [ ] Concurrent-session guard for the improvement agents: a startup lock
-      (e.g. `.mad-work.lock` with pid + heartbeat) so two agent sessions
-      don't edit the same tree and commit each other's half-done work
-      (observed 2026-12-14)
-- [ ] UI: maintenance "dry-run preview" button for `POST /api/db/maintenance`
-      (`"dry_run": true` is implemented API-side; the UI preview is missing)
-
-
-- [ ] UI: `error_kind` badge on failed runs in the runs browser
-
-- [ ] UI: search input in the notes browser backed by `?search=`, with the
-      needle preserved across Prev/Next pagination
-- [ ] UI: search input in the runs browser backed by the new `/runs?search=`,
-      same pagination-needle pattern
-- [ ] API `GET /api/config/schema` — JSON schema of project.toml so the UI
-      config editor can validate client-side
-
-
-
-- [ ] Revisit the `db prune` anchor guard direction: it refuses
-      `cutoff <= anchor` but allows `cutoff > anchor`, which deletes the
-      anchored iteration itself (now papered over by the stale-anchor
-      reset); decide whether the guard should protect the other side
-- [ ] `POST /api/run` with `"dry_run": true` — return the resolved plan as
-      JSON without starting; a UI "preview" button beside Start
-- [ ] `doctor` check for stale db locks/WAL left behind by a crashed process
-      (probe write access, hint at `db maintain` or removing `-wal`/`-shm`)
-
-- [ ] `POST /api/agents/{role}/variants` bulk variant import (upload several
-      variant files at once instead of one PUT each)
-- [ ] `[retry]` config section — make the engine-retry backoff (initial
-      delay / max attempts) tunable per project instead of fixed constants,
-      surfaced by `doctor` in the resolved-config view
-
-- [ ] `run --resume` — continue the chain from the last committed iteration
-      (read `state.iteration`) instead of restarting at 1, for crashed-run
-      recovery without a full replay
-- [ ] `serve --read-only` — disable the `/api/*` write endpoints (run/config/
-      agents/notes/maintenance/reset) for monitor-only deployments
-- [ ] `[model] timeout_secs` — configurable engine request timeout per project
-      instead of the client default, surfaced by `doctor` in the resolved view
-- [ ] `run --stage-timeout <secs>` — per-stage timeout so one hung agent
-      doesn't stall the whole chain
-- [ ] `run --stop-after-failures <n>` — halt the chain when one role fails
-      `n` consecutive stages (crash-loop guard beyond `--stop-on-error`)
-
-- [ ] UI: "export" download button — fetch `/export` and save the JSON dump
-  from the browser
-- [ ] `run --label <text>` — tag every run of one invocation with a label,
-  plus a `runs --label` filter; cheap A/B bookkeeping across experiments
-
-- [ ] `serve --allowed-origin-check` style startup warning when the UI site
-  is served but no token is set and the bind is non-loopback (surfaced more
-  loudly than the current single warn line)
-  file before sending it (debugging prompt assembly without touching the
-  engine; pairs with `run --dry-run` which shows resolution only)
-  iterations (runs/notes/scores deltas) for review after multi-iteration runs
-- [ ] `doctor` check: warn when `serve` would bind without a token file and
-  the workspace STATE.md/PLAN.md are missing (fresh workspace + exposed bind
-  is an easy misconfiguration)
-- [ ] `serve` per-token request rate limit (`/api/*` write endpoints) to
-  bound abuse on exposed binds
-  after a failing stage (only unit-level coverage today)
-
-- [ ] UI: keyboard shortcut hints (/? for a help overlay) in the dashboard
-- [ ] `serve` startup info line listing which read endpoints are enabled when
-  `--read-only` lands, so operators see the mode without guessing
-
-- [ ] `serve --reload-token` — re-read `--token-file` on SIGHUP so the
-  control token can be rotated without restarting an active serve
-
-- [ ] UI: maintenance-panel trend of `db_file_bytes` from `/health` polling,
-  to see db growth over time without a manual `db stats`
-- [ ] `run --stop-on-error` with parallel stage groups: clarify/test the
-  semantics when one group member fails; e2e test with a failing concurrent
-  role
-
-- [ ] `serve --socket <path>` — listen on a Unix domain socket instead of
-  TCP (local-only deployments need no port and get filesystem-perm access
-  control for free)
-- [ ] `run --resume --dry-run` — preview which iterations/stages a resumed
-  run would execute (from `state.iteration`) without touching the engine
-- [ ] UI: score-range inputs in the scores panel backed by the new
-  `/scores?min=&max=` params (parity with the runs/notes search inputs)
-- [ ] UI: show a per-stage duration sparkline on the dashboard from the SSE
-      event stream (stage start/finish deltas)
-
-- [ ] `serve --tls-cert <path>`/`--tls-key <path>` — native TLS so exposed
-      binds don't need a reverse proxy for the token to travel encrypted
-
-- [ ] Run `cargo test` before every commit: the plain-`show` regression
-      (8dc3c5d) and the stale-anchor prune both shipped without a full-suite
-      pass; a pre-commit hook or CI job would catch both
-- [ ] Concurrent-session guard (see idea above) is now urgent: a parallel
-      agent session committed another session's half-done work mid-edit
-      (abfe50a) and left the tree uncompilable — a lockfile alone is not
-      enough; the committing session should verify `cargo test` passes on
-      its staged tree
+(none — every idea from this list landed in the 2026-12-14 sessions; new
+discoveries go here.)

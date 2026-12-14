@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 /// Engine connection + generation settings.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelConfig {
     /// OpenAI-compatible base URL of the MAD-Engine endpoint, e.g.
@@ -25,6 +25,13 @@ pub struct ModelConfig {
     /// Use SSE streaming for completions (engine must support `stream`).
     #[serde(default)]
     pub streaming: bool,
+    /// Per-stage engine-call budget in seconds (`[model] timeout_secs`): a
+    /// stage whose engine call exceeds it is recorded as a failed run
+    /// (error kind `timeout`) instead of hanging the chain. The CLI
+    /// `run --stage-timeout` overrides it for one invocation; `None` leaves
+    /// engine calls unbounded (the pipeline-level default).
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
 }
 
 fn default_temperature() -> f64 {
@@ -93,7 +100,7 @@ fn non_empty(value: Option<String>) -> Option<String> {
 
 /// One remote engine node (future multi-machine support): stages reference
 /// it as `role@node`.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeConfig {
     /// Endpoint URL; may be omitted when `${MAD_NODE_<NAME>_URL}` provides it
@@ -126,7 +133,7 @@ impl Stage {
 }
 
 /// Serde helper: a stage is either a string or an array of strings.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum StageRepr {
     One(String),
@@ -149,7 +156,7 @@ impl From<StageRepr> for Stage {
 }
 
 /// The chain and how many times it loops.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChainConfig {
     /// Ordered stages, e.g. `["manager", ["scorer", "critic"], "verifyer"]`.
@@ -170,7 +177,7 @@ impl ChainConfig {
 }
 
 /// Per-agent selection: variant plus optional generation overrides.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSelection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,7 +192,7 @@ pub struct AgentSelection {
 }
 
 /// Prompt-budget controls (architecture: context-budget management).
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContextConfig {
     /// Truncate each note body to this many chars.
@@ -225,7 +232,7 @@ impl Default for ContextConfig {
 }
 
 /// Retry policy for transient engine failures.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RetryConfig {
     /// Total attempts per stage (1 = no retry).
@@ -253,7 +260,7 @@ impl Default for RetryConfig {
 }
 
 /// Per-iteration artifact snapshots.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotConfig {
     /// `git commit` PLAN.md/STATE.md after each iteration (only when the
@@ -263,7 +270,7 @@ pub struct SnapshotConfig {
 }
 
 /// Post-run maintenance options.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MaintenanceConfig {
     /// After `run`, VACUUM the db automatically when the file grew past this
@@ -273,7 +280,7 @@ pub struct MaintenanceConfig {
 }
 
 /// A fully parsed `project.toml`.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
     pub model: ModelConfig,

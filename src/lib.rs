@@ -12,6 +12,7 @@ pub mod db;
 pub mod doctor;
 pub mod engine;
 pub mod pipeline;
+pub mod plan;
 pub mod runner;
 pub mod status;
 pub mod timestamp;

@@ -5,10 +5,13 @@
 
 use leptos::prelude::*;
 use mad_ui::{
-    bench_line, cell, event_label, page_label, run_options_json, sparkline, with_token_in,
+    bench_line, cell, error_badge, event_label, export_filename, help_overlay_lines, is_help_key,
+    jump_param, list_path, number_sparkline, page_label, preview_summary, prune_preview_body,
+    prune_preview_label, run_options_json, score_range, sparkline, stage_duration_ms,
+    text_sparkline, trend_summary, with_range_in, with_token_in, ScoreRange,
 };
 use serde_json::{json, Value};
-use wasm_bindgen::{closure::Closure, JsCast};
+use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 
 // ---------------------------------------------------------------------------
@@ -81,6 +84,38 @@ async fn api_raw(method: &str, path: &str, body: Option<&str>) -> Result<String,
     Ok(text)
 }
 
+/// Save `text` as a browser download named `filename`: a JSON Blob behind an
+/// object URL, triggered by a synthetic anchor click (the export dump can be
+/// large, so no data: URLs). The object URL is revoked a second later, once
+/// the download has committed.
+fn download_text(filename: &str, text: &str) -> Result<(), String> {
+    let window = window();
+    let document = window.document().ok_or("no document")?;
+    let parts = js_sys::Array::new();
+    parts.push(&JsValue::from_str(text));
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type("application/json");
+    let blob = web_sys::Blob::new_with_str_sequence_and_options(parts.as_ref(), &opts)
+        .map_err(|e| format!("{e:?}"))?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(|e| format!("{e:?}"))?;
+    let anchor = document
+        .create_element("a")
+        .map_err(|e| format!("{e:?}"))?
+        .dyn_into::<web_sys::HtmlAnchorElement>()
+        .map_err(|_| "could not create download anchor".to_string())?;
+    anchor.set_href(&url);
+    anchor.set_download(filename);
+    anchor.click();
+    let revoke_url = url.clone();
+    let cb = Closure::once(move || {
+        let _ = web_sys::Url::revoke_object_url(&revoke_url);
+    });
+    let _ = window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), 1_000);
+    cb.forget();
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // App shell
 // ---------------------------------------------------------------------------
@@ -138,11 +173,43 @@ textarea{font-family:ui-monospace,monospace;min-height:16rem;resize:vertical}
 .pill{display:inline-block;padding:.1rem .55rem;border-radius:99px;
 border:1px solid var(--line);font-size:.75rem;margin-right:.4rem;cursor:pointer}
 .pill.sel{border-color:var(--accent);color:var(--accent)}
+.kind-badge{display:inline-block;margin-left:.35rem;padding:0 .4rem;border-radius:99px;
+border:1px solid var(--warn);color:var(--warn);font-size:.7rem;font-weight:400}
+.help-overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;
+align-items:center;justify-content:center;z-index:10}
+.help-card{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+padding:1.2rem 1.5rem;min-width:22rem;max-width:28rem}
+.kbd{display:inline-block;min-width:2.4rem;text-align:center;border:1px solid var(--line);
+border-bottom-width:2px;border-radius:6px;padding:.05rem .45rem;background:#0d1117;
+font-family:ui-monospace,monospace;font-size:.8rem}
 ";
 
 #[component]
 fn App() -> impl IntoView {
     let (view, set_view) = signal(View::Dashboard);
+    // Help overlay: `?` (Shift+/) toggles it unless typing in a field, Esc
+    // closes it. One global keydown listener for the whole app.
+    let (help_open, set_help_open) = signal(false);
+    {
+        let cb = Closure::wrap(Box::new(move |ev: web_sys::KeyboardEvent| {
+            let key = ev.key();
+            let tag = ev.target().and_then(|t| {
+                t.dyn_ref::<web_sys::Element>()
+                    .map(|e| e.tag_name().to_ascii_lowercase())
+            });
+            let in_text_input = matches!(tag.as_deref(), Some("input") | Some("textarea"));
+            if is_help_key(&key, in_text_input) {
+                ev.prevent_default();
+                set_help_open.update(|v| *v = !*v);
+            } else if key == "Escape" {
+                set_help_open.set(false);
+            }
+        }) as Box<dyn FnMut(web_sys::KeyboardEvent)>);
+        if let Some(w) = web_sys::window() {
+            let _ = w.add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref());
+        }
+        cb.forget();
+    }
     let nav = |v: View, label: &'static str| {
         let (view, set_view) = (view, set_view);
         view! {
@@ -180,6 +247,28 @@ fn App() -> impl IntoView {
                     }}
                 </div>
             </div>
+            {move || view! {
+                <Show when=move || help_open.get()>
+                    <div class="help-overlay" on:click=move |_| set_help_open.set(false)>
+                        <div class="help-card" on:click=move |ev| ev.stop_propagation()>
+                            <h2>"Keyboard shortcuts"</h2>
+                            <For
+                                each=move || help_overlay_lines()
+                                key=|(k, _)| k.to_string()
+                                children=move |(k, desc)| view! {
+                                    <div class="row" style="margin-bottom:.35rem">
+                                        <span class="kbd">{k}</span>
+                                        <span class="dim">{desc}</span>
+                                    </div>
+                                }
+                            />
+                            <div class="dim" style="margin-top:.6rem;font-size:.75rem">
+                                "Esc or click outside to close"
+                            </div>
+                        </div>
+                    </div>
+                </Show>
+            }}
         </>
     }
 }
@@ -234,14 +323,33 @@ fn Dashboard() -> impl IntoView {
             });
         }
     };
+    // Per-stage durations from `stage_finished` SSE events (last ~20),
+    // rendered as a sparkline under the live log.
+    let (durations, set_durations) = signal(Vec::<f64>::new());
+    let push_duration = {
+        let set_durations = set_durations;
+        move |ms: f64| {
+            set_durations.update(|v| {
+                v.push(ms);
+                if v.len() > 20 {
+                    v.remove(0);
+                }
+            });
+        }
+    };
     let es_holder: std::rc::Rc<std::cell::RefCell<Option<std::rc::Rc<web_sys::EventSource>>>> =
         std::rc::Rc::default();
     // Last SSE sequence id seen, sent back as ?last_id= on reconnect so the
     // server replays anything missed while disconnected.
     let last_event_id: std::rc::Rc<std::cell::RefCell<String>> = std::rc::Rc::default();
     let connect_sse: std::rc::Rc<dyn Fn()> = {
-        let (refresh, push_log, es_holder, last_event_id) =
-            (refresh, push_log, es_holder.clone(), last_event_id.clone());
+        let (refresh, push_log, push_duration, es_holder, last_event_id) = (
+            refresh,
+            push_log,
+            push_duration,
+            es_holder.clone(),
+            last_event_id.clone(),
+        );
         std::rc::Rc::new(move || {
             // Close a previous connection before opening a new one.
             if let Some(old) = es_holder.borrow_mut().take() {
@@ -268,6 +376,10 @@ fn Dashboard() -> impl IntoView {
                     // Remember the sequence id for replay on reconnect.
                     *last_event_id.borrow_mut() = m.last_event_id();
                     if let Some(data) = m.data().as_string() {
+                        // Feed the per-stage duration sparkline.
+                        if let Some(ms) = stage_duration_ms(&data) {
+                            push_duration(ms);
+                        }
                         push_log(event_label(&data));
                     }
                 }) as Box<dyn FnMut(web_sys::MessageEvent)>);
@@ -311,6 +423,38 @@ fn Dashboard() -> impl IntoView {
         });
     };
     let start: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(start);
+    // Dry-run preview: same options as Start plus `"dry_run": true`; the
+    // resolved plan is rendered as a summary, nothing is started.
+    let (plan_preview, set_plan_preview) = signal(Option::<String>::None);
+    let preview_run = {
+        let (set_msg, set_plan_preview, max_iter, stop_err, base_url) =
+            (set_msg, set_plan_preview, max_iter, stop_err, base_url);
+        move || {
+            let opts = match run_options_json(&max_iter.get(), stop_err.get(), &base_url.get()) {
+                Ok(mut o) => {
+                    o.as_object_mut()
+                        .expect("run_options_json returns an object")
+                        .insert("dry_run".into(), json!(true));
+                    o
+                }
+                Err(e) => {
+                    set_msg.set(e);
+                    return;
+                }
+            };
+            let (set_msg, set_plan_preview) = (set_msg, set_plan_preview);
+            set_msg.set(String::new());
+            spawn_local(async move {
+                match api("POST", "/api/run", Some(&opts.to_string())).await {
+                    Ok(v) => match preview_summary(&v) {
+                        Ok(summary) => set_plan_preview.set(Some(summary)),
+                        Err(e) => set_msg.set(format!("preview failed: {e}")),
+                    },
+                    Err(e) => set_msg.set(format!("preview failed: {e}")),
+                }
+            });
+        }
+    };
     let stop = move || {
         let set_msg = set_msg;
         let refresh = refresh;
@@ -326,6 +470,9 @@ fn Dashboard() -> impl IntoView {
     view! {
         <>
             <h2>"Dashboard"</h2>
+            <div class="dim" style="font-size:.72rem;margin:-.7rem 0 .8rem">
+                "press ? for keyboard shortcuts"
+            </div>
             <div class="panel">
                 <div class="row">
                     {move || {
@@ -361,6 +508,9 @@ fn Dashboard() -> impl IntoView {
                         on:input=move |ev| set_base_url.set(event_target_value(&ev))
                         placeholder="base_url override"
                     />
+                    <button class="act" on:click=move |_| preview_run()>
+                        "Preview"
+                    </button>
                     <button class="act" on:click=move |_| start() disabled=move || is_running(&status.get())>
                         "Start run"
                     </button>
@@ -400,6 +550,18 @@ fn Dashboard() -> impl IntoView {
                     }
                 }}
                 {move || view! { <div class="msg">{msg.get()}</div> }}
+                {move || match plan_preview.get() {
+                    Some(text) => view! {
+                        <details class="mono dim" open=true style="margin-top:.5rem">
+                            <summary style="cursor:pointer">
+                                "run preview (dry run — nothing started)"
+                            </summary>
+                            <pre style="white-space:pre-wrap;margin:.4rem 0 0">{text}</pre>
+                        </details>
+                    }
+                    .into_any(),
+                    None => view! { <span /> }.into_any(),
+                }}
                 {move || view! {
                     <div class="mono dim" style="margin-top:.5rem">
                         <For
@@ -408,6 +570,23 @@ fn Dashboard() -> impl IntoView {
                             children=move |l| view! { <div>{l}</div> }
                         />
                     </div>
+                }}
+                {move || {
+                    let ds = durations.get();
+                    match number_sparkline(&ds, 300, 40) {
+                        Some(points) => view! {
+                            <div style="margin-top:.6rem">
+                                <div class="dim" style="font-size:.72rem">
+                                    {format!("stage durations, last {} stages", ds.len())}
+                                </div>
+                                <svg width="300" height="40" style="display:block">
+                                    <polyline points=points fill="none" stroke="#d29922" stroke-width="2" />
+                                </svg>
+                            </div>
+                        }
+                        .into_any(),
+                        None => view! { <span /> }.into_any(),
+                    }
                 }}
             </div>
             <div class="panel">
@@ -765,6 +944,31 @@ fn Data() -> impl IntoView {
     let (notes_total, set_notes_total) = signal(0u64);
     // Expanded run row (click a row to toggle its full details).
     let (expanded_run, set_expanded_run) = signal(Option::<i64>::None);
+    // Search needles: the input draft and the committed query. The committed
+    // value rides along on every page load, so Prev/Next keep the needle.
+    let (runs_needle, set_runs_needle) = signal(String::new());
+    let (runs_search, set_runs_search) = signal(String::new());
+    let (notes_needle, set_notes_needle) = signal(String::new());
+    let (notes_search, set_notes_search) = signal(String::new());
+    // "Jump to iteration" inputs: draft + committed value, which rides along
+    // on Prev/Next like the search needles. Empty/invalid jumps do nothing.
+    let (runs_jump_needle, set_runs_jump_needle) = signal(String::new());
+    let (runs_jump, set_runs_jump) = signal(Option::<String>::None);
+    let (runs_jump_msg, set_runs_jump_msg) = signal(String::new());
+    let (notes_jump_needle, set_notes_jump_needle) = signal(String::new());
+    let (notes_jump, set_notes_jump) = signal(Option::<String>::None);
+    let (notes_jump_msg, set_notes_jump_msg) = signal(String::new());
+    // Scores listing: min/max range filter + API-driven page of rows.
+    let (scores_min_needle, set_scores_min_needle) = signal(String::new());
+    let (scores_max_needle, set_scores_max_needle) = signal(String::new());
+    let (scores_range, set_scores_range) = signal(Option::<ScoreRange>::None);
+    let (scores_rows, set_scores_rows) = signal(Vec::<Value>::new());
+    let (scores_offset, set_scores_offset) = signal(0usize);
+    // /api/scores has no total count; a full last page means "maybe more".
+    let (scores_maybe_more, set_scores_maybe_more) = signal(false);
+    let (scores_msg, set_scores_msg) = signal(String::new());
+    // Export-dump download status.
+    let (export_msg, set_export_msg) = signal(String::new());
     // Manual note composer.
     let (note_to, set_note_to) = signal(String::new());
     let (note_body, set_note_body) = signal(String::new());
@@ -779,12 +983,21 @@ fn Data() -> impl IntoView {
         });
     };
     let load_runs = move |off: usize| {
-        let (set_runs, set_runs_total, set_runs_offset) =
-            (set_runs, set_runs_total, set_runs_offset);
+        let (set_runs, set_runs_total, set_runs_offset, runs_search, runs_jump) = (
+            set_runs,
+            set_runs_total,
+            set_runs_offset,
+            runs_search,
+            runs_jump,
+        );
         spawn_local(async move {
             if let Ok(v) = api(
                 "GET",
-                &format!("/runs?limit={PAGE_SIZE}&offset={off}&total=true"),
+                &list_path(
+                    &format!("/runs?limit={PAGE_SIZE}&offset={off}&total=true"),
+                    &runs_search.get(),
+                    runs_jump.get().as_deref(),
+                ),
                 None,
             )
             .await
@@ -798,12 +1011,21 @@ fn Data() -> impl IntoView {
         });
     };
     let load_notes = move |off: usize| {
-        let (set_notes, set_notes_total, set_notes_offset) =
-            (set_notes, set_notes_total, set_notes_offset);
+        let (set_notes, set_notes_total, set_notes_offset, notes_search, notes_jump) = (
+            set_notes,
+            set_notes_total,
+            set_notes_offset,
+            notes_search,
+            notes_jump,
+        );
         spawn_local(async move {
             if let Ok(v) = api(
                 "GET",
-                &format!("/notes?limit={PAGE_SIZE}&offset={off}&total=true"),
+                &list_path(
+                    &format!("/notes?limit={PAGE_SIZE}&offset={off}&total=true"),
+                    &notes_search.get(),
+                    notes_jump.get().as_deref(),
+                ),
                 None,
             )
             .await
@@ -815,6 +1037,119 @@ fn Data() -> impl IntoView {
                 }
             }
         });
+    };
+    // Commit a search box: store the needle and reload from page 1.
+    let commit_runs_search = {
+        let (runs_needle, set_runs_search, load_runs) = (runs_needle, set_runs_search, load_runs);
+        move || {
+            set_runs_search.set(runs_needle.get());
+            load_runs(0);
+        }
+    };
+    let commit_notes_search = {
+        let (notes_needle, set_notes_search, load_notes) =
+            (notes_needle, set_notes_search, load_notes);
+        move || {
+            set_notes_search.set(notes_needle.get());
+            load_notes(0);
+        }
+    };
+    // Commit a jump-to-iteration box: invalid input surfaces an error, an
+    // empty box does nothing, a number jumps to page 1 of that iteration.
+    let commit_runs_jump = {
+        let (runs_jump_needle, set_runs_jump, set_runs_jump_msg, load_runs) = (
+            runs_jump_needle,
+            set_runs_jump,
+            set_runs_jump_msg,
+            load_runs,
+        );
+        move || match jump_param(&runs_jump_needle.get()) {
+            Ok(None) => {}
+            Ok(Some(it)) => {
+                set_runs_jump_msg.set(String::new());
+                set_runs_jump.set(Some(it));
+                load_runs(0);
+            }
+            Err(e) => set_runs_jump_msg.set(e),
+        }
+    };
+    let commit_notes_jump = {
+        let (notes_jump_needle, set_notes_jump, set_notes_jump_msg, load_notes) = (
+            notes_jump_needle,
+            set_notes_jump,
+            set_notes_jump_msg,
+            load_notes,
+        );
+        move || match jump_param(&notes_jump_needle.get()) {
+            Ok(None) => {}
+            Ok(Some(it)) => {
+                set_notes_jump_msg.set(String::new());
+                set_notes_jump.set(Some(it));
+                load_notes(0);
+            }
+            Err(e) => set_notes_jump_msg.set(e),
+        }
+    };
+    // Load one page of the scores listing with the committed min/max range.
+    let load_scores = move |off: usize| {
+        let (set_scores_rows, set_scores_offset, set_scores_maybe_more, scores_range) = (
+            set_scores_rows,
+            set_scores_offset,
+            set_scores_maybe_more,
+            scores_range,
+        );
+        spawn_local(async move {
+            let path = with_range_in(
+                &format!("/scores?limit={PAGE_SIZE}&offset={off}"),
+                scores_range.get(),
+            );
+            if let Ok(v) = api("GET", &path, None).await {
+                if let Some(arr) = v.get("scores").and_then(Value::as_array) {
+                    set_scores_maybe_more.set(arr.len() >= PAGE_SIZE);
+                    set_scores_rows.set(arr.clone());
+                    set_scores_offset.set(off);
+                }
+            }
+        });
+    };
+    // Commit the min/max score boxes: invalid numbers show an error and are
+    // not sent; empty boxes drop the corresponding param.
+    let commit_scores_range = {
+        let (scores_min_needle, scores_max_needle, set_scores_range, set_scores_msg, load_scores) = (
+            scores_min_needle,
+            scores_max_needle,
+            set_scores_range,
+            set_scores_msg,
+            load_scores,
+        );
+        move || match score_range(&scores_min_needle.get(), &scores_max_needle.get()) {
+            Ok(r) => {
+                set_scores_msg.set(String::new());
+                set_scores_range.set(r);
+                load_scores(0);
+            }
+            Err(e) => set_scores_msg.set(e),
+        }
+    };
+    // Fetch the full export dump and save it as a timestamped JSON download.
+    let export_dump = {
+        let set_export_msg = set_export_msg;
+        move || {
+            let set_export_msg = set_export_msg;
+            spawn_local(async move {
+                match api("GET", "/api/export", None).await {
+                    Ok(v) => {
+                        let unix = (js_sys::Date::now() / 1000.0) as u64;
+                        let filename = export_filename(unix);
+                        match download_text(&filename, &v.to_string()) {
+                            Ok(()) => set_export_msg.set(format!("saved {filename}")),
+                            Err(e) => set_export_msg.set(format!("download failed: {e}")),
+                        }
+                    }
+                    Err(e) => set_export_msg.set(format!("export failed: {e}")),
+                }
+            });
+        }
     };
     // Post a manual note to the current iteration, then refresh the listing.
     let post_note = {
@@ -848,44 +1183,12 @@ fn Data() -> impl IntoView {
         load_dump();
         load_runs(0);
         load_notes(0);
+        load_scores(0);
     };
     load_dump();
     load_runs(0);
     load_notes(0);
-
-    let scores_table = |section: &'static str| {
-        let dump = dump;
-        view! {
-            <div class="panel">
-                <h2>{section}</h2>
-                <table>
-                    <tr><th>id</th><th>iter</th><th>role</th><th>value</th></tr>
-                    <For
-                        each=move || {
-                            dump.get()
-                                .get(section)
-                                .and_then(Value::as_array)
-                                .cloned()
-                                .unwrap_or_default()
-                        }
-                        key=|r| cell(r.get("id").unwrap_or(&Value::Null))
-                        children=move |r| {
-                            view! {
-                                <tr>
-                                    <td class="mono">{cell(r.get("id").unwrap_or(&Value::Null))}</td>
-                                    <td class="mono">{cell(r.get("iteration").unwrap_or(&Value::Null))}</td>
-                                    <td>{cell(r.get("role").unwrap_or(&Value::Null))}</td>
-                                    <td class="mono">
-                                        {cell(r.get("score").or(r.get("body")).unwrap_or(&Value::Null))}
-                                    </td>
-                                </tr>
-                            }
-                        }
-                    />
-                </table>
-            </div>
-        }
-    };
+    load_scores(0);
 
     view! {
         <>
@@ -914,6 +1217,32 @@ fn Data() -> impl IntoView {
             <div class="panel">
                 <div class="row" style="justify-content:space-between">
                     <h2 style="margin:0">"Runs"</h2>
+                    <span class="row" style="margin:0">
+                        <input
+                            prop:value=runs_needle
+                            on:input=move |ev| set_runs_needle.set(event_target_value(&ev))
+                            on:keydown=move |ev| {
+                                if ev.key() == "Enter" {
+                                    commit_runs_search();
+                                }
+                            }
+                            placeholder="search summary / error"
+                            style="max-width:11rem"
+                        />
+                        <button class="ghost" on:click=move |_| commit_runs_search()>"Search"</button>
+                        <input
+                            prop:value=runs_jump_needle
+                            on:input=move |ev| set_runs_jump_needle.set(event_target_value(&ev))
+                            on:keydown=move |ev| {
+                                if ev.key() == "Enter" {
+                                    commit_runs_jump();
+                                }
+                            }
+                            placeholder="jump to iter"
+                            style="max-width:6rem"
+                        />
+                        <button class="ghost" on:click=move |_| commit_runs_jump()>"Go"</button>
+                    </span>
                     <span class="dim">
                         {move || page_label(runs_offset.get(), runs_total.get(), PAGE_SIZE)}
                         "  "
@@ -941,6 +1270,7 @@ fn Data() -> impl IntoView {
                         </button>
                     </span>
                 </div>
+                {move || view! { <div class="msg">{runs_jump_msg.get()}</div> }}
                 <table>
                     <tr><th>id</th><th>iter</th><th>role</th><th>status</th><th>summary / error</th></tr>
                     <For
@@ -949,6 +1279,10 @@ fn Data() -> impl IntoView {
                         children=move |r| {
                             let id = r.get("id").and_then(Value::as_i64).unwrap_or_default();
                             let ok = r.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                            // Failure-mode slug (timeout/output/engine) from
+                            // the API's `error_kind`, badged on FAIL rows.
+                            let kind = error_badge(&r);
+                            let has_kind = !kind.is_empty();
                             let text = r
                                 .get("error")
                                 .and_then(Value::as_str)
@@ -993,6 +1327,9 @@ fn Data() -> impl IntoView {
                                         <td>{cell(r.get("role").unwrap_or(&Value::Null))}</td>
                                         <td class=if ok { "ok" } else { "fail" }>
                                             {if ok { "ok" } else { "FAIL" }}
+                                            <Show when=move || !ok && has_kind>
+                                                <span class="kind-badge" title="failure mode">{kind.clone()}</span>
+                                            </Show>
                                         </td>
                                         <td class="mono">{text}</td>
                                     </tr>
@@ -1013,6 +1350,32 @@ fn Data() -> impl IntoView {
             <div class="panel">
                 <div class="row" style="justify-content:space-between">
                     <h2 style="margin:0">"Notes"</h2>
+                    <span class="row" style="margin:0">
+                        <input
+                            prop:value=notes_needle
+                            on:input=move |ev| set_notes_needle.set(event_target_value(&ev))
+                            on:keydown=move |ev| {
+                                if ev.key() == "Enter" {
+                                    commit_notes_search();
+                                }
+                            }
+                            placeholder="search body / recipient"
+                            style="max-width:11rem"
+                        />
+                        <button class="ghost" on:click=move |_| commit_notes_search()>"Search"</button>
+                        <input
+                            prop:value=notes_jump_needle
+                            on:input=move |ev| set_notes_jump_needle.set(event_target_value(&ev))
+                            on:keydown=move |ev| {
+                                if ev.key() == "Enter" {
+                                    commit_notes_jump();
+                                }
+                            }
+                            placeholder="jump to iter"
+                            style="max-width:6rem"
+                        />
+                        <button class="ghost" on:click=move |_| commit_notes_jump()>"Go"</button>
+                    </span>
                     <span class="dim">
                         {move || page_label(notes_offset.get(), notes_total.get(), PAGE_SIZE)}
                         "  "
@@ -1040,6 +1403,7 @@ fn Data() -> impl IntoView {
                         </button>
                     </span>
                 </div>
+                {move || view! { <div class="msg">{notes_jump_msg.get()}</div> }}
                 <table>
                     <tr><th>id</th><th>iter</th><th>from</th><th>to</th><th>body</th></tr>
                     <For
@@ -1079,8 +1443,82 @@ fn Data() -> impl IntoView {
                 </div>
                 {move || view! { <div class="msg">{note_msg.get()}</div> }}
             </div>
-            {scores_table("scores")}
-            <button class="ghost" on:click=move |_| refresh_all()>"Refresh"</button>
+            <div class="panel">
+                <div class="row" style="justify-content:space-between">
+                    <h2 style="margin:0">"Scores"</h2>
+                    <span class="row" style="margin:0">
+                        <input
+                            prop:value=scores_min_needle
+                            on:input=move |ev| set_scores_min_needle.set(event_target_value(&ev))
+                            on:keydown=move |ev| {
+                                if ev.key() == "Enter" {
+                                    commit_scores_range();
+                                }
+                            }
+                            placeholder="min score"
+                            style="max-width:6rem"
+                        />
+                        <input
+                            prop:value=scores_max_needle
+                            on:input=move |ev| set_scores_max_needle.set(event_target_value(&ev))
+                            on:keydown=move |ev| {
+                                if ev.key() == "Enter" {
+                                    commit_scores_range();
+                                }
+                            }
+                            placeholder="max score"
+                            style="max-width:6rem"
+                        />
+                        <button class="ghost" on:click=move |_| commit_scores_range()>"Filter"</button>
+                    </span>
+                    <span class="dim">
+                        <button
+                            class="ghost"
+                            on:click=move |_| {
+                                let off = scores_offset.get();
+                                if off >= PAGE_SIZE {
+                                    load_scores(off - PAGE_SIZE);
+                                }
+                            }
+                        >
+                            "← Prev"
+                        </button>
+                        <button
+                            class="ghost"
+                            disabled=move || !scores_maybe_more.get()
+                            on:click=move |_| {
+                                let off = scores_offset.get();
+                                load_scores(off + PAGE_SIZE);
+                            }
+                        >
+                            "Next →"
+                        </button>
+                    </span>
+                </div>
+                {move || view! { <div class="msg">{scores_msg.get()}</div> }}
+                <table>
+                    <tr><th>id</th><th>iter</th><th>role</th><th>score</th></tr>
+                    <For
+                        each=move || scores_rows.get()
+                        key=|r| r.get("id").and_then(Value::as_i64).unwrap_or_default()
+                        children=move |r| {
+                            view! {
+                                <tr>
+                                    <td class="mono">{cell(r.get("id").unwrap_or(&Value::Null))}</td>
+                                    <td class="mono">{cell(r.get("iteration").unwrap_or(&Value::Null))}</td>
+                                    <td>{cell(r.get("role").unwrap_or(&Value::Null))}</td>
+                                    <td class="mono">{cell(r.get("score").unwrap_or(&Value::Null))}</td>
+                                </tr>
+                            }
+                        }
+                    />
+                </table>
+            </div>
+            <div class="row">
+                <button class="ghost" on:click=move |_| export_dump()>"Export JSON"</button>
+                <button class="ghost" on:click=move |_| refresh_all()>"Refresh"</button>
+                {move || view! { <span class="dim">{export_msg.get()}</span> }}
+            </div>
         </>
     }
 }
@@ -1105,6 +1543,57 @@ fn Maintenance() -> impl IntoView {
             }
         });
     };
+
+    // Prune dry-run preview: POST {action: prune, dry_run: true} and show
+    // the would_prune counts without deleting anything.
+    let preview_prune = {
+        let (older_than, set_msg) = (older_than, set_msg);
+        move || {
+            let body = match prune_preview_body(&older_than.get()) {
+                Ok(b) => b,
+                Err(e) => {
+                    set_msg.set(e);
+                    return;
+                }
+            };
+            let set_msg = set_msg;
+            spawn_local(async move {
+                match api("POST", "/api/db/maintenance", Some(&body)).await {
+                    Ok(v) => match prune_preview_label(&v) {
+                        Ok(label) => set_msg.set(label),
+                        Err(e) => set_msg.set(format!("preview failed: {e}")),
+                    },
+                    Err(e) => set_msg.set(format!("preview failed: {e}")),
+                }
+            });
+        }
+    };
+
+    // DB growth trend: sample db_file_bytes from /api/health once on open
+    // and every 10s while this panel is mounted (last 30 samples kept).
+    let (size_history, set_size_history) = signal(Vec::<u64>::new());
+    let poll_health = {
+        let set_size_history = set_size_history;
+        move || {
+            let set_size_history = set_size_history;
+            spawn_local(async move {
+                if let Ok(v) = api("GET", "/api/health", None).await {
+                    if let Some(bytes) = v.get("db_file_bytes").and_then(Value::as_u64) {
+                        set_size_history.update(|h| {
+                            h.push(bytes);
+                            if h.len() > 30 {
+                                h.remove(0);
+                            }
+                        });
+                    }
+                }
+            });
+        }
+    };
+    poll_health();
+    if let Ok(handle) = set_interval_with_handle(poll_health, std::time::Duration::from_secs(10)) {
+        on_cleanup(move || handle.clear());
+    }
 
     let (files, set_files) = signal(Vec::<(String, String)>::new());
 
@@ -1212,6 +1701,7 @@ fn Maintenance() -> impl IntoView {
                     >
                         "Prune older than"
                     </button>
+                    <button class="ghost" on:click=move |_| preview_prune()>"Preview"</button>
                 </div>
                 <div class="row">
                     <button class="act danger" on:click=move |_| reset()>
@@ -1219,6 +1709,29 @@ fn Maintenance() -> impl IntoView {
                     </button>
                 </div>
                 {move || view! { <div class="msg">{msg.get()}</div> }}
+            </div>
+            <div class="panel">
+                <h2>"DB size trend"</h2>
+                <div class="dim" style="font-size:.72rem;margin:-.4rem 0 .5rem">
+                    "sampled from /api/health every 10s while this page is open"
+                </div>
+                {move || {
+                    let hist = size_history.get();
+                    match trend_summary(&hist) {
+                        Some(summary) => view! {
+                            <div class="mono">
+                                <div>{summary}</div>
+                                <div style="font-size:1.2rem;letter-spacing:1px">
+                                    {text_sparkline(
+                                        &hist.iter().map(|v| *v as f64).collect::<Vec<f64>>()
+                                    )}
+                                </div>
+                            </div>
+                        }
+                        .into_any(),
+                        None => view! { <span class="dim">"collecting samples…"</span> }.into_any(),
+                    }
+                }}
             </div>
             <div class="panel">
                 <h2>"Plan / state"</h2>

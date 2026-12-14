@@ -187,6 +187,7 @@ impl<E: Engine> EngineRegistry<E> {
                 temperature: model.temperature,
                 max_tokens: model.max_tokens,
                 streaming: node.streaming,
+                timeout_secs: model.timeout_secs,
             };
             nodes.insert(name.clone(), RigEngine::new(&cfg)?);
         }
@@ -327,6 +328,45 @@ impl Engine for StoppingEngine {
     }
 }
 
+/// Engine that sleeps before answering (`--stage-timeout` tests): the call
+/// takes `delay`, so a short per-stage budget times it out.
+#[derive(Debug)]
+pub struct SlowEngine {
+    delay: std::time::Duration,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl SlowEngine {
+    pub fn new(delay: std::time::Duration) -> Self {
+        Self {
+            delay,
+            calls: Default::default(),
+        }
+    }
+
+    pub fn call_count(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Engine for SlowEngine {
+    fn complete<'a>(
+        &'a self,
+        _req: Completion<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionOut>> + Send + 'a>> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async move {
+            tokio::time::sleep(self.delay).await;
+            Ok(CompletionOut {
+                text: r#"{"summary":"slow result"}"#.into(),
+                prompt_tokens: None,
+                completion_tokens: None,
+            })
+        })
+    }
+}
+
 /// Engine that always fails (error-path tests).
 #[derive(Debug, Default)]
 pub struct FailingEngine;
@@ -421,6 +461,7 @@ mod tests {
             temperature: 0.7,
             max_tokens: 2048,
             streaming: false,
+            timeout_secs: None,
         };
         // Construction only; no network involved.
         assert!(RigEngine::new(&cfg).is_ok());

@@ -175,3 +175,95 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
         }
     }
 }
+
+/// `run --json-events <file>` tees the pipeline lifecycle stream as JSON
+/// lines (seq + event) for post-hoc stage-timing analysis.
+#[test]
+fn run_json_events_tees_the_lifecycle_stream() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let harness = Harness::new(4);
+    let events = harness.dir.path().join("events.jsonl");
+    let out = Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--project"])
+        .arg(harness.project_toml())
+        .args(["--max-iterations", "1"])
+        .arg("--json-events")
+        .arg(&events)
+        .output()
+        .expect("running mad-orchestra run");
+    assert!(
+        out.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = std::fs::read_to_string(&events).expect("events file");
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("valid JSON line"))
+        .collect();
+    assert!(!lines.is_empty(), "no events teed: {text}");
+    // Sequence ids are present, ascending, and start at 1.
+    let seqs: Vec<u64> = lines.iter().map(|l| l["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs.first(), Some(&1), "{seqs:?}");
+    assert!(seqs.windows(2).all(|w| w[1] > w[0]), "{seqs:?}");
+    // The stream carries the iteration start and at least one finished stage
+    // with its duration (the post-hoc timing analysis this flag exists for).
+    let types: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| l["event"]["type"].as_str())
+        .collect();
+    assert!(types.contains(&"iteration_started"), "{types:?}");
+    let finished = lines
+        .iter()
+        .find(|l| l["event"]["type"] == "stage_finished")
+        .expect("a finished stage event");
+    assert!(finished["event"]["duration_ms"].as_u64().is_some());
+    assert!(finished["event"]["role"].as_str().is_some());
+}
+
+/// `run --label <text>` stamps every run of the invocation with the
+/// experiment label; `runs --label` filters on it.
+#[test]
+fn run_label_tags_every_run_and_runs_filters() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let harness = Harness::new(5);
+    let out = Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--project"])
+        .arg(harness.project_toml())
+        .args(["--max-iterations", "1", "--label", "exp-x"])
+        .output()
+        .expect("running mad-orchestra run");
+    assert!(
+        out.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let runs_out = Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["runs", "--project"])
+        .arg(harness.project_toml())
+        .args(["--label", "exp-x", "--json"])
+        .output()
+        .expect("running mad-orchestra runs");
+    let runs: serde_json::Value = serde_json::from_slice(&runs_out.stdout).unwrap();
+    let items = runs.as_array().unwrap();
+    assert!(!items.is_empty());
+    for r in items {
+        assert_eq!(r["label"], "exp-x", "{r}");
+    }
+    // An unknown label matches nothing.
+    let none_out = Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["runs", "--project"])
+        .arg(harness.project_toml())
+        .args(["--label", "nope", "--json"])
+        .output()
+        .unwrap();
+    let none: serde_json::Value = serde_json::from_slice(&none_out.stdout).unwrap();
+    assert!(none.as_array().unwrap().is_empty());
+}

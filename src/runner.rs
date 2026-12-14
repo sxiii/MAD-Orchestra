@@ -25,6 +25,14 @@ pub struct RunOptions {
     pub max_iterations: Option<u32>,
     /// Halt on the first failed stage.
     pub stop_on_error: Option<bool>,
+    /// Experiment label stamped on every run row of this invocation
+    /// (`runs --label` filters on it afterwards).
+    pub label: Option<String>,
+    /// Resolve and return the run plan without starting (`POST /api/run`
+    /// dry-run preview): the handler answers with the resolved plan JSON;
+    /// the runner never sees `dry_run: true`.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// Snapshot of the runner state (`GET /api/run/status` and SSE events).
@@ -215,8 +223,14 @@ async fn run_project(
     )
     .with_stop_flag(stop.clone())
     .with_stop_on_error(opts.stop_on_error.unwrap_or(false))
+    .with_label(opts.label.clone())
     .with_git_snapshot(cfg.snapshot.git)
     .with_event_tx(events.clone());
+    // `[model] timeout_secs`: per-stage engine-call budget from config
+    // (the CLI `run --stage-timeout` overrides it for one invocation).
+    if let Some(secs) = cfg.model.timeout_secs.filter(|s| *s >= 1) {
+        pipeline = pipeline.with_stage_timeout(std::time::Duration::from_secs(secs));
+    }
     pipeline.run().await
 }
 

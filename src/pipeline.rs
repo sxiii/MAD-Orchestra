@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use tracing::{info, warn};
 
 use crate::config::{AgentStore, ContextConfig, RetryConfig, Stage};
@@ -199,6 +199,15 @@ pub struct Pipeline<'a, E: Engine> {
     stop_after_failures: Option<usize>,
     /// Consecutive-failure streak per role for [`Self::stop_after_failures`].
     fail_streaks: std::collections::BTreeMap<String, usize>,
+    /// `run --label <text>`: experiment tag stamped on every run row of the
+    /// invocation (`runs --label` filters on it); `None` leaves runs
+    /// unlabeled.
+    label: Option<String>,
+    /// `run --resume`: continue from the `state` iteration anchor (the last
+    /// committed iteration) instead of restarting at 1 — crashed-run recovery
+    /// without a full replay. The anchor is read at run start; a missing or
+    /// unparseable anchor falls back to a full run.
+    resume: bool,
 }
 
 impl<'a, E: Engine> Pipeline<'a, E> {
@@ -235,6 +244,8 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             stage_timeout: None,
             stop_after_failures: None,
             fail_streaks: Default::default(),
+            label: None,
+            resume: false,
         }
     }
 
@@ -258,6 +269,12 @@ impl<'a, E: Engine> Pipeline<'a, E> {
     }
 
     /// Halt the pipeline on the first failed stage instead of continuing.
+    ///
+    /// Group semantics: a parallel stage group runs its members to
+    /// completion together (`join_all`) — a failing member does **not**
+    /// cancel in-flight siblings, and the group's outcomes are all recorded
+    /// before the halt takes effect. The chain then stops before the next
+    /// stage (or the next iteration); nothing after the failing group runs.
     pub fn with_stop_on_error(mut self, yes: bool) -> Self {
         self.stop_on_error = yes;
         self
@@ -302,6 +319,22 @@ impl<'a, E: Engine> Pipeline<'a, E> {
         self
     }
 
+    /// Stamp an experiment label on every run row of the invocation
+    /// (`run --label`); `runs --label <text>` filters on it afterwards.
+    pub fn with_label(mut self, label: Option<String>) -> Self {
+        self.label = label.filter(|l| !l.is_empty());
+        self
+    }
+
+    /// Continue from the `state` iteration anchor instead of iteration 1
+    /// (`run --resume`): iterations `anchor+1..=iterations` run; a missing
+    /// anchor (fresh db) runs the full chain, and an anchor at or beyond the
+    /// resolved chain runs nothing (the chain is already complete).
+    pub fn with_resume(mut self, yes: bool) -> Self {
+        self.resume = yes;
+        self
+    }
+
     pub fn with_git_snapshot(mut self, yes: bool) -> Self {
         self.git_snapshot = yes;
         self
@@ -324,10 +357,36 @@ impl<'a, E: Engine> Pipeline<'a, E> {
         let mut report = PipelineReport::default();
         let started = Instant::now();
         // `--only-iteration <n>` collapses the loop to the single iteration
-        // `n` (debugging aid); otherwise the full `1..=iterations` chain.
-        let chain = match self.only_iteration {
-            Some(n) => n..=n,
-            None => 1..=self.iterations,
+        // `n` (debugging aid); `--resume` continues from the `state` anchor
+        // (the last committed iteration) instead of replaying from 1;
+        // otherwise the full `1..=iterations` chain.
+        let chain = match (self.only_iteration, self.resume) {
+            (Some(n), _) => n..=n,
+            (None, true) => {
+                let anchor = self
+                    .db
+                    .get_state("iteration")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.parse::<u32>().ok());
+                match anchor {
+                    Some(a) if a >= self.iterations => {
+                        warn!(
+                            anchor = a,
+                            iterations = self.iterations,
+                            "resume anchor is at or beyond the resolved chain — nothing to run"
+                        );
+                        // `a+1 > iterations` makes the range empty.
+                        (a + 1)..=self.iterations
+                    }
+                    Some(a) => (a + 1)..=self.iterations,
+                    None => {
+                        info!("resume: no iteration anchor in state — running the full chain");
+                        1..=self.iterations
+                    }
+                }
+            }
+            (None, false) => 1..=self.iterations,
         };
         'outer: for iteration in chain {
             if self.stopped() {
@@ -452,7 +511,7 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                             Ok(out) => {
                                 self.emit(RunEvent::StageFinished {
                                     iteration,
-                                    role,
+                                    role: role.clone(),
                                     ok: out.ok,
                                     duration_ms: out.bench.duration_ms,
                                 });
@@ -673,7 +732,7 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                             (Some(p), Some(c)) => Some((p, c)),
                             _ => None,
                         };
-                        self.db.insert_run(
+                        let run_id = self.db.insert_run(
                             iteration,
                             stage,
                             role,
@@ -681,6 +740,7 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                             Ok(&result),
                             usage,
                         )?;
+                        self.stamp_run_label(run_id)?;
                         self.db.insert_notes(iteration, role, &result.notes)?;
                         if let Some(score) = result.score {
                             self.db.insert_score(iteration, role, score)?;
@@ -699,7 +759,7 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                     }
                     Err(e) => {
                         warn!(iteration, role, error = %e, "unparseable agent output");
-                        self.db.insert_run(
+                        let run_id = self.db.insert_run(
                             iteration,
                             stage,
                             role,
@@ -707,6 +767,7 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                             Err("bad agent output"),
                             None,
                         )?;
+                        self.stamp_run_label(run_id)?;
                         return Ok(StageOutcome {
                             ok: false,
                             bench: bench(None),
@@ -726,7 +787,7 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             }
         };
         warn!(iteration, role, error = %last_err, "engine error");
-        self.db.insert_run(
+        let run_id = self.db.insert_run(
             iteration,
             stage,
             role,
@@ -734,6 +795,7 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             Err(&last_err.to_string()),
             None,
         )?;
+        self.stamp_run_label(run_id)?;
         Ok(StageOutcome {
             ok: false,
             bench: bench(None),
@@ -742,6 +804,15 @@ impl<'a, E: Engine> Pipeline<'a, E> {
 
     fn storeselection(&self, role: &str) -> Option<&crate::config::AgentSelection> {
         self.selections.get(role)
+    }
+
+    /// Stamp the invocation's `--label` on a freshly inserted run row (a
+    /// no-op when the run is unlabeled).
+    fn stamp_run_label(&self, run_id: i64) -> Result<()> {
+        if let Some(label) = &self.label {
+            self.db.set_run_label(run_id, label)?;
+        }
+        Ok(())
     }
 
     /// Write a role proposal as a draft for human review (never auto-added).
@@ -838,7 +909,9 @@ pub fn ensure_plan_md(workspace: &std::path::Path, stages: &[Stage]) -> Result<(
 mod tests {
     use super::*;
     use crate::config::ProjectConfig;
-    use crate::engine::{FlakyEngine, MockEngine};
+    use crate::engine::{CompletionOut, FlakyEngine, MockEngine};
+    use std::future::Future;
+    use std::pin::Pin;
 
     struct Fixture {
         dir: std::path::PathBuf,
@@ -1295,13 +1368,113 @@ stages = ["manager", "developer", "verifyer"]
     }
 
     #[tokio::test]
+    async fn stage_timeout_fails_slow_stage_without_retry() {
+        use crate::engine::SlowEngine;
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        // The engine takes 10s per call; the 1ms stage budget must cut it
+        // short — recorded as a timeout failure, chain keeps going.
+        let engine = registry(SlowEngine::new(std::time::Duration::from_secs(10)));
+        let stages = vec![Stage::One("manager".into())];
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            2,
+            f.dir.clone(),
+            ContextConfig::default(),
+            // Generous retries: the timeout must NOT consume them.
+            RetryConfig {
+                attempts: 5,
+                delay_ms: 1,
+            },
+        )
+        .with_stage_timeout(std::time::Duration::from_millis(1));
+        let report = p.run().await.unwrap();
+        assert_eq!(report.stages_failed, 2, "both iterations timed out");
+        assert_eq!(report.stages_ok, 0);
+        // Exactly one engine call per stage: the timeout is not retried.
+        assert_eq!(engine.local().call_count(), 2);
+        // The failure is recorded with a timeout error kind.
+        let runs = db.all_runs().unwrap();
+        assert_eq!(runs.len(), 2);
+        for r in &runs {
+            assert!(!r.ok);
+            assert_eq!(
+                crate::db::run_error_kind(r.ok, r.error.as_deref()),
+                Some("timeout"),
+                "{r:?}"
+            );
+        }
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn stop_after_failures_halts_on_repeated_role_failures() {
+        use crate::engine::FailingEngine;
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        let engine = registry(FailingEngine);
+        let stages = vec![Stage::One("manager".into())];
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            5,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        )
+        .with_stop_after_failures(2);
+        let report = p.run().await.unwrap();
+        // Iteration 1 completes (failure recorded but under the limit);
+        // iteration 2 fails twice in a row for `manager` -> halt.
+        assert_eq!(report.iterations_run, 1);
+        assert_eq!(report.stages_failed, 2);
+        // Without the guard the full 5-iteration chain would run.
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn stop_after_failures_resets_streak_on_success() {
+        use crate::engine::FlakyEngine;
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        // One early failure, then successes: the streak resets, so the
+        // whole 3-iteration chain runs to completion.
+        let engine = registry(FlakyEngine::new(1));
+        let stages = vec![Stage::One("manager".into())];
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            3,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        )
+        .with_stop_after_failures(3);
+        let report = p.run().await.unwrap();
+        assert_eq!(report.iterations_run, 3, "streak reset on success");
+        assert_eq!(report.stages_failed, 1);
+        assert_eq!(report.stages_ok, 2);
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
     async fn prompt_dump_writes_system_and_user_files() {
         let f = fixture();
         let db = Db::open_memory().unwrap();
         let engine = registry(MockEngine::default());
         let stages = vec![Stage::One("manager".into())];
         let dump_dir = f.dir.join("prompts");
-        let p = Pipeline::new(
+        let mut p = Pipeline::new(
             &db,
             &engine,
             &f.store,
@@ -1313,7 +1486,6 @@ stages = ["manager", "developer", "verifyer"]
             no_retry(),
         )
         .with_prompt_dump(Some(dump_dir.clone()));
-        let mut p = p;
         let report = p.run().await.unwrap();
         assert_eq!(report.stages_ok, 1);
         // Both prompt halves landed on disk, keyed by iteration/stage/role.
@@ -1591,6 +1763,210 @@ stages = ["manager", "developer", "verifyer"]
         assert_eq!(report.stages_failed, 0);
         // Only the two known roles actually hit the engine.
         assert_eq!(engine.local().call_count(), 2);
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+    /// Engine that fails (engine error) when the system prompt contains
+    /// `needle` — the fixture AGENT.md files carry "`<role>` role.", so this
+    /// fails exactly one role deterministically (group-semantics tests).
+    #[derive(Debug)]
+    struct RoleFailingEngine {
+        needle: String,
+    }
+
+    impl Engine for RoleFailingEngine {
+        fn complete<'a>(
+            &'a self,
+            req: Completion<'a>,
+        ) -> Pin<Box<dyn Future<Output = Result<CompletionOut>> + Send + 'a>> {
+            let failing = req.system.contains(&self.needle);
+            if failing {
+                Box::pin(async { Err(anyhow!("role failure for testing")) })
+            } else {
+                Box::pin(async {
+                    Ok(CompletionOut {
+                        text: r#"{"summary":"ok"}"#.into(),
+                        prompt_tokens: None,
+                        completion_tokens: None,
+                    })
+                })
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn label_tags_every_run_of_the_invocation() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        let engine = registry(MockEngine::default());
+        let stages = vec![Stage::One("manager".into()), Stage::One("developer".into())];
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            1,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        );
+        p = p.with_label(Some("exp-a".to_string()));
+        p.run().await.unwrap();
+        let runs = db.all_runs().unwrap();
+        assert_eq!(runs.len(), 2);
+        for r in &runs {
+            assert_eq!(r.label.as_deref(), Some("exp-a"), "{r:?}");
+        }
+        // No label: runs stay unlabeled.
+        let db2 = Db::open_memory().unwrap();
+        let engine2 = registry(MockEngine::default());
+        let mut p2 = Pipeline::new(
+            &db2,
+            &engine2,
+            &f.store,
+            empty_sel(),
+            &stages,
+            1,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        );
+        p2 = p2.with_label(None);
+        p2.run().await.unwrap();
+        assert!(db2.all_runs().unwrap().iter().all(|r| r.label.is_none()));
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn resume_continues_from_state_anchor() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        // A crashed run left the anchor at iteration 1 of a 3-iteration chain.
+        db.set_state("iteration", "1").unwrap();
+        let stages = vec![Stage::One("manager".into())];
+        let engine = registry(MockEngine::default());
+        let p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            3,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        );
+        let report = p.with_resume(true).run().await.unwrap();
+        assert_eq!(report.iterations_run, 2, "{report:?}");
+        let mut iters: Vec<u32> = db.all_runs().unwrap().iter().map(|r| r.iteration).collect();
+        iters.sort();
+        assert_eq!(iters, vec![2, 3], "{iters:?}");
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn resume_without_anchor_runs_the_full_chain() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        let stages = vec![Stage::One("manager".into())];
+        let engine = registry(MockEngine::default());
+        let p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            2,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        );
+        let report = p.with_resume(true).run().await.unwrap();
+        assert_eq!(report.iterations_run, 2);
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn resume_beyond_the_chain_runs_nothing() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        db.set_state("iteration", "3").unwrap();
+        let stages = vec![Stage::One("manager".into())];
+        let engine = registry(MockEngine::default());
+        let p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            3,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        );
+        let report = p.with_resume(true).run().await.unwrap();
+        assert_eq!(report.iterations_run, 0);
+        assert!(db.all_runs().unwrap().is_empty());
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    /// `--stop-on-error` with a parallel stage group: the failing member
+    /// does not cancel its in-flight sibling (both outcomes are recorded),
+    /// and nothing after the group runs.
+    #[tokio::test]
+    async fn stop_on_error_lets_group_members_finish_then_halts() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        // The system prompt opens with "You are the <role> agent" (the team
+        // roster lists bare role names, so the full phrase is unambiguous).
+        let engine = registry(RoleFailingEngine {
+            needle: "You are the developer agent".into(),
+        });
+        let stages = vec![
+            Stage::Group(vec!["manager".into(), "developer".into()]),
+            Stage::One("tester".into()),
+        ];
+        // The fixture has no `tester` agent dir; add one so "did it run?" is
+        // answerable (an unknown role would be skipped either way).
+        std::fs::create_dir_all(f.dir.join("agents").join("tester")).unwrap();
+        std::fs::write(
+            f.dir.join("agents").join("tester").join("AGENT.md"),
+            "tester role.",
+        )
+        .unwrap();
+        let cfg: ProjectConfig = toml::from_str(
+            r#"
+[model]
+base_url = "u"
+model = "m"
+[chain]
+stages = ["manager", "developer", "tester"]
+"#,
+        )
+        .unwrap();
+        let store = AgentStore::load(&f.dir.join("agents"), &cfg).unwrap();
+        let p = Pipeline::new(
+            &db,
+            &engine,
+            &store,
+            empty_sel(),
+            &stages,
+            1,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        );
+        let report = p.with_stop_on_error(true).run().await.unwrap();
+        // Both group members completed and were recorded: one ok, one failed.
+        assert_eq!(report.stages_ok, 1, "{report:?}");
+        assert_eq!(report.stages_failed, 1, "{report:?}");
+        // The stage after the group never ran, and the iteration did not
+        // complete (no iterations counted).
+        assert_eq!(report.iterations_run, 0, "{report:?}");
+        let runs = db.all_runs().unwrap();
+        let mut roles: Vec<&str> = runs.iter().map(|r| r.role.as_str()).collect();
+        roles.sort();
+        assert_eq!(roles, vec!["developer", "manager"], "{runs:?}");
         std::fs::remove_dir_all(&f.dir).ok();
     }
 }

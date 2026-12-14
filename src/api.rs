@@ -38,14 +38,25 @@ pub struct ApiState {
     /// site's index.html and static files instead of the embedded page.
     pub site: Option<PathBuf>,
     /// Bearer token required by `/api/*` when set (`MAD_UI_TOKEN` or
-    /// `serve --token-file`).
-    pub token: Option<String>,
+    /// `serve --token-file`). Behind a lock so `serve --reload-token` can
+    /// rotate it on SIGHUP without restarting an active serve.
+    pub token: Arc<std::sync::RwLock<Option<String>>>,
     /// Opt-in `Access-Control-Allow-Origin` value (`serve --cors`), so a
     /// separately-hosted UI can call the API without a proxy.
     pub cors: Option<String>,
     /// When `serve` bound (reported by `/health` as `started_at`, so uptime
     /// probes don't need the pid file); `None` for in-process test states.
     pub started_at: Option<std::time::SystemTime>,
+    /// `serve --read-only`: every `/api/*` write (non-GET/HEAD) is rejected
+    /// with 403 — monitor-only deployments.
+    pub read_only: bool,
+    /// `serve --access-log`: emit the structured one-line access log for
+    /// `/api/*` calls (method, path, status, duration ms) in addition to the
+    /// per-request trace.
+    pub access_log: bool,
+    /// `serve --rate-limit`: per-token (or per-anon-client) sliding-window
+    /// cap on `/api/*` write requests; excess gets 429.
+    pub rate_limiter: Option<Arc<RateLimiter>>,
 }
 
 impl ApiState {
@@ -57,9 +68,12 @@ impl ApiState {
             workspace: None,
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         })
     }
 }
@@ -80,7 +94,9 @@ async fn require_token(
     req: axum::extract::Request,
     next: Next,
 ) -> axum::response::Response {
-    let Some(expected) = &state.token else {
+    // Snapshot under the lock: `--reload-token` may swap it on SIGHUP.
+    let expected = state.token.read().unwrap().clone();
+    let Some(expected) = expected else {
         return next.run(req).await;
     };
     let header_ok = req
@@ -91,7 +107,7 @@ async fn require_token(
     let query_ok = req.uri().query().is_some_and(|q| {
         q.split('&')
             .filter_map(|pair| pair.split_once('='))
-            .any(|(k, v)| k == "token" && token_matches(expected, v))
+            .any(|(k, v)| k == "token" && token_matches(&expected, v))
     });
     if header_ok || query_ok {
         next.run(req).await
@@ -102,6 +118,131 @@ async fn require_token(
         )
             .into_response()
     }
+}
+
+/// Sliding-window per-key request limiter (`serve --rate-limit <N>`): at
+/// most `max_per_minute` requests per key inside a one-minute window; the
+/// key is the caller's token (or the shared anonymous bucket when no token
+/// is configured), so one abusive client can't exhaust another's budget.
+#[derive(Debug)]
+pub struct RateLimiter {
+    max_per_minute: u64,
+    window: std::time::Duration,
+    hits: std::sync::Mutex<std::collections::HashMap<String, Vec<std::time::Instant>>>,
+}
+
+impl RateLimiter {
+    /// Limiter allowing `max_per_minute` requests per key per minute.
+    pub fn new(max_per_minute: u64) -> Self {
+        Self::with_window(max_per_minute, std::time::Duration::from_secs(60))
+    }
+
+    /// Limiter with an explicit window (tests use a short one).
+    pub fn with_window(max_per_minute: u64, window: std::time::Duration) -> Self {
+        Self {
+            max_per_minute,
+            window,
+            hits: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// Requests per minute allowed per key.
+    pub fn max_per_minute(&self) -> u64 {
+        self.max_per_minute
+    }
+
+    /// Record one request for `key`; `true` when it is within the budget,
+    /// `false` when the window is already full (the caller answers 429).
+    pub fn permit(&self, key: &str) -> bool {
+        let now = std::time::Instant::now();
+        let mut hits = self.hits.lock().unwrap();
+        let entry = hits.entry(key.to_string()).or_default();
+        entry.retain(|t| now.duration_since(*t) < self.window);
+        if entry.len() as u64 >= self.max_per_minute {
+            return false;
+        }
+        entry.push(now);
+        true
+    }
+}
+
+/// Rate-limit bucket key for a request: the bearer token, the `?token=`
+/// query value, or the shared `"anon"` bucket. The key never reaches the
+/// logs (it is only a HashMap key inside the limiter).
+fn auth_key(headers: &axum::http::HeaderMap, query: Option<&str>) -> String {
+    if let Some(v) = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    {
+        return format!("t:{v}");
+    }
+    if let Some(key) = query.and_then(|q| {
+        q.split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(k, _)| *k == "token")
+            .map(|(_, v)| v)
+    }) {
+        return format!("t:{key}");
+    }
+    "anon".to_string()
+}
+
+/// Whether a method mutates state (everything but safe reads): the guard
+/// applies to these on `/api/*` for `--read-only` and `--rate-limit`.
+fn is_write_method(method: &axum::http::Method) -> bool {
+    method != axum::http::Method::GET && method != axum::http::Method::HEAD
+}
+
+/// `/api/*` write guard (`serve --read-only` + `--rate-limit`): in read-only
+/// mode every write is rejected with 403 before auth (the mode is a property
+/// of the deployment, not of the caller); otherwise write requests pass
+/// through the per-token sliding-window rate limiter (429 + `Retry-After`
+/// when the bucket is full).
+async fn write_guard(
+    State(state): State<Arc<ApiState>>,
+    req: axum::extract::Request,
+    next: Next,
+) -> axum::response::Response {
+    if !is_write_method(req.method()) {
+        return next.run(req).await;
+    }
+    if state.read_only {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "server is in read-only mode (--read-only)"
+            })),
+        )
+            .into_response();
+    }
+    if let Some(limiter) = &state.rate_limiter {
+        let key = auth_key(req.headers(), req.uri().query());
+        if !limiter.permit(&key) {
+            let mut res = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({
+                    "error": format!(
+                        "rate limit exceeded ({} writes/minute per token)",
+                        limiter.max_per_minute()
+                    )
+                })),
+            )
+                .into_response();
+            res.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from_static("60"),
+            );
+            return res;
+        }
+    }
+    next.run(req).await
+}
+
+/// One-line access-log record for `serve --access-log` (pure formatter so
+/// the shape is unit-testable): `METHOD /path -> STATUS 12ms`.
+fn access_log_line(method: &str, path: &str, status: u16, duration_ms: u128) -> String {
+    format!("{method} {path} -> {status} {duration_ms}ms")
 }
 
 /// Whether a query string carries a `token=` pair (presence only — never
@@ -115,20 +256,38 @@ fn query_has_token(query: Option<&str>) -> bool {
     })
 }
 
-/// Log every API request (method, path, status, and whether the URL carried
-/// a `?token=` — presence only, never the value) via tracing.
-async fn log_requests(req: axum::extract::Request, next: Next) -> impl IntoResponse {
+/// Log every API request (method, path, status, duration, and whether the
+/// URL carried a `?token=` — presence only, never the value) via tracing.
+/// With `serve --access-log`, `/api/*` calls additionally get the structured
+/// one-line access record (`METHOD /path -> STATUS 12ms`) on the
+/// `mad_orchestra::access` target — request visibility on exposed binds
+/// without a reverse proxy.
+async fn log_requests(
+    State(state): State<Arc<ApiState>>,
+    req: axum::extract::Request,
+    next: Next,
+) -> impl IntoResponse {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let token_in_query = query_has_token(req.uri().query());
+    let started = std::time::Instant::now();
     let res = next.run(req).await;
+    let duration_ms = started.elapsed().as_millis();
     tracing::info!(
         method = %method,
         path = %path,
         status = res.status().as_u16(),
+        duration_ms = duration_ms,
         token_in_query = token_in_query,
         "api request"
     );
+    if state.access_log && path.starts_with("/api") {
+        tracing::info!(
+            target: "mad_orchestra::access",
+            "{}",
+            access_log_line(method.as_str(), &path, res.status().as_u16(), duration_ms)
+        );
+    }
     res
 }
 
@@ -259,6 +418,9 @@ pub struct RunQuery {
     /// `true` adds a `total` field: the unpaginated match count for paging
     /// consumers (same semantics as the CLI `runs --total`).
     pub total: Option<bool>,
+    /// Keep only runs carrying this exact experiment label
+    /// (`run --label` bookkeeping; exact match).
+    pub label: Option<String>,
 }
 
 /// Query parameters for `GET /scores`, mirroring [`crate::db::ScoreFilter`].
@@ -349,15 +511,23 @@ pub fn router_with_body_limit(state: Arc<ApiState>, max_body_bytes: Option<usize
             "/agents/{role}",
             get(agent_get).put(agent_put).delete(agent_delete),
         )
+        .route("/config/schema", get(config_schema))
         .route("/db/maintenance", post(db_maintenance))
         .route("/db/stats", get(db_stats))
         .route("/doctor", get(doctor_api))
         .route("/reset", post(api_reset))
         .route("/files/{name}", get(files_get))
         .route("/notes", post(api_create_note))
+        .route("/agents/{role}/variants", post(agent_variants_bulk))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_token,
+        ))
+        // Outermost: read-only rejection and rate limiting apply before the
+        // token check, so neither depends on knowing the credential.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            write_guard,
         ))
         .with_state(state.clone());
     let mut app = Router::new()
@@ -376,9 +546,15 @@ pub fn router_with_body_limit(state: Arc<ApiState>, max_body_bytes: Option<usize
     } else {
         app = app.route("/", get(index));
     }
-    let mut app = app.layer(axum::middleware::from_fn(log_requests)).layer(
-        axum::middleware::from_fn_with_state(state.clone(), cors_headers),
-    );
+    let mut app = app
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            log_requests,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            cors_headers,
+        ));
     if let Some(max) = max_body_bytes {
         app = app.layer(axum::extract::DefaultBodyLimit::max(max));
     }
@@ -682,6 +858,7 @@ const RUN_LIST_FIELDS: &[&str] = &[
     "ok",
     "summary",
     "error",
+    "label",
     "error_kind",
 ];
 
@@ -719,6 +896,7 @@ async fn runs(
         tokens_gt: q.tokens_gt,
         tokens_lt: q.tokens_lt,
         older_than: q.older_than,
+        label: q.label.as_deref(),
     };
     let mut runs = state
         .db
@@ -733,6 +911,7 @@ async fn runs(
             serde_json::json!({
                 "id": r.id, "iteration": r.iteration, "stage": r.stage, "role": r.role,
                 "variant": r.variant, "ok": r.ok, "summary": r.summary, "error": r.error,
+                "label": r.label,
                 "error_kind": crate::db::run_error_kind(r.ok, r.error.as_deref()),
             })
         })
@@ -915,6 +1094,10 @@ async fn run_start(
         )
             .into_response();
     };
+    if opts.dry_run {
+        // Preview mode: resolve the plan and answer without starting.
+        return dry_run_preview(project, &opts);
+    }
     match state.runner.start(project, opts) {
         Ok(()) => (
             StatusCode::ACCEPTED,
@@ -932,6 +1115,82 @@ async fn run_start(
         )
             .into_response(),
         Err(StartError::Thread(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/run` with `"dry_run": true`: the resolved run plan as JSON
+/// (same shape as the CLI `run --dry-run --json`) without starting anything.
+/// Config errors answer 400 like a real start; the effective (capped)
+/// iteration count is reported alongside the plan.
+fn dry_run_preview(
+    project: &std::path::Path,
+    opts: &crate::runner::RunOptions,
+) -> axum::response::Response {
+    let mut cfg = match crate::config::ProjectConfig::load(project) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("{e:#}") })),
+            )
+                .into_response()
+        }
+    };
+    if let Some(url) = &opts.base_url {
+        cfg.model.base_url = url.clone();
+    }
+    if let Err(e) = cfg.validate() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("{e:#}") })),
+        )
+            .into_response();
+    }
+    let iterations = opts
+        .max_iterations
+        .unwrap_or(cfg.chain.iterations)
+        .min(cfg.chain.iterations);
+    let dir = project
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let workspace = match &cfg.root {
+        Some(root) => dir.join(root),
+        None => dir.to_path_buf(),
+    };
+    match crate::plan::plan_json(&workspace, &cfg) {
+        Ok(mut plan) => {
+            plan["iterations"] = serde_json::json!(iterations);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "dry_run": true,
+                    "iterations": iterations,
+                    "plan": plan,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /api/config/schema` — the JSON schema of `project.toml` (generated
+/// from the config types with schemars), so a UI config editor can validate
+/// input client-side instead of round-tripping through `PUT /api/config`.
+async fn config_schema() -> axum::response::Response {
+    let schema = schemars::schema_for!(crate::config::ProjectConfig);
+    match serde_json::to_value(&schema) {
+        Ok(value) => Json(value).into_response(),
+        Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": format!("{e:#}") })),
         )
@@ -1283,6 +1542,48 @@ async fn agent_put(
         }
     }
     agent_get(State(state), Path(role)).await
+}
+
+/// Body of `POST /api/agents/{role}/variants`: several variants at once
+/// (`{"variants": {"name": "content", ...}}`) — bulk import without one PUT
+/// per variant.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentVariantsBody {
+    variants: std::collections::BTreeMap<String, String>,
+}
+
+/// `POST /api/agents/{role}/variants` — bulk variant import: write every
+/// entry of `{"variants": {name: content}}` as `agents/<role>/variants/
+/// <name>.md` in one request (the role directory is created when missing;
+/// names follow the same rule as `PUT /api/agents/{role}`).
+async fn agent_variants_bulk(
+    State(state): State<Arc<ApiState>>,
+    Path(role): Path<String>,
+    Json(body): Json<AgentVariantsBody>,
+) -> axum::response::Response {
+    if !valid_name(&role) || body.variants.keys().any(|name| !valid_name(name)) {
+        return bad_name();
+    }
+    let Some(dir) = agents_dir(&state) else {
+        return not_served();
+    };
+    let role_dir = dir.join(&role);
+    if let Err(e) = std::fs::create_dir_all(role_dir.join("variants")) {
+        return server_error(e);
+    }
+    let mut written = Vec::with_capacity(body.variants.len());
+    for (name, text) in &body.variants {
+        if let Err(e) = std::fs::write(role_dir.join("variants").join(format!("{name}.md")), text) {
+            return server_error(e);
+        }
+        written.push(name.clone());
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "role": role, "written": written })),
+    )
+        .into_response()
 }
 
 /// `DELETE /api/agents/{role}` — remove the role directory.
@@ -1738,6 +2039,13 @@ pub async fn serve(
         probe_engine: false,
         probe_engine_timeout_secs: None,
         open: false,
+        read_only: false,
+        socket: None,
+        tls_cert: None,
+        tls_key: None,
+        reload_token: false,
+        access_log: false,
+        rate_limit_per_minute: None,
     })
     .await
 }
@@ -1775,6 +2083,20 @@ pub struct ServeOpts<'a> {
     /// convenience — the actually-bound address is used, so an ephemeral
     /// `--addr` port still resolves).
     pub open: bool,
+    /// Monitor-only mode (`--read-only`): `/api/*` writes get 403.
+    pub read_only: bool,
+    /// Unix domain socket to listen on instead of TCP (`--socket`).
+    pub socket: Option<&'a std::path::Path>,
+    /// TLS certificate chain, PEM (`--tls-cert`; requires `tls_key`).
+    pub tls_cert: Option<&'a std::path::Path>,
+    /// TLS private key, PEM (`--tls-key`).
+    pub tls_key: Option<&'a std::path::Path>,
+    /// Re-read `--token-file` on SIGHUP (`--reload-token`).
+    pub reload_token: bool,
+    /// Structured one-line access log for `/api/*` (`--access-log`).
+    pub access_log: bool,
+    /// Per-token write-request budget per minute (`--rate-limit`).
+    pub rate_limit_per_minute: Option<u64>,
 }
 
 /// [`serve`] with the full option surface, incl. the `--cors` override.
@@ -1817,12 +2139,6 @@ pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
             tracing::warn!("{msg}");
         }
     }
-    if token.is_none() && !is_loopback_addr(addr) {
-        tracing::warn!(
-            "serving on non-loopback {addr} without MAD_UI_TOKEN — \
-             /api control endpoints are unauthenticated"
-        );
-    }
     if let Some(site) = site {
         if let Some(msg) = site_dir_warning(site) {
             tracing::warn!("{msg}");
@@ -1842,21 +2158,67 @@ pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
             None => tracing::warn!("--probe-engine: config unavailable, engine not probed"),
         }
     }
+    // Captured before `token`/`workspace` move into the state below.
+    let token_set = token.is_some();
     let state = Arc::new(ApiState {
         db: Mutex::new(db),
         project: Some(project.to_path_buf()),
-        workspace: Some(workspace),
+        workspace: Some(workspace.clone()),
         runner: Runner::default(),
         site: site.map(|p| p.to_path_buf()),
-        token,
+        token: Arc::new(std::sync::RwLock::new(token)),
         cors: opts.cors_origin.map(str::to_string),
         started_at: Some(std::time::SystemTime::now()),
+        read_only: opts.read_only,
+        access_log: opts.access_log,
+        rate_limiter: opts
+            .rate_limit_per_minute
+            .filter(|n| *n >= 1)
+            .map(|n| Arc::new(RateLimiter::new(n))),
     });
+    if let Some(n) = opts.rate_limit_per_minute {
+        if n < 1 {
+            anyhow::bail!("--rate-limit must be >= 1 (or unset)");
+        }
+        tracing::info!(
+            "write endpoints rate-limited to {n} requests/minute per token (--rate-limit)"
+        );
+    }
+    if opts.read_only {
+        tracing::info!("{}", read_only_info_line());
+    }
+    // Loud multi-line warning for the easy-misconfiguration combo: an
+    // exposed bind with no control token, especially on a fresh workspace
+    // (STATE.md/PLAN.md missing) where nobody has run the chain yet.
+    for line in exposed_bind_warnings(addr, token_set, &workspace) {
+        tracing::warn!("{line}");
+    }
+    // `--reload-token`: re-read the token file on SIGHUP so the control
+    // token can be rotated without restarting an active serve.
+    if opts.reload_token {
+        spawn_token_reloader(token_file, state.clone());
+    }
+    // TLS: `--tls-cert`/`--tls-key` wrap every accepted TCP stream, so
+    // exposed binds carry the token encrypted without a reverse proxy.
+    let tls_config = match (opts.tls_cert, opts.tls_key) {
+        (Some(cert), Some(key)) => {
+            Some(load_tls_config(cert, key).context("loading --tls-cert/--tls-key")?)
+        }
+        _ => None,
+    };
+    // Unix domain socket (`--socket`): local-only deployments need no port
+    // and get filesystem-permission access control for free.
+    if let Some(path) = opts.socket {
+        return serve_unix_socket(path, state, shutdown_timeout).await;
+    }
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
     let bound = listener.local_addr().context("reading bound address")?;
     tracing::info!("{}", bound_addr_message(addr, bound));
+    if tls_config.is_some() {
+        tracing::info!("TLS enabled (--tls-cert/--tls-key)");
+    }
     if let Some(max) = opts.max_body_bytes {
         tracing::info!("request bodies capped at {max} bytes (--max-body-bytes)");
     }
@@ -1872,30 +2234,75 @@ pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
         open_browser(&ui_url(bound));
     }
     let shutdown_state = state.clone();
-    let served = axum::serve(listener, router_with_body_limit(state, opts.max_body_bytes))
-        .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            // Graceful shutdown: ask an active run to stop after its current
-            // stage, then give it a moment to drain before exiting.
-            if shutdown_state.runner.stop() {
-                tracing::info!(
-                    "shutdown: draining active run (up to {}s)",
+    let router = router_with_body_limit(state, opts.max_body_bytes);
+    let shutdown = async move {
+        let _ = tokio::signal::ctrl_c().await;
+        // Graceful shutdown: ask an active run to stop after its current
+        // stage, then give it a moment to drain before exiting.
+        if shutdown_state.runner.stop() {
+            tracing::info!(
+                "shutdown: draining active run (up to {}s)",
+                shutdown_timeout.as_secs()
+            );
+            if !shutdown_state
+                .runner
+                .wait_until_idle(shutdown_timeout)
+                .await
+            {
+                tracing::warn!(
+                    "shutdown: run still active after {}s — exiting anyway",
                     shutdown_timeout.as_secs()
                 );
-                if !shutdown_state
-                    .runner
-                    .wait_until_idle(shutdown_timeout)
-                    .await
-                {
-                    tracing::warn!(
-                        "shutdown: run still active after {}s — exiting anyway",
-                        shutdown_timeout.as_secs()
-                    );
+            }
+        }
+    };
+    let served = match tls_config {
+        // TLS: manual accept loop wrapping each stream in the rustls
+        // acceptor (axum::serve only takes a plain TcpListener).
+        Some(acceptor) => {
+            let mut shutdown = std::pin::pin!(shutdown);
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let (stream, peer) = match accepted {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                tracing::warn!("accept failed: {e}");
+                                continue;
+                            }
+                        };
+                        let acceptor = acceptor.clone();
+                        let svc = hyper_util::service::TowerToHyperService::new(
+                            router.clone(),
+                        );
+                        tokio::spawn(async move {
+                            let tls_stream = match acceptor.accept(stream).await {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    tracing::debug!("TLS handshake failed from {peer}: {e}");
+                                    return;
+                                }
+                            };
+                            if let Err(e) = hyper_util::server::conn::auto::Builder::new(
+                                hyper_util::rt::TokioExecutor::new(),
+                            )
+                            .serve_connection(hyper_util::rt::TokioIo::new(tls_stream), svc)
+                            .await
+                            {
+                                tracing::debug!("TLS connection error: {e}");
+                            }
+                        });
+                    }
+                    _ = &mut shutdown => break,
                 }
             }
-        })
-        .await
-        .context("api server");
+            Ok(())
+        }
+        None => axum::serve(listener, router)
+            .with_graceful_shutdown(shutdown)
+            .await
+            .context("api server"),
+    };
     // The port/pid files describe this process; remove them on the way out
     // so stale files can't mislead automation after the process exits.
     if let Some(path) = port_file {
@@ -2023,6 +2430,200 @@ fn probe_engine_reachability(
     std::net::TcpStream::connect_timeout(&addr, timeout)
         .with_context(|| format!("engine {addr} unreachable"))?;
     Ok(addr)
+}
+
+/// Startup info line for `serve --read-only`: which endpoints stay live, so
+/// operators see the mode without guessing. Pure helper (unit-tested).
+fn read_only_info_line() -> String {
+    "read-only mode (--read-only): /api writes are rejected with 403; \
+     enabled read endpoints: GET /health, /runs, /runs/{id}, /notes, /scores, \
+     /export, /api/run (status), /api/run/events, /api/config, \
+     /api/config/schema, /api/agents, /api/agents/{role}, /api/files/{name}, \
+     /api/db/stats, /api/doctor"
+        .to_string()
+}
+
+/// Loud startup warnings for the exposed-bind misconfiguration combo: a
+/// non-loopback bind without a control token (the `/api` control endpoints
+/// are unauthenticated), escalated when the workspace also lacks STATE.md /
+/// PLAN.md (a fresh workspace on an exposed bind is the easy-misconfiguration
+/// case). Pure helper (unit-tested); returns the warning lines to log.
+fn exposed_bind_warnings(addr: &str, token_set: bool, workspace: &std::path::Path) -> Vec<String> {
+    if is_loopback_addr(addr) || token_set {
+        return Vec::new();
+    }
+    let mut lines = vec![format!(
+        "!!! WARNING: serving on non-loopback {addr} WITHOUT a control token — \
+         /api control endpoints are unauthenticated !!!"
+    )];
+    let mut missing = Vec::new();
+    for name in ["STATE.md", "PLAN.md"] {
+        if !workspace.join(name).is_file() {
+            missing.push(name);
+        }
+    }
+    if !missing.is_empty() {
+        lines.push(format!(
+            "!!! WARNING: workspace {} is missing {} — a fresh workspace on an \
+             exposed bind with no token is an easy misconfiguration; set \
+             --token-file (or MAD_UI_TOKEN) before exposing this serve !!!",
+            workspace.display(),
+            missing.join(" and ")
+        ));
+    }
+    lines
+}
+
+/// Load a TLS server config from PEM `--tls-cert` / `--tls-key` files:
+/// the certificate chain plus one private key (PKCS#8, SEC1, or PKCS#1).
+fn load_tls_config(
+    cert_path: &std::path::Path,
+    key_path: &std::path::Path,
+) -> Result<tokio_rustls::TlsAcceptor> {
+    let cert_pem = std::fs::read(cert_path)
+        .with_context(|| format!("reading --tls-cert {}", cert_path.display()))?;
+    let key_pem = std::fs::read(key_path)
+        .with_context(|| format!("reading --tls-key {}", key_path.display()))?;
+    let certs: Vec<_> = rustls_pemfile::certs(&mut cert_pem.as_slice())
+        .map(|r| r.map_err(|e| anyhow::anyhow!("parsing --tls-cert PEM: {e}")))
+        .collect::<std::result::Result<_, _>>()?;
+    anyhow::ensure!(
+        !certs.is_empty(),
+        "--tls-cert {} holds no certificates",
+        cert_path.display()
+    );
+    let mut reader = key_pem.as_slice();
+    let key = rustls_pemfile::private_key(&mut reader)
+        .map_err(|e| anyhow::anyhow!("parsing --tls-key PEM: {e}"))?
+        .ok_or_else(|| anyhow::anyhow!("--tls-key {} holds no private key", key_path.display()))?;
+    // ring: the pure-Rust provider (no C toolchain needed for the daemon);
+    // the deprecation note (no post-quantum) is acceptable for a local
+    // control-plane token channel.
+    #[allow(deprecated)]
+    let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .context("selecting TLS protocol versions")?
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .context("building TLS server config")?;
+    Ok(tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config)))
+}
+
+/// `serve --reload-token`: re-read the token file on every SIGHUP and swap
+/// the control token in place, so rotation needs no restart. Unix-only (the
+/// signal stream has no Windows equivalent); other platforms log once and
+/// skip. Best-effort: an unreadable file keeps the previous token.
+fn spawn_token_reloader(token_file: Option<&std::path::Path>, state: Arc<ApiState>) {
+    #[cfg(unix)]
+    {
+        let Some(path) = token_file.map(|p| p.to_path_buf()) else {
+            tracing::warn!("--reload-token without --token-file: nothing to reload");
+            return;
+        };
+        tokio::spawn(async move {
+            let mut hup =
+                match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        tracing::warn!("--reload-token: cannot watch SIGHUP ({e:#})");
+                        return;
+                    }
+                };
+            loop {
+                hup.recv().await;
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        let trimmed = text.trim();
+                        let next = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                        let reloaded = next.is_some();
+                        *state.token.write().unwrap() = next;
+                        tracing::info!(
+                            "control token {} from {} on SIGHUP (--reload-token)",
+                            if reloaded { "reloaded" } else { "cleared" },
+                            path.display()
+                        );
+                    }
+                    Err(e) => tracing::warn!(
+                        "--reload-token: cannot re-read {} (keeping the previous token): {e:#}",
+                        path.display()
+                    ),
+                }
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (token_file, state);
+        tracing::warn!("--reload-token is only supported on Unix; ignoring");
+    }
+}
+
+/// `serve --socket <path>`: serve the router over a Unix domain socket
+/// (local-only deployments: no port, filesystem-permission access control).
+/// A stale socket file is replaced; the socket is removed on shutdown.
+async fn serve_unix_socket(
+    path: &std::path::Path,
+    state: Arc<ApiState>,
+    shutdown_timeout: std::time::Duration,
+) -> Result<()> {
+    if path.exists() {
+        std::fs::remove_file(path)
+            .with_context(|| format!("removing stale socket {}", path.display()))?;
+    }
+    let listener = tokio::net::UnixListener::bind(path)
+        .with_context(|| format!("binding unix socket {}", path.display()))?;
+    tracing::info!("listening on unix socket {}", path.display());
+    let router = router_with_body_limit(state.clone(), None);
+    let shutdown_state = state.clone();
+    let shutdown = async move {
+        let _ = tokio::signal::ctrl_c().await;
+        if shutdown_state.runner.stop() {
+            tracing::info!(
+                "shutdown: draining active run (up to {}s)",
+                shutdown_timeout.as_secs()
+            );
+            if !shutdown_state
+                .runner
+                .wait_until_idle(shutdown_timeout)
+                .await
+            {
+                tracing::warn!(
+                    "shutdown: run still active after {}s — exiting anyway",
+                    shutdown_timeout.as_secs()
+                );
+            }
+        }
+    };
+    let mut shutdown = std::pin::pin!(shutdown);
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = match accepted {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        tracing::warn!("unix accept failed: {e}");
+                        continue;
+                    }
+                };
+                let svc = hyper_util::service::TowerToHyperService::new(router.clone());
+                tokio::spawn(async move {
+                    if let Err(e) = hyper_util::server::conn::auto::Builder::new(
+                        hyper_util::rt::TokioExecutor::new(),
+                    )
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await
+                    {
+                        tracing::debug!("unix connection error: {e}");
+                    }
+                });
+            }
+            _ = &mut shutdown => break,
+        }
+    }
+    let _ = std::fs::remove_file(path);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2484,9 +3085,12 @@ mod tests {
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
 
         // total ignores limit/offset: the unpaginated match count.
@@ -2719,9 +3323,12 @@ mod tests {
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
 
         let (_, body, _) = req(
@@ -2866,9 +3473,12 @@ mod tests {
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
 
         // Empty body is rejected.
@@ -2961,9 +3571,12 @@ mod tests {
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
 
         // Without confirm: refused, data untouched.
@@ -3005,9 +3618,12 @@ mod tests {
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
 
         let (status, body, _) = req(
@@ -3072,9 +3688,12 @@ mod tests {
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
 
         // tokens_only drops the bodies, keeps token_totals.
@@ -3186,9 +3805,12 @@ mod tests {
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
 
         // Stats: file size, pages, table counts.
@@ -3286,9 +3908,12 @@ iterations = 1
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
         let (status, _, _) = req(
             state.clone(),
@@ -3322,9 +3947,12 @@ iterations = 1
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
         let (status, _, _) = req(
             state.clone(),
@@ -3362,9 +3990,12 @@ iterations = 1
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
 
         // Stopping an idle runner conflicts.
@@ -3424,9 +4055,12 @@ iterations = 1
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
 
         // GET returns the raw text.
@@ -3483,9 +4117,12 @@ iterations = 1
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
         // PUT creates the role with description + variant.
         let body = r#"{"description":"Dev writes code.","set_variants":{"strict":"Be strict."}}"#;
@@ -3585,9 +4222,12 @@ iterations = 1
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
 
         let (status, body, _) = req(
@@ -3663,9 +4303,12 @@ iterations = 1
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: Some("secret".into()),
+            token: Arc::new(std::sync::RwLock::new(Some("secret".into()))),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
 
         // /api without the token: 401. Read-only routes stay open.
@@ -3722,9 +4365,12 @@ iterations = 1
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
         state
             .runner
@@ -3780,9 +4426,12 @@ iterations = 1
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: None,
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
         let (status, _, text) = req(
             state.clone(),
@@ -3811,9 +4460,12 @@ iterations = 1
             workspace: Some(dir.path().to_path_buf()),
             runner: Runner::default(),
             site: Some(site.path().to_path_buf()),
-            token: None,
+            token: Default::default(),
             cors: None,
             started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
         });
 
         // / serves the site index.
@@ -3919,5 +4571,309 @@ iterations = 1
         let res = router(seeded_state()).oneshot(req).await.unwrap();
         // Rejection bodies are plain text, so only the status is checked.
         assert!(res.status().is_client_error(), "got {}", res.status());
+    }
+
+    #[test]
+    fn rate_limiter_bounds_the_window_per_key() {
+        let limiter = RateLimiter::with_window(2, std::time::Duration::from_secs(60));
+        assert!(limiter.permit("t:a"));
+        assert!(limiter.permit("t:a"));
+        assert!(
+            !limiter.permit("t:a"),
+            "third request in the window is denied"
+        );
+        // Keys are independent budgets.
+        assert!(limiter.permit("t:b"));
+        assert_eq!(limiter.max_per_minute(), 2);
+    }
+
+    #[test]
+    fn auth_key_prefers_bearer_then_query_then_anon() {
+        use axum::http::HeaderMap;
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer secret".parse().unwrap());
+        assert_eq!(auth_key(&headers, Some("token=q")), "t:secret");
+        let empty = HeaderMap::new();
+        assert_eq!(auth_key(&empty, Some("a=b&token=q")), "t:q");
+        assert_eq!(auth_key(&empty, None), "anon");
+        assert_eq!(auth_key(&empty, Some("a=b")), "anon");
+    }
+
+    #[test]
+    fn write_methods_are_everything_but_safe_reads() {
+        use axum::http::Method;
+        assert!(!is_write_method(&Method::GET));
+        assert!(!is_write_method(&Method::HEAD));
+        assert!(is_write_method(&Method::POST));
+        assert!(is_write_method(&Method::PUT));
+        assert!(is_write_method(&Method::DELETE));
+    }
+
+    #[test]
+    fn access_log_line_shapes_the_record() {
+        assert_eq!(
+            access_log_line("POST", "/api/run", 202, 12),
+            "POST /api/run -> 202 12ms"
+        );
+    }
+
+    #[test]
+    fn read_only_info_line_lists_the_read_endpoints() {
+        let line = read_only_info_line();
+        assert!(line.contains("/runs"));
+        assert!(line.contains("/export"));
+        assert!(line.contains("/api/db/stats"));
+        assert!(line.contains("403"));
+    }
+
+    #[test]
+    fn exposed_bind_warnings_cover_token_and_fresh_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        // Loopback: never warned.
+        assert!(exposed_bind_warnings("127.0.0.1:7878", false, dir.path()).is_empty());
+        // Token set: no warning even when exposed.
+        assert!(exposed_bind_warnings("0.0.0.0:7878", true, dir.path()).is_empty());
+        // Exposed, no token, no STATE/PLAN: both warning lines.
+        let lines = exposed_bind_warnings("0.0.0.0:7878", false, dir.path());
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("WITHOUT a control token"));
+        assert!(lines[1].contains("STATE.md") && lines[1].contains("PLAN.md"));
+        // Exposed, no token, workspace stamped: only the token warning.
+        std::fs::write(dir.path().join("STATE.md"), "# s").unwrap();
+        std::fs::write(dir.path().join("PLAN.md"), "# p").unwrap();
+        let lines = exposed_bind_warnings("0.0.0.0:7878", false, dir.path());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn read_only_mode_rejects_writes_and_keeps_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: Default::default(),
+            cors: None,
+            started_at: None,
+            read_only: true,
+            access_log: false,
+            rate_limiter: None,
+        });
+        // Writes: 403 with the mode named.
+        let (status, body, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/reset",
+            &[],
+            r#"{"confirm":true}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+        assert!(body["error"].as_str().unwrap().contains("read-only"));
+        // Reads stay open (the read endpoints live at the top level).
+        let (status, _, _) = req(state.clone(), axum::http::Method::GET, "/runs", &[], "").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn rate_limit_answers_429_on_write_burst() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: Default::default(),
+            cors: None,
+            started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: Some(Arc::new(RateLimiter::new(1))),
+        });
+        // First write passes the limiter (then 404s/400s on its own merits —
+        // the point is it is not a 429).
+        let (status, _, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/reset",
+            &[],
+            r#"{"confirm":true}"#,
+        )
+        .await;
+        assert_ne!(status, axum::http::StatusCode::TOO_MANY_REQUESTS);
+        // Second write in the same minute: 429 with Retry-After.
+        let (status, body, text) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/reset",
+            &[],
+            r#"{"confirm":true}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::TOO_MANY_REQUESTS, "{text}");
+        assert!(body["error"].as_str().unwrap().contains("rate limit"));
+        // Reads are never rate-limited.
+        let (status, _, _) = req(state.clone(), axum::http::Method::GET, "/runs", &[], "").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn config_schema_endpoint_describes_project_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = ApiState::read_only(db);
+        let (status, body, text) = req(
+            state,
+            axum::http::Method::GET,
+            "/api/config/schema",
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        let props = body["properties"].as_object().unwrap();
+        for key in [
+            "model",
+            "chain",
+            "agents",
+            "nodes",
+            "context",
+            "retry",
+            "maintenance",
+            "snapshot",
+        ] {
+            assert!(props.contains_key(key), "schema missing `{key}`: {body}");
+        }
+        // The new `[model] timeout_secs` shows up in the schema (schemars
+        // emits nested types under `$defs` with `$ref` pointers).
+        let defs = body["$defs"].as_object().expect("$defs present");
+        let model_def = defs
+            .values()
+            .find(|v| v["properties"].get("timeout_secs").is_some())
+            .expect("a def carries timeout_secs");
+        assert!(
+            model_def["properties"]["timeout_secs"].is_object(),
+            "{model_def}"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_dry_run_returns_the_plan_without_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: Default::default(),
+            cors: None,
+            started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
+        });
+        let (status, body, text) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/run",
+            &[],
+            r#"{"dry_run": true, "max_iterations": 1}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(body["dry_run"], true);
+        assert_eq!(body["iterations"], 1);
+        assert!(body["plan"]["stages"].is_array());
+        // Nothing started: the runner is still idle.
+        let (_, status_body, _) = req(state, axum::http::Method::GET, "/api/run", &[], "").await;
+        assert_eq!(status_body["running"], false);
+    }
+
+    #[tokio::test]
+    async fn bulk_variant_import_writes_every_variant() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let agents = dir.path().join("agents").join("manager");
+        std::fs::create_dir_all(agents.join("variants")).unwrap();
+        std::fs::write(agents.join("AGENT.md"), "# manager").unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let state = Arc::new(ApiState {
+            db: Mutex::new(db),
+            project: Some(dir.path().join("project.toml")),
+            workspace: Some(dir.path().to_path_buf()),
+            runner: Runner::default(),
+            site: None,
+            token: Default::default(),
+            cors: None,
+            started_at: None,
+            read_only: false,
+            access_log: false,
+            rate_limiter: None,
+        });
+        let (status, body, text) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/agents/manager/variants",
+            &[],
+            r#"{"variants": {"terse": "be brief", "verbose": "be thorough"}}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(body["written"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            std::fs::read_to_string(agents.join("variants").join("terse.md")).unwrap(),
+            "be brief"
+        );
+        assert_eq!(
+            std::fs::read_to_string(agents.join("variants").join("verbose.md")).unwrap(),
+            "be thorough"
+        );
+        // Invalid variant name: 400, nothing written.
+        let (status, _, _) = req(
+            state,
+            axum::http::Method::POST,
+            "/api/agents/manager/variants",
+            &[],
+            r#"{"variants": {"bad/name": "x"}}"#,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn runs_label_param_filters_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("project.toml"), FAST_TOML).unwrap();
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        let ok = crate::types::AgentResult {
+            summary: "s".into(),
+            next_hint: None,
+            notes: vec![],
+            score: None,
+            skip_next: vec![],
+            propose_agent: None,
+        };
+        let id = db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
+        db.set_run_label(id, "exp-a").unwrap();
+        db.insert_run(1, 1, "developer", None, Ok(&ok), None)
+            .unwrap();
+        let state = ApiState::read_only(db);
+        let (status, body, text) =
+            req(state, axum::http::Method::GET, "/runs?label=exp-a", &[], "").await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        let items = body["runs"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{body}");
+        assert_eq!(items[0]["label"], "exp-a");
     }
 }

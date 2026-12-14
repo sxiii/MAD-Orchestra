@@ -48,6 +48,22 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   move to stderr so the JSON stays pipeable into `jq`), and
   `run --json-logs` switches logs to structured JSON. A SIGINT during `run`
   is graceful: the current stage finishes and all committed state is kept.
+  Further controls: `run --stage-timeout <secs>` bounds each engine call (a
+  stage that exceeds the budget is recorded as a failed run with error kind
+  `timeout`, not retried); `[model] timeout_secs = <n>` in `project.toml`
+  sets that per-stage budget project-wide (the CLI flag overrides it for one
+  invocation); `run --stop-after-failures <n>` halts the chain once any
+  single role fails `n` consecutive stages (a crash-loop guard beyond
+  `--stop-on-error`; a success resets that role's streak); `run --label
+  <text>` tags every run of one invocation with an experiment label
+  (`runs --label <text>` filters on it afterwards — cheap A/B bookkeeping);
+  `run --resume` continues the chain from the last committed iteration (the
+  `state` anchor) instead of replaying from 1 (crashed-run recovery;
+  `run --resume --dry-run` previews the iteration window it would execute);
+  and `run --json-events <file|->` tees the pipeline lifecycle stream
+  (iteration/stage start/finish, one JSON object per line with its sequence
+  id) to a file for post-hoc stage-timing analysis without a live SSE
+  subscriber.
 - **Iteration snapshots** — `[snapshot] git = true` commits PLAN.md/STATE.md
   after each iteration when the workspace is a git repo (best-effort);
   `doctor` warns when the flag is set but the workspace isn't a git repo
@@ -56,7 +72,7 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   as drafts for human review (never auto-added to the chain).
 - **Read-only HTTP API** — `/health`, `/runs`, `/notes`, `/scores`, and
   `/export` over Axum, with every request logged (method, path, status).
-  `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?ever_failed=`, `?since=`, `?until=`, `?search=`, `?limit=`,
+  `/runs` accepts `?role=`, `?iteration=`, `?failed=`, `?ever_failed=`, `?since=`, `?until=`, `?search=`, `?label=`, `?limit=`,
   `?offset=`, `?total=`, `?sort=id|tokens|role`, `?fields=<csv>`; `/notes` accepts `?to=`, `?from=`, `?iteration=`,
   `?since=`, `?until=`, `?search=`, `?limit=`, `?offset=`, `?total=`, `?sort=id|iteration|to`, `?fields=<csv>`; `/scores` accepts `?role=`,
   `?iteration=`, `?since=`, `?until=`, `?search=`, `?min=`, `?max=`, `?limit=`, `?offset=`, `?sort=id|iteration|score`, `?fields=<csv>` (same filter semantics as the
@@ -82,16 +98,25 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   notes browsing with exact page counts (`?total=true`), an inline
   score-trend sparkline, expandable per-run rows (full summary/error/
   variant/tokens on click), and a note composer (`POST /api/notes`); the
+  runs and notes browsers have search boxes backed by `?search=` (the
+  needle rides along across Prev/Next pages), and failed run rows carry
+  an `error_kind` badge (timeout/output/engine) next to the FAIL status; the
   SSE stream reconnects automatically (with `Last-Event-ID` replay of missed
   events) so every run streams live. Built with `./ui/build.sh` (cargo + wasm-bindgen-cli) and served
   via `serve --site ui/target/site` (a missing/unbuilt site dir warns at
   startup instead of silently 404ing); the API keeps working alongside it.
 - **Control API** — `serve` also runs the pipeline in-process: `POST
-  /api/run` (start; `base_url`/`max_iterations`/`stop_on_error` options),
+  /api/run` (start; `base_url`/`max_iterations`/`stop_on_error`/`label`
+  options; `"dry_run": true` returns the resolved run plan as JSON — the
+  same shape as `run --dry-run --json` — without starting anything),
   `POST /api/run/stop` (graceful), `GET /api/run` (status), `GET
   /api/run/events` (SSE: `run`/`status`/`done` events), `GET/PUT /api/config`
   (project.toml editor with validation), `GET/PUT/DELETE /api/agents[/{role}]`
-  (AGENT.md + variants), `POST /api/db/maintenance` (vacuum/analyze/integrity/
+  (AGENT.md + variants), `POST /api/agents/{role}/variants` (bulk variant
+  import: `{"variants": {name: content, ...}}` writes several variants in
+  one request), `GET /api/config/schema` (the JSON schema of `project.toml`,
+  generated from the config types, so a UI editor can validate client-side),
+  `POST /api/db/maintenance` (vacuum/analyze/integrity/
   prune/maintain bundle), `GET /api/db/stats` (file size, page metrics, table
   counts), `GET /api/doctor` (preflight checks as JSON, no engine probe),
   `GET /api/files/{PLAN.md|STATE.md}` (allowlisted workspace files), and
@@ -129,6 +154,19 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   `serve --open` launches the default browser at the actually-bound address
   after binding (an ephemeral `--addr ...:0` port still resolves); a missing
   browser opener is logged, never fatal.
+  Deployment hardening: `serve --read-only` rejects every `/api/*` write
+  (non-GET/HEAD) with 403 for monitor-only deployments (the startup log
+  lists the enabled read endpoints); `serve --socket <path>` listens on a
+  Unix domain socket instead of TCP (no port; filesystem-permission access
+  control); `serve --tls-cert <path> --tls-key <path>` serves native TLS so
+  exposed binds carry the control token encrypted without a reverse proxy;
+  `serve --reload-token` re-reads `--token-file` on SIGHUP (rotate the
+  token without restarting an active serve); `serve --access-log` adds a
+  structured one-line access record per `/api/*` call (method, path, status,
+  duration ms); and `serve --rate-limit <n>` caps `/api/*` write requests at
+  n per minute per token (429 + `Retry-After` beyond that). A non-loopback
+  bind without a token — especially on a fresh workspace missing STATE.md /
+  PLAN.md — gets a loud multi-line startup warning.
 - **JSON export** — `mad-orchestra export` dumps runs, notes, scores, and a
   `token_totals` section (prompt/completion tokens summed per role and
   iteration), a `schema_version` stamp from the db's `schema_meta` table, a
@@ -264,9 +302,12 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   chain roles with an empty/missing `variants/` dir, empty/placeholder
   `[model] model` warning, unwritable db directory warning, db files
   tracked by git warning, a STATE.md-ahead-of-db crashed-run residue
-  warning (`db.state_ahead`), and a stray `orchestra`-family db file
+  warning (`db.state_ahead`), a stray `orchestra`-family db file
   warning (`db.stray_family`) — leftover db copies in the workspace or two
-  projects sharing a directory silently cross-contaminate state) and
+  projects sharing a directory silently cross-contaminate state — plus a
+  crashed-process `-wal`/`-shm` residue warning (`db.stale_sidecar`), and
+  resolved-policy surfacing (`config.retry`, `config.model_timeout`) so the
+  retry backoff and the per-stage engine budget show up in the check report) and
   `mad-orchestra validate`
   (config-only) print actionable `hint:` fix suggestions per warning, and
   support `--json` (machine-readable report for CI dashboards, carrying the

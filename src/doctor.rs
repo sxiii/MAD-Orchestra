@@ -126,6 +126,28 @@ pub fn doctor_opts(
         }
     };
 
+    // Resolved-policy surfacing: the retry backoff and the per-stage engine
+    // budget are easy to forget once they live in config; report the values
+    // doctor resolved so the resolved-config view shows them.
+    checks.push(Check::ok(
+        "config.retry",
+        format!(
+            "retry policy: {} attempt(s), {}ms base delay (doubles each retry)",
+            cfg.retry.attempts, cfg.retry.delay_ms
+        ),
+    ));
+    checks.push(match cfg.model.timeout_secs {
+        Some(secs) => Check::ok(
+            "config.model_timeout",
+            format!("[model] timeout_secs = {secs}s per-stage engine-call budget"),
+        ),
+        None => Check::ok(
+            "config.model_timeout",
+            "[model] timeout_secs unset — engine calls unbounded (set it, \
+             or use `run --stage-timeout` per invocation)",
+        ),
+    });
+
     let dir = project
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -286,6 +308,9 @@ pub fn doctor_opts(
         // a crashed run must be reported even when the db itself no longer
         // opens (a failed open can otherwise discard the wal silently).
         if let Some(check) = wal_starvation_check(&db_path) {
+            checks.push(check);
+        }
+        if let Some(check) = stale_sidecar_check(&db_path) {
             checks.push(check);
         }
         match crate::Db::open(&db_path) {
@@ -847,6 +872,47 @@ pub const WAL_STARVATION_MIN_BYTES: u64 = 4 * 1024 * 1024;
 /// Warn when the `-wal` sidecar grows past this multiple of the main db
 /// file (above [`WAL_STARVATION_MIN_BYTES`]) — a long-running uncommitted
 /// reader or a checkpoint-starved connection, not normal WAL churn.
+/// A `-wal`/`-shm` sidecar above this size that survives into a doctor run
+/// is reported as possible crashed-process residue (SQLite reclaims both on
+/// the next clean open; a doctor open usually checkpoints, so the warning
+/// matters mostly when the db could not be opened at all).
+pub const STALE_SIDECAR_MIN_BYTES: u64 = 64 * 1024;
+
+/// Warn when the db's `-wal`/`-shm` sidecars exist with non-trivial contents
+/// — residue a crashed process left behind (a clean exit folds/removes
+/// them). Pure file inspection; the hint points at `db maintain` or removal
+/// once no mad-orchestra process holds the db.
+fn stale_sidecar_check(db_path: &Path) -> Option<Check> {
+    let mut found = Vec::new();
+    for suffix in ["-wal", "-shm"] {
+        let mut name = db_path.as_os_str().to_os_string();
+        name.push(suffix);
+        if let Ok(md) = std::fs::metadata(Path::new(&name)) {
+            if md.len() >= STALE_SIDECAR_MIN_BYTES {
+                found.push(format!("{} ({} bytes)", name.to_string_lossy(), md.len()));
+            }
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    Some(
+        Check::warn(
+            "db.stale_sidecar",
+            format!(
+                "db sidecar file(s) left behind: {} — usually residue of a \
+                 crashed process (a clean exit folds or removes them)",
+                found.join(", ")
+            ),
+        )
+        .with_fix(
+            "if no mad-orchestra process holds this db, run `mad-orchestra db \
+             maintain` (checkpoints the wal) or remove the -wal/-shm files; \
+             never delete them while a run is active",
+        ),
+    )
+}
+
 pub const WAL_STARVATION_RATIO: u64 = 8;
 
 /// Warn when the db's `-wal` sidecar is much larger than the main db file
@@ -2388,6 +2454,29 @@ stages = ["manager"]
         f.set_len(bytes).unwrap();
         f.seek(SeekFrom::Start(0)).unwrap();
         f.write_all(&[0u8; 16]).unwrap();
+    }
+
+    #[test]
+    fn stale_sidecar_check_flags_crash_residue() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("orchestra.db");
+        std::fs::write(&db_path, vec![0u8; 1024]).unwrap();
+        // No sidecars: nothing to report.
+        assert!(stale_sidecar_check(&db_path).is_none());
+        // A trivially small -wal is normal churn, not residue.
+        let wal = dir.path().join("orchestra.db-wal");
+        std::fs::write(&wal, vec![0u8; 64]).unwrap();
+        assert!(stale_sidecar_check(&db_path).is_none());
+        // A non-trivial -wal (and -shm) is reported with the fix hint.
+        std::fs::write(&wal, vec![0u8; (STALE_SIDECAR_MIN_BYTES + 1) as usize]).unwrap();
+        std::fs::write(dir.path().join("orchestra.db-shm"), vec![0u8; 4096]).unwrap();
+        let check = stale_sidecar_check(&db_path).expect("sidecar reported");
+        assert_eq!(check.id, "db.stale_sidecar");
+        assert!(check.message.contains("orchestra.db-wal"));
+        assert!(check.fix.as_deref().unwrap().contains("db maintain"));
+        // Removing the wal clears the warning.
+        std::fs::remove_file(&wal).unwrap();
+        assert!(stale_sidecar_check(&db_path).is_none());
     }
 
     #[test]

@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 leptos = { version = "0.8", features = ["csr"] }
 serde_json = "1"
+js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
@@ -24,6 +25,12 @@ web-sys = { version = "0.3", features = [
     "Element",
     "HtmlInputElement",
     "HtmlTextAreaElement",
+    # Export download: Blob construction + anchor click.
+    "Blob",
+    "BlobPropertyBag",
+    "HtmlAnchorElement",
+    "HtmlElement",
+    "KeyboardEvent",
     "Response",
     "Request",
     "RequestInit",

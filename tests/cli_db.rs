@@ -536,7 +536,7 @@ fn prune_below_state_anchor_requires_force() {
         serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim()).unwrap();
     assert!(value["state_reset"].as_bool().unwrap(), "{value}");
     let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
-    assert_eq!(db.all_runs().unwrap().len(), 0);
+    assert_eq!(db.all_runs().unwrap().len(), 1, "only iter 4 survives");
     assert_eq!(
         db.state_iteration().unwrap(),
         None,

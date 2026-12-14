@@ -136,7 +136,8 @@ fn only_iteration_runs_exactly_that_iteration() {
     let export_out = Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
         .args(["export", "--project"])
         .arg(ws.path().join("project.toml"))
-        .args(["--include-state", "--json"])
+        // `export` prints JSON by default (`--pretty`); there is no `--json`.
+        .args(["--include-state"])
         .output()
         .expect("running mad-orchestra export");
     assert!(export_out.status.success());

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# MAD-Orchestra pre-commit hook: verify the tree compiles and the full test
+# suite passes before a commit lands.
+#
+# Why: the plain-`show` regression (8dc3c5d) and the stale-anchor prune both
+# shipped without a full-suite pass; the concurrent-session incident (abfe50a)
+# committed another session's half-done work and left the tree uncompilable.
+# A full `cargo test` on the working tree catches both classes of damage.
+#
+# Install (once per clone):
+#   git config core.hooksPath .githooks
+#
+# Skip in an emergency with: git commit --no-verify (avoid; that is exactly
+# how the regressions above shipped).
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+echo "pre-commit: cargo test (full suite — this takes a few minutes)..."
+if ! cargo test --no-fail-fast; then
+    echo ""
+    echo "pre-commit: cargo test FAILED — the commit is blocked."
+    echo "Fix the failures, or (emergency only) commit with --no-verify."
+    exit 1
+fi
+
+echo "pre-commit: OK"

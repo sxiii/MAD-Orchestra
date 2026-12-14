@@ -1328,8 +1328,9 @@ impl Db {
     }
 
     /// Highest iteration present in runs/notes/scores, or 0 when all three
-    /// tables are empty.
-    fn max_iteration(&self) -> Result<u32> {
+    /// tables are empty. Public so `doctor` can cross-check it against the
+    /// iteration stamp in STATE.md (crashed-run residue detection).
+    pub fn max_iteration(&self) -> Result<u32> {
         let max_of = |table: &str| -> Result<u32> {
             self.conn
                 .query_row(&format!("SELECT MAX(iteration) FROM {table}"), [], |r| {

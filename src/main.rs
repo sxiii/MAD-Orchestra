@@ -74,6 +74,11 @@ enum Command {
         /// redacted) as TOML and exit, for debugging env/monorepo setups.
         #[arg(long, conflicts_with = "dry_run")]
         print_config: bool,
+        /// Also print the newest stored notes addressed to each chain role
+        /// (requires `--dry-run`), to sanity-check note routing without
+        /// engine calls.
+        #[arg(long, requires = "dry_run")]
+        print_notes: bool,
         /// Run at most N iterations (caps `chain.iterations`).
         #[arg(long)]
         max_iterations: Option<u32>,
@@ -99,6 +104,12 @@ enum Command {
         /// still completes and commits).
         #[arg(long)]
         exit_code_on_failure: bool,
+        /// After the run, exit with code 3 when the newest score of any role
+        /// is below this threshold (CI quality gate on run artifacts; the
+        /// run itself still completes and commits — no scores means the gate
+        /// passes with a warning).
+        #[arg(long, value_name = "SCORE")]
+        min_score: Option<f64>,
         /// Disable `[snapshot]` git commits for this run (one-off override,
         /// e.g. experimental iterations).
         #[arg(long)]
@@ -612,6 +623,11 @@ enum Command {
         /// (default 2, max 3600) — raise it for slow or remote engines.
         #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=mad_orchestra::doctor::MAX_ENGINE_TIMEOUT_SECS))]
         probe_engine_timeout: Option<u64>,
+        /// Open the UI in the default browser after binding (local-use
+        /// convenience; the actually-bound address is used, so an ephemeral
+        /// `--addr` port still resolves).
+        #[arg(long)]
+        open: bool,
     },
     /// Print a shell completion script (install it per your shell's docs).
     Completions {
@@ -724,12 +740,14 @@ async fn run(cli: Cli) -> Result<()> {
             base_url,
             dry_run,
             print_config,
+            print_notes,
             max_iterations,
             iterations_file,
             stop_on_error,
             variant,
             max_runtime,
             exit_code_on_failure,
+            min_score,
             no_snapshot,
             benchmark,
             json,
@@ -737,7 +755,7 @@ async fn run(cli: Cli) -> Result<()> {
             ..
         } => {
             if dry_run {
-                cmd_dry_run(&project, base_url.as_deref(), &variant, json)
+                cmd_dry_run(&project, base_url.as_deref(), &variant, json, print_notes)
             } else if print_config {
                 cmd_print_config(&project, base_url.as_deref())
             } else {
@@ -753,6 +771,7 @@ async fn run(cli: Cli) -> Result<()> {
                     &variant,
                     max_runtime,
                     exit_code_on_failure,
+                    min_score,
                     no_snapshot,
                     benchmark,
                     json_summary.as_deref(),
@@ -1001,6 +1020,7 @@ async fn run(cli: Cli) -> Result<()> {
             max_body_bytes,
             probe_engine,
             probe_engine_timeout,
+            open,
             ..
         } => {
             mad_orchestra::api::serve_opts(mad_orchestra::api::ServeOpts {
@@ -1015,6 +1035,7 @@ async fn run(cli: Cli) -> Result<()> {
                 max_body_bytes,
                 probe_engine,
                 probe_engine_timeout_secs: probe_engine_timeout,
+                open,
             })
             .await
         }
@@ -1133,6 +1154,7 @@ async fn cmd_run(
     variant_overrides: &[String],
     max_runtime_mins: Option<u64>,
     exit_code_on_failure: bool,
+    min_score: Option<f64>,
     no_snapshot: bool,
     benchmark: bool,
     json_summary: Option<&Path>,
@@ -1270,11 +1292,39 @@ async fn cmd_run(
     }
     // CI gating: `--exit-code-on-failure` turns recorded stage failures into
     // a non-zero process exit (after everything else is committed/printed).
-    let code = stage_failure_exit_code(&report, exit_code_on_failure);
+    let mut code = stage_failure_exit_code(&report, exit_code_on_failure);
+    // CI quality gate: `--min-score <f>` fails (code 3) when the newest
+    // score of any role is below the threshold — distinct from the stage-
+    // failure code so CI can tell the two gates apart.
+    if code == 0 {
+        if let Some(threshold) = min_score {
+            let violations = min_score_violations(&db.latest_scores()?, threshold);
+            if violations.is_empty() {
+                tracing::info!(threshold, "min-score gate passed (no violations)");
+            } else {
+                for (role, score) in &violations {
+                    tracing::error!(
+                        "min-score gate: {role} newest score {score:.2} < {threshold:.2}"
+                    );
+                }
+                code = 3;
+            }
+        }
+    }
     if code != 0 {
         std::process::exit(code);
     }
     Ok(())
+}
+
+/// Roles whose newest score is below `threshold`, in [`Db::latest_scores`]
+/// order — the `run --min-score` CI gate core (pure helper, testable).
+fn min_score_violations(latest: &[(String, f64)], threshold: f64) -> Vec<(String, f64)> {
+    latest
+        .iter()
+        .filter(|(_, score)| *score < threshold)
+        .cloned()
+        .collect()
 }
 
 /// Exit code for `run --exit-code-on-failure`: 2 when the flag is set and
@@ -1307,6 +1357,7 @@ fn cmd_dry_run(
     base_url_override: Option<&str>,
     variant_overrides: &[String],
     json: bool,
+    print_notes: bool,
 ) -> Result<()> {
     let mut cfg = load_cfg_with_overrides(project, base_url_override)?;
     // `--variant` overrides apply here too, so the dry-run plan reflects them.
@@ -1315,7 +1366,10 @@ fn cmd_dry_run(
     }
 
     if json {
-        let value = dry_run_plan_json(project, &cfg)?;
+        let mut value = dry_run_plan_json(project, &cfg)?;
+        if print_notes {
+            value["notes_routing"] = serde_json::to_value(note_routing_preview(project, &cfg)?)?;
+        }
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
@@ -1470,8 +1524,83 @@ fn cmd_dry_run(
         }
     }
 
+    if print_notes {
+        // Note-routing preview: the newest stored notes addressed to each
+        // chain role (reads the db; the dry-run stays free of engine calls).
+        println!("\n== note routing ==");
+        let preview = note_routing_preview(project, &cfg)?;
+        if preview.is_empty() {
+            println!("  (no database yet — nothing stored to route)");
+        }
+        for entry in &preview {
+            let role = entry["role"].as_str().unwrap_or("?");
+            let notes = entry["notes"].as_array();
+            match notes {
+                Some(notes) if !notes.is_empty() => {
+                    println!("  {role}:");
+                    for note in notes {
+                        println!(
+                            "    iter{} from {}: {}",
+                            note["iteration"].as_u64().unwrap_or(0),
+                            note["from_role"].as_str().unwrap_or("?"),
+                            note["body"].as_str().unwrap_or("")
+                        );
+                    }
+                }
+                _ => println!("  {role}: (no notes)"),
+            }
+        }
+    }
+
     // Don't touch the DB or PLAN.md — dry-run is read-only.
     Ok(())
+}
+
+/// Per-chain-role newest stored notes for `run --dry-run --print-notes`:
+/// one entry per unique chain role (stage order, groups flattened), each
+/// with up to 5 notes addressed to that role (broadcasts included — they
+/// match every recipient). Returns an empty list when there is no db yet.
+fn note_routing_preview(
+    project: &Path,
+    cfg: &mad_orchestra::config::ProjectConfig,
+) -> Result<Vec<serde_json::Value>> {
+    use mad_orchestra::Db;
+
+    let db_path = db_path_for(project)?;
+    if !db_path.exists() {
+        return Ok(Vec::new());
+    }
+    let db = Db::open(&db_path)?;
+    // Unique roles in stage order (groups flattened, deduped).
+    let mut roles: Vec<String> = Vec::new();
+    for stage in cfg.chain.stages() {
+        for role in stage.roles() {
+            if !roles.contains(&role) {
+                roles.push(role);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for role in &roles {
+        let notes = db
+            .query_notes(&mad_orchestra::db::NoteFilter {
+                to: Some(role.as_str()),
+                limit: Some(5),
+                ..Default::default()
+            })?
+            .into_iter()
+            .rev() // newest first
+            .map(|n| {
+                serde_json::json!({
+                    "iteration": n.iteration,
+                    "from_role": n.from_role,
+                    "body": n.body,
+                })
+            })
+            .collect::<Vec<_>>();
+        out.push(serde_json::json!({ "role": role, "notes": notes }));
+    }
+    Ok(out)
 }
 
 /// Machine-readable resolved plan for `run --dry-run --json`: model
@@ -3470,8 +3599,8 @@ fn cmd_reset(project: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_variant_override, load_iterations_file, parse_notes_fields, parse_runs_fields,
-        stage_failure_exit_code, write_json_summary,
+        apply_variant_override, load_iterations_file, min_score_violations, parse_notes_fields,
+        parse_runs_fields, stage_failure_exit_code, write_json_summary,
     };
     use mad_orchestra::pipeline::PipelineReport;
 
@@ -3560,6 +3689,23 @@ mod tests {
         assert_eq!(stage_failure_exit_code(&failed, true), 2);
         // Without the flag, stage failures stay a zero exit (back-compat).
         assert_eq!(stage_failure_exit_code(&failed, false), 0);
+    }
+
+    #[test]
+    fn min_score_gate_lists_roles_below_threshold() {
+        let latest = vec![
+            ("manager".to_string(), 0.9),
+            ("scorer".to_string(), 0.82),
+            ("critic".to_string(), 0.4),
+        ];
+        // Scores exactly at the threshold pass (the gate is `<`).
+        assert!(min_score_violations(&latest, 0.82).is_empty());
+        let violations = min_score_violations(&latest, 0.85);
+        assert_eq!(violations.len(), 2);
+        assert_eq!(violations[0], ("scorer".to_string(), 0.82));
+        assert_eq!(violations[1], ("critic".to_string(), 0.4));
+        // No scores at all → no violations (the gate has nothing to judge).
+        assert!(min_score_violations(&[], 0.5).is_empty());
     }
 
     #[test]

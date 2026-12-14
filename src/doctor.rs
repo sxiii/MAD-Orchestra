@@ -317,6 +317,9 @@ pub fn doctor_opts(
                         format!("could not read schema version: {e:#}"),
                     )),
                 }
+                if let Some(check) = db_state_consistency_check(&db, &workspace) {
+                    checks.push(check);
+                }
             }
             Err(e) => checks.push(Check::error("db.open", format!("database: {e:#}"))),
         }
@@ -350,6 +353,12 @@ pub fn doctor_opts(
 
     if !skip_db {
         if let Some(check) = db_dir_writable_check(&db_path) {
+            checks.push(check);
+        }
+        if let Some(check) = db_disk_space_check(&db_path) {
+            checks.push(check);
+        }
+        if let Some(check) = stray_db_family_check(&workspace) {
             checks.push(check);
         }
     }
@@ -737,6 +746,96 @@ fn db_dir_writable_check(db_path: &Path) -> Option<Check> {
     }
 }
 
+/// The `_Last iteration: N_` stamp [`Pipeline::write_state_md`] writes into
+/// STATE.md, parsed back out. `None` when the file is missing, unreadable,
+/// or carries no valid stamp.
+fn state_md_iteration(workspace: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(workspace.join("STATE.md")).ok()?;
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("_Last iteration:") else {
+            continue;
+        };
+        return rest.trim().trim_end_matches('_').trim().parse().ok();
+    }
+    None
+}
+
+/// Warn when STATE.md claims a later iteration than the db actually holds
+/// (crashed-run residue): the state file is written per iteration, so a
+/// stamp above the highest stored run/note/score iteration means the run
+/// died mid-iteration or the db was wiped behind STATE.md's back.
+fn db_state_consistency_check(db: &crate::Db, workspace: &Path) -> Option<Check> {
+    let claimed = state_md_iteration(workspace)?;
+    let stored = db.max_iteration().ok()?;
+    if claimed <= stored {
+        return None;
+    }
+    Some(
+        Check::warn(
+            "db.state_ahead",
+            format!(
+                "STATE.md claims iteration {claimed}, but the db only holds \
+                 data up to iteration {stored} — crashed-run residue or a \
+                 reset that kept STATE.md"
+            ),
+        )
+        .with_fix(
+            "inspect the tail of the log for the failed run; run \
+             `mad-orchestra reset` (after backing up) for a clean state, or \
+             re-run the chain so the missing iterations land in the db",
+        ),
+    )
+}
+
+/// Warn when the db directory holds stray members of the `orchestra` db
+/// family besides the canonical `orchestra.db` + `-wal`/`-shm`/`-journal`
+/// sidecars (a second `*.db` file, `orchestra.db.bak`, ...) — stray copies
+/// or two projects sharing a directory silently cross-contaminate state.
+fn stray_db_family_check(workspace: &Path) -> Option<Check> {
+    let entries = std::fs::read_dir(workspace).ok()?;
+    let mut strays = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !entry.path().is_file() {
+            continue;
+        }
+        let canonical = matches!(
+            name.as_str(),
+            "orchestra.db" | "orchestra.db-wal" | "orchestra.db-shm" | "orchestra.db-journal"
+        );
+        if canonical {
+            continue;
+        }
+        if name.starts_with("orchestra.db")
+            || (name.starts_with("orchestra") && name.ends_with(".db"))
+        {
+            strays.push(name);
+        }
+    }
+    if strays.is_empty() {
+        return None;
+    }
+    strays.sort();
+    Some(
+        Check::warn(
+            "db.stray_family",
+            format!(
+                "stray db-family file(s) in the workspace: {} — two projects \
+                 sharing a directory (or leftover db copies) silently \
+                 cross-contaminate state",
+                strays.join(", ")
+            ),
+        )
+        .with_fix(
+            "move backups/copies out of the workspace directory (or delete \
+             them) so only the live `orchestra.db` family lives there",
+        ),
+    )
+}
+
 /// WAL floor: a `-wal` sidecar smaller than this is always considered
 /// healthy, however big the ratio to the main db (a fresh db legitimately
 /// starts out tiny with a modest wal).
@@ -787,6 +886,74 @@ fn wal_starvation_check(db_path: &Path) -> Option<Check> {
             "stop any long-running readers, then run `mad-orchestra db \
              maintain` (vacuum forces a checkpoint) and watch whether the \
              -wal shrinks",
+        ),
+    )
+}
+
+/// Rough WAL-growth headroom for the disk-space check: warn when the db
+/// directory's filesystem has less free space than the current db size plus
+/// this margin — a run could then fill the disk mid-flight (WAL growth is
+/// the biggest variable component).
+pub const DISK_HEADROOM_BYTES: u64 = 128 * 1024 * 1024;
+
+/// The disk-space check fires when free space is below `db_bytes` plus
+/// [`DISK_HEADROOM_BYTES`]. Pure decision helper (the statvfs probe is
+/// [`db_disk_space_check`]), testable.
+pub fn disk_space_should_warn(free_bytes: u64, db_bytes: u64) -> bool {
+    free_bytes < db_bytes.saturating_add(DISK_HEADROOM_BYTES)
+}
+
+/// Free bytes on the filesystem holding `path` (for non-root users, the
+/// space actually available — `f_bavail`, not `f_bfree`).
+fn free_space_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return None;
+    }
+    Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+}
+
+/// Warn when the db directory's filesystem is running out of space for the
+/// db plus its WAL growth headroom (crashed runs and long transactions can
+/// balloon the `-wal` before the next checkpoint).
+fn db_disk_space_check(db_path: &Path) -> Option<Check> {
+    let start = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut dir = start;
+    while !dir.is_dir() {
+        dir = dir.parent()?;
+    }
+    let free = free_space_bytes(dir)?;
+    let db_bytes = std::fs::metadata(db_path)
+        .ok()
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if !disk_space_should_warn(free, db_bytes) {
+        return None;
+    }
+    let mb = |b: u64| format!("{:.1} MiB", b as f64 / (1024.0 * 1024.0));
+    Some(
+        Check::warn(
+            "db.disk_space",
+            format!(
+                "only {} free on the filesystem holding {} — below the db \
+                 size ({}) plus {} WAL-growth headroom; a run could fill the \
+                 disk mid-flight",
+                mb(free),
+                dir.display(),
+                mb(db_bytes),
+                mb(DISK_HEADROOM_BYTES)
+            ),
+        )
+        .with_fix(
+            "free up disk space (rotate `db backup` archives, run `db \
+             maintain` to shrink the db), or move the workspace to a \
+             larger filesystem",
         ),
     )
 }
@@ -922,6 +1089,67 @@ stages = ["manager"]
             ),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn state_md_iteration_parses_the_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(state_md_iteration(dir.path()), None);
+        std::fs::write(
+            dir.path().join("STATE.md"),
+            "# Pipeline state\n\n_Last iteration: 7_\n\n",
+        )
+        .unwrap();
+        assert_eq!(state_md_iteration(dir.path()), Some(7));
+        std::fs::write(dir.path().join("STATE.md"), "no stamp here").unwrap();
+        assert_eq!(state_md_iteration(dir.path()), None);
+    }
+
+    #[test]
+    fn db_state_ahead_flags_crashed_run_residue() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        let db = crate::Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.insert_run(1, 0, "manager", None, Err("boom"), None)
+            .unwrap();
+        std::fs::write(
+            dir.path().join("STATE.md"),
+            "# Pipeline state\n\n_Last iteration: 3_\n\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        let hit = checks.iter().find(|c| c.id == "db.state_ahead");
+        assert!(hit.is_some(), "{checks:?}");
+        assert_eq!(hit.unwrap().severity, Severity::Warn);
+        // A consistent stamp (STATE.md at or below the db max) is silent.
+        std::fs::write(
+            dir.path().join("STATE.md"),
+            "# Pipeline state\n\n_Last iteration: 1_\n\n",
+        )
+        .unwrap();
+        let checks = doctor(&dir.path().join("project.toml"), false).unwrap();
+        assert!(
+            !checks.iter().any(|c| c.id == "db.state_ahead"),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn stray_db_family_flags_copies_and_second_dbs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("orchestra.db"), b"x").unwrap();
+        std::fs::write(dir.path().join("orchestra.db-wal"), b"x").unwrap();
+        std::fs::write(dir.path().join("notes.md"), b"x").unwrap();
+        // A directory in the family is not a stray db file.
+        std::fs::create_dir(dir.path().join("orchestra.db.d")).unwrap();
+        assert!(stray_db_family_check(dir.path()).is_none());
+        std::fs::write(dir.path().join("orchestra.db.bak"), b"x").unwrap();
+        std::fs::write(dir.path().join("orchestra-backup.db"), b"x").unwrap();
+        let check = stray_db_family_check(dir.path()).unwrap();
+        assert_eq!(check.id, "db.stray_family");
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check.message.contains("orchestra-backup.db"), "{check:?}");
+        assert!(check.message.contains("orchestra.db.bak"), "{check:?}");
     }
 
     #[test]
@@ -2112,5 +2340,33 @@ stages = ["manager"]
             WAL_STARVATION_MIN_BYTES * 2,
         );
         assert!(wal_starvation_check(&db).is_some());
+    }
+
+    #[test]
+    fn disk_space_check_threshold_covers_db_plus_headroom() {
+        // Below the headroom floor (no db yet) → warn.
+        assert!(disk_space_should_warn(DISK_HEADROOM_BYTES - 1, 0));
+        // At or above the floor → no warn.
+        assert!(!disk_space_should_warn(DISK_HEADROOM_BYTES, 0));
+        // The db size counts toward the requirement: db 1 GiB with exactly
+        // the headroom free → warn; headroom above the db size → ok.
+        let db = 1024 * 1024 * 1024;
+        assert!(disk_space_should_warn(db + DISK_HEADROOM_BYTES - 1, db));
+        assert!(!disk_space_should_warn(db + DISK_HEADROOM_BYTES, db));
+        // Zero free always warns (and never overflows the saturating add).
+        assert!(disk_space_should_warn(0, u64::MAX));
+    }
+
+    #[test]
+    fn disk_space_check_probes_real_filesystem() {
+        // The tempdir lives on a real filesystem with space: the probe must
+        // succeed and (on any machine with >128 MiB free) stay silent.
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("orchestra.db");
+        let free = free_space_bytes(dir.path()).expect("statvfs on tempdir");
+        assert!(free > 0, "tempdir filesystem should report free space");
+        if free >= DISK_HEADROOM_BYTES {
+            assert!(db_disk_space_check(&db).is_none());
+        }
     }
 }

@@ -510,3 +510,122 @@ iterations = 1
         .expect("running mad-orchestra run --json");
     assert!(!out.status.success(), "expected --json to be rejected");
 }
+
+#[test]
+fn print_notes_requires_dry_run() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\"]\niterations = 1\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--print-notes", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra run --print-notes");
+    assert!(
+        !out.status.success(),
+        "--print-notes without --dry-run should be rejected"
+    );
+}
+
+#[test]
+fn print_notes_without_db_reports_nothing_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\"]\niterations = 1\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--dry-run", "--print-notes", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra run --dry-run --print-notes");
+    assert!(
+        out.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("== note routing =="), "{stdout}");
+    assert!(
+        stdout.contains("no database yet"),
+        "fresh workspace should report an empty db: {stdout}"
+    );
+}
+
+#[test]
+fn print_notes_lists_stored_notes_per_chain_role() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "[model]\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
+         [chain]\nstages = [\"manager\", \"tester\"]\niterations = 1\n",
+    )
+    .unwrap();
+    // Seed notes through the library so the routing preview has something to
+    // show: one addressed note and one broadcast.
+    let db = mad_orchestra::Db::open(&dir.path().join("orchestra.db")).unwrap();
+    db.insert_notes(
+        1,
+        "manager",
+        &[
+            mad_orchestra::types::Note {
+                to: "tester".into(),
+                body: "watch the refresh path".into(),
+            },
+            mad_orchestra::types::Note {
+                to: "".into(),
+                body: "all hands: freeze at 17:00".into(),
+            },
+        ],
+    )
+    .unwrap();
+    drop(db);
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--dry-run", "--print-notes", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra run --dry-run --print-notes");
+    assert!(
+        out.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    // The addressed note shows under its recipient...
+    assert!(stdout.contains("tester:"), "{stdout}");
+    assert!(stdout.contains("watch the refresh path"), "{stdout}");
+    // ...and the broadcast shows for every role, including manager.
+    assert!(stdout.contains("all hands: freeze at 17:00"), "{stdout}");
+    let manager_section = stdout
+        .split("  manager:")
+        .nth(1)
+        .expect("manager section present");
+    assert!(
+        manager_section.contains("all hands") && !manager_section.contains("watch the"),
+        "manager should see only the broadcast: {manager_section}"
+    );
+
+    // JSON mode carries the same preview under `notes_routing`.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["run", "--dry-run", "--print-notes", "--json", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra run --dry-run --print-notes --json");
+    assert!(out.status.success());
+    let v: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    let routing = v["notes_routing"].as_array().expect("notes_routing array");
+    assert_eq!(routing.len(), 2, "one entry per chain role");
+    let tester = routing
+        .iter()
+        .find(|e| e["role"] == "tester")
+        .expect("tester entry");
+    assert_eq!(tester["notes"].as_array().unwrap().len(), 2);
+}

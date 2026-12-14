@@ -1360,6 +1360,10 @@ struct MaintenanceBody {
     action: String,
     /// Iteration cutoff for `prune` (rows with `iteration < N` are dropped).
     older_than: Option<u32>,
+    /// `true` reports what a `prune` would drop without deleting anything
+    /// (parity with the CLI `db prune --dry-run`).
+    #[serde(default)]
+    dry_run: bool,
 }
 
 /// `POST /api/db/maintenance` — vacuum/analyze/integrity/prune over the
@@ -1374,6 +1378,14 @@ async fn db_maintenance(
         "analyze" => db.analyze().map(|()| serde_json::json!({ "analyze": true })),
         "integrity" => db.integrity_check().map(|r| serde_json::json!({ "integrity": r })),
         "prune" => match body.older_than {
+            Some(n) if body.dry_run => db
+                .count_older_than(n)
+                .map(|(runs, notes, scores)| {
+                    serde_json::json!({
+                        "dry_run": true,
+                        "would_prune": { "runs": runs, "notes": notes, "scores": scores },
+                    })
+                }),
             Some(n) => db
                 .prune_older_than(n)
                 .map(|(runs, notes, scores)| {
@@ -1720,6 +1732,7 @@ pub async fn serve(
         max_body_bytes: None,
         probe_engine: false,
         probe_engine_timeout_secs: None,
+        open: false,
     })
     .await
 }
@@ -1753,6 +1766,10 @@ pub struct ServeOpts<'a> {
     /// TCP budget in seconds for the `--probe-engine` startup probe
     /// (`--probe-engine-timeout`); `None` falls back to the default 2s.
     pub probe_engine_timeout_secs: Option<u64>,
+    /// Open the UI in the default browser after binding (`--open`; local-use
+    /// convenience — the actually-bound address is used, so an ephemeral
+    /// `--addr` port still resolves).
+    pub open: bool,
 }
 
 /// [`serve`] with the full option surface, incl. the `--cors` override.
@@ -1846,6 +1863,9 @@ pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
         write_pid_file(path)?;
         tracing::info!("wrote PID {} to {}", std::process::id(), path.display());
     }
+    if opts.open {
+        open_browser(&ui_url(bound));
+    }
     let shutdown_state = state.clone();
     let served = axum::serve(listener, router_with_body_limit(state, opts.max_body_bytes))
         .with_graceful_shutdown(async move {
@@ -1880,6 +1900,38 @@ pub async fn serve_opts(opts: ServeOpts<'_>) -> Result<()> {
         remove_port_file(path);
     }
     served
+}
+
+/// URL for `--open`: the actually-bound address, so an ephemeral
+/// `--addr 127.0.0.1:0` port still resolves to what was bound.
+fn ui_url(bound: std::net::SocketAddr) -> String {
+    format!("http://{bound}/")
+}
+
+/// Browser launcher for `--open`: `open` on macOS, `cmd /C start` on
+/// Windows, `xdg-open` elsewhere. Detached (no stdio inheritance) and
+/// best-effort — a missing opener is logged, never fatal.
+fn open_browser(url: &str) {
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    } else if cfg!(target_os = "windows") {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    match cmd.spawn() {
+        Ok(_) => tracing::info!("opened {url} in the default browser (--open)"),
+        Err(e) => tracing::warn!("--open: could not launch a browser ({e}) for {url}"),
+    }
 }
 
 /// Write the process PID to `--pid-file <path>` (hard error when the path
@@ -2061,6 +2113,14 @@ mod tests {
         // An explicit port keeps the plain message.
         let msg = bound_addr_message("127.0.0.1:7878", bound);
         assert_eq!(msg, "listening on 127.0.0.1:43211");
+    }
+
+    #[test]
+    fn open_url_uses_the_bound_address() {
+        let bound: std::net::SocketAddr = "127.0.0.1:43211".parse().unwrap();
+        // `--open` targets the bound port, so an ephemeral `--addr :0`
+        // still resolves to what was actually bound.
+        assert_eq!(ui_url(bound), "http://127.0.0.1:43211/");
     }
 
     #[test]
@@ -3521,6 +3581,22 @@ iterations = 1
         .await;
         assert_eq!(status, axum::http::StatusCode::OK);
         assert_eq!(body["vacuum"], true);
+
+        // `dry_run: true` previews the counts and deletes nothing (parity
+        // with the CLI `db prune --dry-run`).
+        let (_, body, _) = req(
+            state.clone(),
+            axum::http::Method::POST,
+            "/api/db/maintenance",
+            &[],
+            r#"{"action":"prune","older_than":5,"dry_run":true}"#,
+        )
+        .await;
+        assert_eq!(body["dry_run"], true);
+        assert_eq!(body["would_prune"]["runs"], 1);
+        assert!(body["pruned"].is_null());
+        let survivor = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        assert_eq!(survivor.all_runs().unwrap().len(), 2);
 
         // prune requires older_than; with it, old rows go.
         let (_, body, _) = req(

@@ -626,9 +626,27 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
+/// Weak ETag for a static file: FNV-1a over the bytes, so the same content
+/// always yields the same tag and `If-None-Match` revalidation can turn a
+/// refetch into a cheap 304 (the built UI's assets are content-stable).
+fn site_etag(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    format!("W/\"{hash:016x}\"")
+}
+
 /// Serve a file from the site root; every path segment must be
-/// filesystem-safe (no traversal).
-fn serve_site_file(state: &Arc<ApiState>, rel: &str) -> axum::response::Response {
+/// filesystem-safe (no traversal). Caching: every response carries an ETag
+/// (honoring `If-None-Match` with a 304); `index.html` is revalidated
+/// (`no-cache`) while other assets may be cached for an hour.
+fn serve_site_file(
+    state: &Arc<ApiState>,
+    rel: &str,
+    if_none_match: Option<&str>,
+) -> axum::response::Response {
     let Some(site) = &state.site else {
         return not_served();
     };
@@ -644,27 +662,57 @@ fn serve_site_file(state: &Arc<ApiState>, rel: &str) -> axum::response::Response
         return (StatusCode::BAD_REQUEST, "bad path").into_response();
     }
     match std::fs::read(site.join(rel)) {
-        Ok(bytes) => (
-            StatusCode::OK,
-            [(axum::http::header::CONTENT_TYPE, content_type(rel))],
-            bytes,
-        )
-            .into_response(),
+        Ok(bytes) => {
+            let etag = site_etag(&bytes);
+            if if_none_match.is_some_and(|v| v == etag) {
+                return (
+                    StatusCode::NOT_MODIFIED,
+                    [(axum::http::header::ETAG, etag.as_str())],
+                )
+                    .into_response();
+            }
+            let cache_control = if rel == "index.html" {
+                "no-cache"
+            } else {
+                "public, max-age=3600"
+            };
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                axum::http::header::CONTENT_TYPE,
+                content_type(rel).parse().unwrap(),
+            );
+            headers.insert(axum::http::header::ETAG, etag.parse().unwrap());
+            headers.insert(
+                axum::http::header::CACHE_CONTROL,
+                cache_control.parse().unwrap(),
+            );
+            (StatusCode::OK, headers, bytes).into_response()
+        }
         Err(_) => (StatusCode::NOT_FOUND, "not found").into_response(),
     }
 }
 
 /// `GET /` — the site's index.html (when a built site is configured).
-async fn site_root(State(state): State<Arc<ApiState>>) -> axum::response::Response {
-    serve_site_file(&state, "index.html")
+async fn site_root(
+    State(state): State<Arc<ApiState>>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    let inm = headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok());
+    serve_site_file(&state, "index.html", inm)
 }
 
 /// `GET /{*path}` — static assets from the site root.
 async fn site_file(
     State(state): State<Arc<ApiState>>,
     Path(rel): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    serve_site_file(&state, &rel)
+    let inm = headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok());
+    serve_site_file(&state, &rel, inm)
 }
 
 /// The embedded read-only UI (runs timeline, notes, scores).

@@ -455,3 +455,41 @@ iterations = 1
     let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert!(value["failed"].is_null(), "{value}");
 }
+
+#[test]
+fn runs_out_writes_json_and_markdown_to_file() {
+    let dir = scaffold();
+    // --out requires a render mode.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["runs", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--out"])
+        .arg("x.json")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--out requires"));
+
+    // JSON to a file (missing parent dirs created), stdout stays empty.
+    let json_path = dir.path().join("nested/out.json");
+    let stdout = runs_cmd(
+        dir.path(),
+        &["--json", "--out", json_path.to_str().unwrap()],
+    );
+    assert!(
+        stdout.is_empty(),
+        "stdout should be empty with --out: {stdout}"
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    assert_eq!(value.as_array().unwrap().len(), 3);
+
+    // Markdown to a file.
+    let md_path = dir.path().join("nested/out.md");
+    runs_cmd(
+        dir.path(),
+        &["--markdown", "--out", md_path.to_str().unwrap()],
+    );
+    let text = std::fs::read_to_string(md_path).unwrap();
+    assert!(text.starts_with("# Runs"), "{text}");
+}

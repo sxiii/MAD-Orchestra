@@ -381,3 +381,35 @@ fn scores_markdown_conflicts_with_json_and_stats() {
         assert!(!out.status.success(), "{extra:?} should conflict");
     }
 }
+
+#[test]
+fn scores_out_writes_json_to_file_and_requires_render_mode() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["scores", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--out"])
+        .arg("x.json")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--out requires"));
+
+    let path = dir.path().join("nested/out.json");
+    let stdout = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["scores", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--json", "--out"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        stdout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout.stderr)
+    );
+    assert!(stdout.stdout.is_empty());
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(value.as_array().unwrap().len(), 3);
+}

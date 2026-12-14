@@ -414,6 +414,11 @@ enum Command {
         /// machine-readable object instead of the text digest.
         #[arg(long, conflicts_with_all = ["markdown", "total"])]
         stats: bool,
+        /// Write the `--json` (or `--markdown`) output to this file (missing
+        /// parent directories are created) instead of stdout — parity with
+        /// `notes --out`; requires `--json` or `--markdown`.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
     },
     /// List scores from the project database (read-only).
     Scores {
@@ -467,6 +472,11 @@ enum Command {
         /// count (ignores `--limit`/`--offset`, mirrors `notes --stats`).
         #[arg(long, conflicts_with = "total")]
         stats: bool,
+        /// Write the `--json` (or `--markdown`) output to this file (missing
+        /// parent directories are created) instead of stdout — parity with
+        /// `notes --out`; requires `--json` or `--markdown`.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
     },
     /// Dump runs, notes, and scores as JSON (for external tooling).
     Export {
@@ -794,6 +804,13 @@ enum Command {
     Completions {
         /// Target shell (e.g. bash, zsh, fish).
         shell: clap_complete::Shell,
+        /// Write the script to the standard per-shell completion location
+        /// (`~/.local/share/bash-completion/completions/`,
+        /// `~/.local/share/zsh/site-functions/`,
+        /// `~/.config/fish/completions/`) instead of stdout; bash/zsh/fish
+        /// only, parent directories are created, existing scripts replaced.
+        #[arg(long)]
+        install: bool,
     },
 }
 
@@ -1070,6 +1087,7 @@ async fn run(cli: Cli) -> Result<()> {
             tokens,
             markdown,
             stats,
+            out,
         } => cmd_runs(
             &project,
             &RunsArgs {
@@ -1095,6 +1113,7 @@ async fn run(cli: Cli) -> Result<()> {
                 tokens,
                 markdown,
                 stats,
+                out,
             },
         ),
         Command::Scores {
@@ -1113,6 +1132,7 @@ async fn run(cli: Cli) -> Result<()> {
             total,
             markdown,
             stats,
+            out,
         } => cmd_scores(
             &project,
             &ScoresArgs {
@@ -1130,6 +1150,7 @@ async fn run(cli: Cli) -> Result<()> {
                 total,
                 markdown,
                 stats,
+                out,
             },
         ),
         Command::Export {
@@ -1270,14 +1291,48 @@ async fn run(cli: Cli) -> Result<()> {
             })
             .await
         }
-        Command::Completions { shell } => cmd_completions(shell),
+        Command::Completions { shell, install } => cmd_completions(shell, install),
     }
 }
 
-/// Print a completion script for the requested shell to stdout.
-fn cmd_completions(shell: clap_complete::Shell) -> Result<()> {
+/// Print (or `--install`: write) a completion script for the requested shell.
+///
+/// `--install` targets the standard per-shell user location so no manual
+/// piping is needed; bash/zsh/fish only, and the home directory comes from
+/// `$HOME` (tests point it at a temp dir).
+fn cmd_completions(shell: clap_complete::Shell, install: bool) -> Result<()> {
     let mut cmd = <Cli as clap::CommandFactory>::command();
-    clap_complete::generate(shell, &mut cmd, "mad-orchestra", &mut std::io::stdout());
+    let mut buf: Vec<u8> = Vec::new();
+    clap_complete::generate(shell, &mut cmd, "mad-orchestra", &mut buf);
+    if !install {
+        use std::io::Write;
+        std::io::stdout()
+            .write_all(&buf)
+            .context("writing completion script to stdout")?;
+        return Ok(());
+    }
+    let file_name = match shell {
+        clap_complete::Shell::Bash => "mad-orchestra.bash",
+        clap_complete::Shell::Zsh => "_mad-orchestra",
+        clap_complete::Shell::Fish => "mad-orchestra.fish",
+        other => anyhow::bail!(
+            "--install supports bash, zsh, and fish only (got `{other}`); pipe the \
+             script into your shell's completion directory by hand"
+        ),
+    };
+    let sub = match shell {
+        clap_complete::Shell::Bash => ".local/share/bash-completion/completions",
+        clap_complete::Shell::Zsh => ".local/share/zsh/site-functions",
+        _ => ".config/fish/completions",
+    };
+    let home =
+        std::env::var("HOME").context("--install needs $HOME to locate the completion dir")?;
+    let dir = PathBuf::from(home).join(sub);
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("creating completion dir {}", dir.display()))?;
+    let path = dir.join(file_name);
+    std::fs::write(&path, &buf).with_context(|| format!("writing {}", path.display()))?;
+    println!("installed {} completion to {}", shell, path.display());
     Ok(())
 }
 
@@ -2831,12 +2886,16 @@ struct RunsArgs<'a> {
     tokens: bool,
     markdown: bool,
     stats: bool,
+    out: Option<PathBuf>,
 }
 
 fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
     use mad_orchestra::db::RunFilter;
 
     ensure_iteration_window(args.since, args.until)?;
+    if args.out.is_some() && !args.json && !args.markdown {
+        anyhow::bail!("--out requires --json or --markdown");
+    }
     if let Some(kind) = args.error_kind {
         anyhow::ensure!(
             matches!(kind, "timeout" | "output" | "engine"),
@@ -2939,8 +2998,8 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
                     "latest_iteration": latest,
                 })).collect::<Vec<_>>(),
             });
-            println!("{}", serde_json::to_string_pretty(&value)?);
-            return Ok(());
+            let text = serde_json::to_string_pretty(&value)?;
+            return write_export_out(args.out.as_deref(), &text);
         }
         if stats.is_empty() {
             println!("no runs match the filters");
@@ -2973,23 +3032,26 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
                 Ok(value)
             })
             .collect::<Result<Vec<_>>>()?;
-        if args.total {
+        let text = if args.total {
             let total = db.count_runs(&filter)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "total": total,
-                    "items": items,
-                }))?
-            );
+            serde_json::to_string_pretty(&serde_json::json!({
+                "total": total,
+                "items": items,
+            }))?
         } else {
-            println!("{}", serde_json::to_string_pretty(&items)?);
-        }
-        return Ok(());
+            serde_json::to_string_pretty(&items)?
+        };
+        return write_export_out(args.out.as_deref(), &text);
     }
     if args.markdown {
-        print!("{}", runs_markdown(&runs, args.tokens));
-        return Ok(());
+        let text = runs_markdown(&runs, args.tokens);
+        return match args.out.as_deref() {
+            Some(path) => write_export_out(Some(path), &text),
+            None => {
+                print!("{text}");
+                Ok(())
+            }
+        };
     }
     for r in &runs {
         println!("{}", format_run_line(r, args.tokens));
@@ -3224,12 +3286,16 @@ struct ScoresArgs<'a> {
     total: bool,
     markdown: bool,
     stats: bool,
+    out: Option<PathBuf>,
 }
 
 fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
     use mad_orchestra::db::ScoreFilter;
 
     ensure_iteration_window(args.since, args.until)?;
+    if args.out.is_some() && !args.json && !args.markdown {
+        anyhow::bail!("--out requires --json or --markdown");
+    }
     let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
     let filter = ScoreFilter {
         role: args.role,
@@ -3259,8 +3325,8 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
                     "average_score": avg, "count": count,
                 })).collect::<Vec<_>>(),
             });
-            println!("{}", serde_json::to_string_pretty(&value)?);
-            return Ok(());
+            let text = serde_json::to_string_pretty(&value)?;
+            return write_export_out(args.out.as_deref(), &text);
         }
         if stats.is_empty() {
             println!("no scores match the filters");
@@ -3273,23 +3339,26 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
     let mut scores = db.query_scores(&filter)?;
     mad_orchestra::db::sort_scores(&mut scores, args.sort);
     if args.json {
-        if args.total {
+        let text = if args.total {
             let total = db.count_scores(&filter)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "total": total,
-                    "items": scores,
-                }))?
-            );
+            serde_json::to_string_pretty(&serde_json::json!({
+                "total": total,
+                "items": scores,
+            }))?
         } else {
-            println!("{}", serde_json::to_string_pretty(&scores)?);
-        }
-        return Ok(());
+            serde_json::to_string_pretty(&scores)?
+        };
+        return write_export_out(args.out.as_deref(), &text);
     }
     if args.markdown {
-        print!("{}", scores_markdown(&scores));
-        return Ok(());
+        let text = scores_markdown(&scores);
+        return match args.out.as_deref() {
+            Some(path) => write_export_out(Some(path), &text),
+            None => {
+                print!("{text}");
+                Ok(())
+            }
+        };
     }
     for s in &scores {
         println!(

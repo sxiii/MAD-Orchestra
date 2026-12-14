@@ -138,3 +138,53 @@ fn unknown_shell_is_rejected() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("not-a-shell"), "{stderr}");
 }
+
+#[test]
+fn install_writes_to_standard_home_locations() {
+    // `--install` writes to $HOME-relative standard dirs; point HOME at a
+    // temp dir so the test never touches the real home.
+    let home = tempfile::tempdir().unwrap();
+    for (shell, rel) in [
+        (
+            "bash",
+            ".local/share/bash-completion/completions/mad-orchestra.bash",
+        ),
+        ("zsh", ".local/share/zsh/site-functions/_mad-orchestra"),
+        ("fish", ".config/fish/completions/mad-orchestra.fish"),
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+            .args(["completions", shell, "--install"])
+            .env("HOME", home.path())
+            .output()
+            .expect("running mad-orchestra completions --install");
+        assert!(
+            out.status.success(),
+            "{shell} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let path = home.path().join(rel);
+        let script = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+        assert!(
+            script.contains("mad-orchestra"),
+            "{shell} script looks wrong"
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains(&path.display().to_string()), "{stdout}");
+    }
+}
+
+#[test]
+fn install_rejects_powershell() {
+    let home = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["completions", "powershell", "--install"])
+        .env("HOME", home.path())
+        .output()
+        .expect("running mad-orchestra completions --install");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("bash, zsh, and fish"), "{stderr}");
+    // Nothing was written.
+    assert!(!home.path().join(".config").exists());
+}

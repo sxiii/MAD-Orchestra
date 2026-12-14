@@ -239,8 +239,8 @@ fn init_roles_scaffolds_only_the_named_roles() {
 }
 
 #[test]
-fn init_roles_rejects_unknown_and_empty_names() {
-    for roles in ["manager,bogus", "manager,"] {
+fn init_roles_rejects_empty_and_unsafe_names() {
+    for roles in ["manager,", "manager,../evil", "manager,has space"] {
         let dir = tempfile::tempdir().unwrap();
         let out = bin()
             .args(["init", "--roles", roles])
@@ -251,6 +251,37 @@ fn init_roles_rejects_unknown_and_empty_names() {
         let err = String::from_utf8_lossy(&out.stderr).to_string();
         assert!(err.contains("role"), "stderr: {err}");
     }
+}
+
+#[test]
+fn init_roles_scaffolds_opt_in_roles_with_generic_stub() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = bin()
+        .args(["init", "--roles", "manager,scorer"])
+        .arg(dir.path())
+        .output()
+        .expect("running mad-orchestra init --roles");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The opt-in role gets a generic AGENT.md stub and a variants dir.
+    let agent_md = std::fs::read_to_string(dir.path().join("agents/scorer/AGENT.md")).unwrap();
+    assert!(agent_md.starts_with("# scorer"), "{agent_md}");
+    assert!(dir
+        .path()
+        .join("agents/scorer/variants/default.md")
+        .exists());
+    // The default role keeps its curated description.
+    let manager_md = std::fs::read_to_string(dir.path().join("agents/manager/AGENT.md")).unwrap();
+    assert!(manager_md.contains("Plans work"), "{manager_md}");
+    let toml = std::fs::read_to_string(dir.path().join("project.toml")).unwrap();
+    assert!(
+        toml.contains("stages = [\"manager\", \"scorer\"]"),
+        "{toml}"
+    );
+    assert!(toml.contains("[agents.scorer]"), "{toml}");
 }
 
 #[test]

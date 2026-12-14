@@ -667,7 +667,10 @@ fn serve_site_file(
             if if_none_match.is_some_and(|v| v == etag) {
                 return (
                     StatusCode::NOT_MODIFIED,
-                    [(axum::http::header::ETAG, etag.as_str())],
+                    [
+                        (axum::http::header::ETAG, etag.as_str()),
+                        (axum::http::header::VARY, "If-None-Match"),
+                    ],
                 )
                     .into_response();
             }
@@ -686,6 +689,9 @@ fn serve_site_file(
                 axum::http::header::CACHE_CONTROL,
                 cache_control.parse().unwrap(),
             );
+            // The response varies by the request's `If-None-Match` (304 vs
+            // 200), so shared caches must key on it.
+            headers.insert(axum::http::header::VARY, "If-None-Match".parse().unwrap());
             (StatusCode::OK, headers, bytes).into_response()
         }
         Err(_) => (StatusCode::NOT_FOUND, "not found").into_response(),

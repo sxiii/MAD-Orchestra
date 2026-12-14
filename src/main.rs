@@ -952,6 +952,7 @@ async fn run(cli: Cli) -> Result<()> {
             json_events,
             stop_file,
             heartbeat,
+            json_logs,
             ..
         } => {
             if dry_run {
@@ -992,6 +993,7 @@ async fn run(cli: Cli) -> Result<()> {
                     json_events.as_deref(),
                     stop_file,
                     heartbeat,
+                    json_logs,
                 )
                 .await
             }
@@ -1494,6 +1496,7 @@ async fn cmd_run(
     json_events: Option<&Path>,
     stop_file: Option<PathBuf>,
     heartbeat: Option<u64>,
+    json_logs: bool,
 ) -> Result<()> {
     use mad_orchestra::{
         config::AgentStore, engine::EngineRegistry, pipeline::ensure_plan_md, Db, Pipeline,
@@ -1702,7 +1705,8 @@ async fn cmd_run(
     // `--heartbeat <secs>`: a periodic liveness line on stderr (current
     // iteration, stage, elapsed) while the chain runs — a watchdog trail for
     // cron/systemd logs. It rides the same event hub as `--json-events`
-    // (created on demand); `0` disables.
+    // (created on demand); `0` disables. With `--json-logs` the line is
+    // emitted as a JSON log record instead of raw text.
     let heartbeat_task = match heartbeat.filter(|&s| s > 0) {
         Some(secs) => {
             let hub = events_hub
@@ -1718,7 +1722,10 @@ async fn cmd_run(
                 loop {
                     tokio::select! {
                         _ = tick.tick() => {
-                            eprintln!("{}", heartbeat_line(stage.as_ref(), started));
+                            eprintln!(
+                                "{}",
+                                heartbeat_record(stage.as_ref(), started, json_logs)
+                            );
                         }
                         ev = rx.recv() => match ev {
                             Ok((_, mad_orchestra::pipeline::RunEvent::StageStarted { iteration, role })) => {
@@ -1865,6 +1872,27 @@ fn heartbeat_line(
             "heartbeat: no stage running ({}s since start)",
             started.elapsed().as_secs()
         ),
+    }
+}
+
+/// The heartbeat stderr record for one tick: with `--json-logs` the same
+/// liveness text wrapped in a tracing-style JSON record (so log collectors
+/// parse it uniformly); otherwise the raw text line.
+fn heartbeat_record(
+    stage: Option<&(u32, String, std::time::Instant)>,
+    started: std::time::Instant,
+    json_logs: bool,
+) -> String {
+    let line = heartbeat_line(stage, started);
+    if json_logs {
+        serde_json::json!({
+            "level": "INFO",
+            "fields": { "message": line },
+            "target": "mad_orchestra::heartbeat",
+        })
+        .to_string()
+    } else {
+        line
     }
 }
 
@@ -2209,8 +2237,11 @@ fn cmd_init(dir: &Path, force: bool, roles: &[String]) -> Result<()> {
     ];
     // `--roles a,b` scaffolds only the named roles (minimal experiments);
     // without it the full default set is scaffolded.
-    let selected: Vec<(&str, &str)> = if roles.is_empty() {
-        defaults.to_vec()
+    let selected: Vec<(String, &str)> = if roles.is_empty() {
+        defaults
+            .iter()
+            .map(|(r, d)| ((*r).to_string(), *d))
+            .collect()
     } else {
         let known = |name: &str| defaults.iter().find(|(r, _)| *r == name);
         let mut picked = Vec::with_capacity(roles.len());
@@ -2218,16 +2249,20 @@ fn cmd_init(dir: &Path, force: bool, roles: &[String]) -> Result<()> {
             if name.is_empty() {
                 anyhow::bail!("--roles contains an empty role name");
             }
+            // Opt-in roles beyond the default five (scorer, critic, …) are
+            // scaffolded with a generic stub — role names must stay
+            // filesystem- and chain-safe.
+            let safe = name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            if !safe {
+                anyhow::bail!(
+                    "invalid role name `{name}` in --roles (alphanumeric, `-` and `_` only)"
+                );
+            }
             match known(name) {
-                Some((r, desc)) => picked.push((*r, *desc)),
-                None => anyhow::bail!(
-                    "unknown role `{name}` in --roles (known roles: {})",
-                    defaults
-                        .iter()
-                        .map(|(r, _)| *r)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
+                Some((r, desc)) => picked.push(((*r).to_string(), *desc)),
+                None => picked.push((name.to_string(), "Performs the named role in the chain.")),
             }
         }
         picked
@@ -4585,9 +4620,9 @@ fn cmd_reset(project: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_variant_override, heartbeat_line, load_iterations_file, min_score_violations,
-        parse_notes_fields, parse_runs_fields, show_compare, stage_failure_exit_code,
-        write_json_summary, IterationSlice,
+        apply_variant_override, heartbeat_line, heartbeat_record, load_iterations_file,
+        min_score_violations, parse_notes_fields, parse_runs_fields, show_compare,
+        stage_failure_exit_code, write_json_summary, IterationSlice,
     };
     use mad_orchestra::pipeline::PipelineReport;
 
@@ -4812,6 +4847,24 @@ mod tests {
         assert!(
             stage.contains("heartbeat: iteration 2 stage developer running"),
             "{stage}"
+        );
+    }
+
+    #[test]
+    fn heartbeat_record_wraps_json_when_logs_are_json() {
+        let started = std::time::Instant::now();
+        // Plain mode: the raw text line, unchanged.
+        let plain = heartbeat_record(None, started, false);
+        assert!(plain.starts_with("heartbeat: no stage running"), "{plain}");
+        // JSON mode: a parseable record carrying the same liveness text.
+        let json = heartbeat_record(Some(&(3, "tester".to_string(), started)), started, true);
+        let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        assert_eq!(value["level"], "INFO");
+        assert_eq!(value["target"], "mad_orchestra::heartbeat");
+        let msg = value["fields"]["message"].as_str().expect("message string");
+        assert!(
+            msg.contains("heartbeat: iteration 3 stage tester running"),
+            "{msg}"
         );
     }
 }

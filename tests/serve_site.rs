@@ -143,6 +143,11 @@ iterations = 1
         .unwrap()
         .to_string();
     assert_eq!(res.headers().get("Cache-Control").unwrap(), "no-cache");
+    assert_eq!(
+        res.headers().get("Vary").unwrap(),
+        "If-None-Match",
+        "shared caches must key on the request header"
+    );
     assert!(etag.starts_with("W/"), "weak ETag expected: {etag}");
 
     // Assets: cacheable for an hour, ETag present.
@@ -168,6 +173,7 @@ iterations = 1
         .send()
         .unwrap();
     assert_eq!(res.status(), 304);
+    assert_eq!(res.headers().get("Vary").unwrap(), "If-None-Match");
     assert!(res.text().unwrap().is_empty());
 
     // A stale tag still gets the full body.

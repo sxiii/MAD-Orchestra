@@ -1,8 +1,7 @@
+version: 1.0.0
 title: MAD-Orchestra Improve
-description: >
-  Every 10 minutes: check whether the MAD-Engine is busy or work is already in
-  progress; if idle, review the MAD-Orchestra project, record improvement ideas
-  in TODO.md, implement one, test it, and commit + push.
+description: |
+  Every 10 minutes: check whether the MAD-Engine is busy or work is already in progress; if idle, review the MAD-Orchestra project, record improvement ideas in TODO.md, implement one, test it, and commit + push.
 instructions: |
   You are an autonomous improvement agent for the MAD-Orchestra project
   (working directory: /home/sw/projects/MAD-Orchestra).
@@ -45,5 +44,39 @@ instructions: |
     (`git push origin HEAD`). If tests fail and cannot be fixed within this
     session, revert your changes (`git checkout -- .` and remove untracked
     files you created) and leave TODO.md untouched.
+extensions:
+- type: platform
+  name: code_execution
+  description: Goose will make extension calls through code execution, saving tokens
+  display_name: Code Mode
+  bundled: true
+- type: platform
+  name: analyze
+  description: 'Analyze code structure with tree-sitter: directory overviews, file details, symbol call graphs'
+  display_name: Analyze
+  bundled: true
+- type: builtin
+  name: autovisualiser
+  description: Data visualization and UI generation tools
+  display_name: Auto Visualiser
+  timeout: 300
+  bundled: true
+- type: platform
+  name: chatrecall
+  description: Search past conversations and load session summaries for contextual memory
+  display_name: Chat Recall
+  bundled: true
+- type: platform
+  name: summarize
+  description: Load files/directories and get an LLM summary in a single call
+  display_name: Summarize
+  bundled: true
+- type: platform
+  name: todo
+  description: Enable a todo list for goose so it can keep track of what it is doing
+  display_name: Todo
+  bundled: true
 settings:
   max_turns: 80
+activities: []
+parameters: []

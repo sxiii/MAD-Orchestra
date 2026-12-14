@@ -8,12 +8,19 @@ Usage:
     mad-orchestra run --base-url http://127.0.0.1:8099/v1
 """
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # Per-role canned AgentResults. The verifyer skips the developer on its
 # second appearance so you can watch skip flags take effect.
 verifyer_count = 0
+
+# Optional failure injection (comma-separated role names) for halt-path
+# tests: requests whose prompt targets one of these roles get an HTTP 500,
+# so the orchestrator records a failed stage instead of a result.
+#   FAKE_ENGINE_FAIL_ROLE=developer python3 tests/fake_engine.py
+FAIL_ROLES = {r for r in os.environ.get("FAKE_ENGINE_FAIL_ROLE", "").split(",") if r}
 
 def result_for(role: str) -> dict:
     if role == "manager":
@@ -65,6 +72,16 @@ class Handler(BaseHTTPRequestHandler):
             if f"You are the {r} agent" in sys_text:
                 role = r
                 break
+        if role in FAIL_ROLES:
+            # Failure injection: a plain 500 makes the engine client fail
+            # the stage (recorded as a failed run, error_kind "engine").
+            out = json.dumps({"error": f"injected failure for {role}"}).encode()
+            self.send_response(500)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         content = json.dumps(result_for(role))
         model = body.get("model", "fake")
         if body.get("stream"):

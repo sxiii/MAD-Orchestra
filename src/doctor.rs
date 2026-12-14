@@ -366,6 +366,9 @@ pub fn doctor_opts(
     if let Some(check) = snapshot_git_check(&cfg, &workspace) {
         checks.push(check);
     }
+    if let Some(check) = plan_state_tracking_check(&cfg, &workspace) {
+        checks.push(check);
+    }
 
     let tracked = if skip_db {
         Vec::new()
@@ -958,6 +961,53 @@ fn db_disk_space_check(db_path: &Path) -> Option<Check> {
     )
 }
 
+/// Warn when snapshot mode is on and the workspace is a git repo, but
+/// PLAN.md/STATE.md are missing or untracked — the per-iteration snapshot
+/// commit would then only carry code changes, silently leaving the plan/state
+/// digests uncommitted (or absent entirely, so review has nothing to read).
+/// Only fires for `[snapshot] git = true` in an actual git repo; otherwise the
+/// `snapshot.git_repo` check already covers the gap.
+fn plan_state_tracking_check(cfg: &ProjectConfig, workspace: &Path) -> Option<Check> {
+    if !cfg.snapshot.git || !workspace.join(".git").exists() {
+        return None;
+    }
+    let mut problems = Vec::new();
+    for name in ["PLAN.md", "STATE.md"] {
+        let path = workspace.join(name);
+        if !path.exists() {
+            problems.push(format!("{name} is missing"));
+            continue;
+        }
+        let tracked = std::process::Command::new("git")
+            .arg("-C")
+            .arg(workspace)
+            .args(["ls-files", "--error-unmatch", "--", name])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(true); // git unavailable: don't warn
+        if !tracked {
+            problems.push(format!("{name} is untracked"));
+        }
+    }
+    if problems.is_empty() {
+        return None;
+    }
+    Some(
+        Check::warn(
+            "snapshot.plan_state",
+            format!(
+                "snapshot mode on but {}: — iteration snapshots would leave \
+                 the plan/state digests uncommitted or absent",
+                problems.join(", ")
+            ),
+        )
+        .with_fix(
+            "create/refresh PLAN.md and STATE.md, then `git add` them, or set \
+             `[snapshot] git = false` in project.toml",
+        ),
+    )
+}
+
 /// Warn when `[snapshot] git = true` but the workspace is not a git repo:
 /// the pipeline's per-iteration snapshots only commit when the workspace
 /// has a `.git`, so they would silently no-op. Mirrors the repo-detection
@@ -1150,6 +1200,48 @@ stages = ["manager"]
         assert_eq!(check.severity, Severity::Warn);
         assert!(check.message.contains("orchestra-backup.db"), "{check:?}");
         assert!(check.message.contains("orchestra.db.bak"), "{check:?}");
+    }
+
+    #[test]
+    fn plan_state_check_flags_untracked_and_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), None);
+        // Append snapshot mode so the check arms.
+        std::fs::write(
+            dir.path().join("project.toml"),
+            format!(
+                "{}\n[snapshot]\ngit = true\n",
+                std::fs::read_to_string(dir.path().join("project.toml")).unwrap()
+            ),
+        )
+        .unwrap();
+        let cfg = ProjectConfig::load(&dir.path().join("project.toml")).unwrap();
+
+        // Not a git repo: the check stays out (snapshot.git_repo covers it).
+        assert!(plan_state_tracking_check(&cfg, dir.path()).is_none());
+
+        // Fake repo (empty .git marker): both digests untracked.
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let check = plan_state_tracking_check(&cfg, dir.path()).unwrap();
+        assert_eq!(check.id, "snapshot.plan_state");
+        assert!(check.message.contains("PLAN.md is missing"), "{check:?}");
+        assert!(check.message.contains("STATE.md is missing"), "{check:?}");
+
+        // Real repo with both digests tracked: no warning.
+        std::fs::remove_dir(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join("PLAN.md"), "# Plan\n").unwrap();
+        std::fs::write(dir.path().join("STATE.md"), "# State\n").unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "-q"]).status.success());
+        git(&["add", "PLAN.md", "STATE.md"]);
+        assert!(plan_state_tracking_check(&cfg, dir.path()).is_none());
     }
 
     #[test]

@@ -136,6 +136,12 @@ enum Command {
         /// which shows resolution only.
         #[arg(long, value_name = "DIR")]
         dump_prompts: Option<PathBuf>,
+        /// Inject the file's contents as a broadcast operator note (author
+        /// `operator`, iteration 0) before the chain starts — human-in-the-loop
+        /// steering without editing agent files; the note reaches every role's
+        /// context like any other team note.
+        #[arg(long, value_name = "FILE", conflicts_with = "dry_run")]
+        notes_file: Option<PathBuf>,
     },
     /// Scaffold an agents/ directory and project.toml template.
     Init {
@@ -183,6 +189,26 @@ enum Command {
         /// `--since` for a range window; an inverted window matches nothing.
         #[arg(long)]
         until: Option<u32>,
+        /// Side-by-side digest of two iterations `ITER_A ITER_B` (run/note
+        /// counts, token totals, per-role score deltas, per-role ok/FAIL
+        /// status) — a review aid after multi-iteration runs; `--json`
+        /// emits the same comparison machine-readably. Conflicts with the
+        /// other filters and render modes.
+        #[arg(
+            long,
+            value_names = ["ITER_A", "ITER_B"],
+            num_args = 2,
+            conflicts_with_all = [
+                "role",
+                "iteration",
+                "since",
+                "until",
+                "markdown",
+                "summary",
+                "stats"
+            ]
+        )]
+        compare: Vec<u32>,
     },
     /// List notes from the project database (read-only).
     Notes {
@@ -208,6 +234,15 @@ enum Command {
         /// Case-insensitive substring of the note body or recipient role.
         #[arg(long)]
         search: Option<String>,
+        /// Only notes added after the read marker (see `--mark-read`);
+        /// without a marker yet, every note matches.
+        #[arg(long)]
+        unread: bool,
+        /// Advance the read marker to the newest note id and exit (pollers
+        /// call this after processing `--unread` output; the marker lives in
+        /// the db state table so callers need not remember the last id).
+        #[arg(long, conflicts_with_all = ["stats", "markdown"])]
+        mark_read: bool,
         /// Sort order for the listing (applied after `--limit`/`--offset`).
         #[arg(long, value_enum, default_value = "id")]
         sort: NoteSort,
@@ -778,6 +813,7 @@ async fn run(cli: Cli) -> Result<()> {
             json,
             json_summary,
             dump_prompts,
+            notes_file,
             ..
         } => {
             if dry_run {
@@ -802,6 +838,7 @@ async fn run(cli: Cli) -> Result<()> {
                     benchmark,
                     json_summary.as_deref(),
                     dump_prompts.as_deref(),
+                    notes_file.as_deref(),
                 )
                 .await
             }
@@ -818,20 +855,27 @@ async fn run(cli: Cli) -> Result<()> {
             iteration,
             since,
             until,
-        } => cmd_show(
-            &project,
-            &ShowArgs {
-                tokens,
-                json,
-                markdown,
-                summary,
-                stats,
-                role: role.as_deref(),
-                iteration,
-                since,
-                until,
-            },
-        ),
+            compare,
+        } => {
+            if compare.len() != 2 {
+                anyhow::bail!("--compare takes exactly two iterations: ITER_A ITER_B");
+            }
+            cmd_show(
+                &project,
+                &ShowArgs {
+                    tokens,
+                    json,
+                    markdown,
+                    summary,
+                    stats,
+                    role: role.as_deref(),
+                    iteration,
+                    since,
+                    until,
+                    compare: Some([compare[0], compare[1]]),
+                },
+            )
+        }
         Command::Notes {
             project,
             to,
@@ -848,6 +892,8 @@ async fn run(cli: Cli) -> Result<()> {
             markdown,
             stats,
             out,
+            unread,
+            mark_read,
         } => cmd_notes(
             &project,
             &NotesArgs {
@@ -865,6 +911,8 @@ async fn run(cli: Cli) -> Result<()> {
                 markdown,
                 stats,
                 out,
+                unread,
+                mark_read,
             },
         ),
         Command::Runs {
@@ -1178,6 +1226,32 @@ fn apply_variant_override(
     Ok(())
 }
 
+/// `run --notes-file <path>`: inject the file's contents as a broadcast note
+/// (author `operator`, iteration 0) before the chain starts, so every role's
+/// fresh context picks it up like any team note. An empty body is rejected —
+/// there would be nothing to steer with.
+fn inject_operator_note(db: &mad_orchestra::Db, path: &Path) -> Result<()> {
+    use mad_orchestra::types::Note;
+    let body = std::fs::read_to_string(path)
+        .with_context(|| format!("reading --notes-file {}", path.display()))?;
+    if body.trim().is_empty() {
+        anyhow::bail!(
+            "--notes-file {} is empty — nothing to inject",
+            path.display()
+        );
+    }
+    db.insert_notes(
+        0,
+        "operator",
+        &[Note {
+            to: String::new(),
+            body,
+        }],
+    )?;
+    tracing::info!("injected operator note from {}", path.display());
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn cmd_run(
     project: &Path,
@@ -1193,6 +1267,7 @@ async fn cmd_run(
     benchmark: bool,
     json_summary: Option<&Path>,
     prompt_dump: Option<&Path>,
+    notes_file: Option<&Path>,
 ) -> Result<()> {
     use mad_orchestra::{
         config::AgentStore, engine::EngineRegistry, pipeline::ensure_plan_md, Db, Pipeline,
@@ -1249,6 +1324,9 @@ async fn cmd_run(
     let db = Db::open(&db_path)?;
     let stages = cfg.chain.stages();
     ensure_plan_md(&workspace, &stages)?;
+    if let Some(path) = notes_file {
+        inject_operator_note(&db, path)?;
+    }
 
     let engines =
         EngineRegistry::<mad_orchestra::engine::RigEngine>::from_config(&cfg.model, &cfg.nodes)?;
@@ -1818,6 +1896,8 @@ struct ShowArgs<'a> {
     iteration: Option<u32>,
     since: Option<u32>,
     until: Option<u32>,
+    /// `Some([a, b])` selects `show --compare a b` (side-by-side digest).
+    compare: Option<[u32; 2]>,
 }
 
 /// `true` when a record's iteration falls inside the `--since`/`--until`
@@ -1827,8 +1907,225 @@ fn window_match(iteration: u32, since: Option<u32>, until: Option<u32>) -> bool 
     iteration >= since.unwrap_or(0) && iteration <= until.unwrap_or(u32::MAX)
 }
 
+/// Per-iteration slice for [`show_compare`]: the runs, notes, and scores
+/// stored at exactly one iteration.
+struct IterationSlice {
+    iteration: u32,
+    runs: Vec<mad_orchestra::db::Run>,
+    notes: Vec<mad_orchestra::db::StoredNote>,
+    scores: Vec<mad_orchestra::db::Score>,
+}
+
+/// Run-count digest for one iteration of a [`show_compare`] pair.
+fn slice_run_digest(slice: &IterationSlice) -> (u64, u64, u64, u64) {
+    let failed = slice.runs.iter().filter(|r| !r.ok).count() as u64;
+    let prompt: u64 = slice
+        .runs
+        .iter()
+        .filter_map(|r| r.prompt_tokens)
+        .map(u64::from)
+        .sum();
+    let completion: u64 = slice
+        .runs
+        .iter()
+        .filter_map(|r| r.completion_tokens)
+        .map(u64::from)
+        .sum();
+    (slice.runs.len() as u64, failed, prompt, completion)
+}
+
+/// Per-role ok/FAIL status for one iteration: `"ok"` when every run of the
+/// role succeeded, `"FAIL"` when any failed, `"absent"` when the role has no
+/// run at this iteration.
+fn slice_role_status(slice: &IterationSlice) -> std::collections::BTreeMap<String, &'static str> {
+    let mut map: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
+    for r in &slice.runs {
+        let entry = map.entry(r.role.clone()).or_insert((0, 0));
+        entry.0 += 1;
+        if !r.ok {
+            entry.1 += 1;
+        }
+    }
+    map.into_iter()
+        .map(|(role, (total, failed))| {
+            (
+                role,
+                if failed > 0 {
+                    "FAIL"
+                } else if total > 0 {
+                    "ok"
+                } else {
+                    "absent"
+                },
+            )
+        })
+        .collect()
+}
+
+/// `show --compare A B`: side-by-side digest of two iterations — run counts
+/// and failures, token totals, note counts, per-role score deltas, and
+/// per-role ok/FAIL status transitions. Pure over the two slices so the
+/// rendering is unit-testable without a db.
+fn show_compare(
+    a: &IterationSlice,
+    b: &IterationSlice,
+    tokens: bool,
+    json: bool,
+) -> Result<String> {
+    use std::collections::BTreeMap;
+    let (runs_a, failed_a, prompt_a, completion_a) = slice_run_digest(a);
+    let (runs_b, failed_b, prompt_b, completion_b) = slice_run_digest(b);
+    let score_a: BTreeMap<&str, f64> = a
+        .scores
+        .iter()
+        .map(|s| (s.role.as_str(), s.score))
+        .collect();
+    let score_b: BTreeMap<&str, f64> = b
+        .scores
+        .iter()
+        .map(|s| (s.role.as_str(), s.score))
+        .collect();
+    let status_a = slice_role_status(a);
+    let status_b = slice_role_status(b);
+    if json {
+        let roles: BTreeMap<String, serde_json::Value> = status_a
+            .keys()
+            .chain(status_b.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|role| {
+                (
+                    role.clone(),
+                    serde_json::json!({
+                        "a": status_a.get(role.as_str()).copied().unwrap_or("absent"),
+                        "b": status_b.get(role.as_str()).copied().unwrap_or("absent"),
+                    }),
+                )
+            })
+            .collect();
+        let scores: serde_json::Map<String, serde_json::Value> = score_a
+            .keys()
+            .chain(score_b.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|role| {
+                let av = score_a.get(*role).copied();
+                let bv = score_b.get(*role).copied();
+                (
+                    role.to_string(),
+                    serde_json::json!({
+                        "a": av,
+                        "b": bv,
+                        "delta": match (av, bv) {
+                            (Some(x), Some(y)) => Some(y - x),
+                            _ => None,
+                        },
+                    }),
+                )
+            })
+            .collect();
+        let value = serde_json::json!({
+            "iterations": [a.iteration, b.iteration],
+            "runs": {
+                "a": { "count": runs_a, "failed": failed_a,
+                       "prompt_tokens": prompt_a, "completion_tokens": completion_a },
+                "b": { "count": runs_b, "failed": failed_b,
+                       "prompt_tokens": prompt_b, "completion_tokens": completion_b },
+            },
+            "notes": { "a": a.notes.len(), "b": b.notes.len() },
+            "scores": scores,
+            "roles": roles,
+        });
+        return Ok(serde_json::to_string_pretty(&value)?);
+    }
+    let mut out = format!("== compare iter{} vs iter{} ==\n", a.iteration, b.iteration);
+    let tok_suffix = |p: u64, c: u64| {
+        if tokens {
+            format!(", {p} prompt / {c} completion tokens")
+        } else {
+            String::new()
+        }
+    };
+    out.push_str(&format!(
+        "runs:    iter{}: {} ({} failed){}   iter{}: {} ({} failed){}\n",
+        a.iteration,
+        runs_a,
+        failed_a,
+        tok_suffix(prompt_a, completion_a),
+        b.iteration,
+        runs_b,
+        failed_b,
+        tok_suffix(prompt_b, completion_b),
+    ));
+    out.push_str(&format!(
+        "notes:   iter{}: {}   iter{}: {}\n",
+        a.iteration,
+        a.notes.len(),
+        b.iteration,
+        b.notes.len()
+    ));
+    if score_a.is_empty() && score_b.is_empty() {
+        out.push_str("scores:  (none in either iteration)\n");
+    } else {
+        out.push_str("scores:\n");
+        for role in score_a
+            .keys()
+            .chain(score_b.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            match (score_a.get(*role), score_b.get(*role)) {
+                (Some(x), Some(y)) => {
+                    out.push_str(&format!("  {role}: {x:.2} -> {y:.2} ({:+.2})\n", y - x))
+                }
+                (Some(x), None) => out.push_str(&format!("  {role}: {x:.2} -> (dropped)\n")),
+                (None, Some(y)) => out.push_str(&format!("  {role}: (new) {y:.2}\n")),
+                (None, None) => unreachable!("role came from one of the maps"),
+            }
+        }
+    }
+    out.push_str("roles:\n");
+    for role in status_a
+        .keys()
+        .chain(status_b.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let sa = status_a.get(role.as_str()).copied().unwrap_or("absent");
+        let sb = status_b.get(role.as_str()).copied().unwrap_or("absent");
+        out.push_str(&format!("  {role}: {sa} -> {sb}\n"));
+    }
+    Ok(out)
+}
+
 fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
     let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
+    if let Some([iter_a, iter_b]) = args.compare {
+        // Side-by-side digest of two iterations (no other filters apply —
+        // clap rejects the combination).
+        let slice_for = |iteration: u32| -> Result<IterationSlice> {
+            Ok(IterationSlice {
+                iteration,
+                runs: db
+                    .all_runs()?
+                    .into_iter()
+                    .filter(|r| r.iteration == iteration)
+                    .collect(),
+                notes: db
+                    .all_notes()?
+                    .into_iter()
+                    .filter(|n| n.iteration == iteration)
+                    .collect(),
+                scores: db
+                    .all_scores()?
+                    .into_iter()
+                    .filter(|s| s.iteration == iteration)
+                    .collect(),
+            })
+        };
+        let a = slice_for(iter_a)?;
+        let b = slice_for(iter_b)?;
+        print!("{}", show_compare(&a, &b, args.tokens, args.json)?);
+        return Ok(());
+    }
     if args.json {
         // Machine-readable overview: same shape as `export` (runs, notes,
         // scores, token_totals, schema_version), narrowed by --role/
@@ -2402,7 +2699,13 @@ struct NotesArgs<'a> {
     markdown: bool,
     stats: bool,
     out: Option<PathBuf>,
+    unread: bool,
+    mark_read: bool,
 }
+
+/// State-table key for the `notes --mark-read` watermark (the newest note id
+/// the caller has processed; `notes --unread` lists everything above it).
+const READ_MARKER_KEY: &str = "notes.read_marker";
 
 fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
     use mad_orchestra::db::NoteFilter;
@@ -2412,6 +2715,30 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
         anyhow::bail!("--out requires --json or --markdown");
     }
     let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
+    if args.mark_read {
+        // Poller bookkeeping: advance the marker to the newest note id.
+        let marker = db.max_note_id()?;
+        db.set_state(READ_MARKER_KEY, &marker.to_string())?;
+        if args.json {
+            let text = serde_json::to_string_pretty(&serde_json::json!({
+                "marker": marker,
+            }))?;
+            return write_export_out(args.out.as_deref(), &text);
+        }
+        println!("read marker set to note #{marker}");
+        return Ok(());
+    }
+    let min_id = if args.unread {
+        db.get_state(READ_MARKER_KEY)?
+            .map(|v| {
+                v.parse::<i64>()
+                    .with_context(|| format!("corrupt {READ_MARKER_KEY} state: `{v}`"))
+            })
+            .transpose()?
+            .map(|id| id + 1)
+    } else {
+        None
+    };
     let filter = NoteFilter {
         to: args.to,
         from: args.from,
@@ -2421,6 +2748,7 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
         search: args.search,
         limit: args.limit,
         offset: args.offset,
+        min_id,
     };
     if args.stats {
         // Stats cover every matching note, so ignore pagination.
@@ -3717,9 +4045,93 @@ fn cmd_reset(project: &Path) -> Result<()> {
 mod tests {
     use super::{
         apply_variant_override, load_iterations_file, min_score_violations, parse_notes_fields,
-        parse_runs_fields, stage_failure_exit_code, write_json_summary,
+        parse_runs_fields, show_compare, stage_failure_exit_code, write_json_summary,
+        IterationSlice,
     };
     use mad_orchestra::pipeline::PipelineReport;
+
+    fn run(id: i64, iteration: u32, role: &str, ok: bool) -> mad_orchestra::db::Run {
+        mad_orchestra::db::Run {
+            id,
+            iteration,
+            stage: 0,
+            role: role.into(),
+            variant: None,
+            ok,
+            summary: String::new(),
+            error: None,
+            prompt_tokens: Some(10),
+            completion_tokens: Some(5),
+            started_ts: None,
+        }
+    }
+
+    fn score(iteration: u32, role: &str, score: f64) -> mad_orchestra::db::Score {
+        mad_orchestra::db::Score {
+            id: 0,
+            iteration,
+            role: role.into(),
+            score,
+        }
+    }
+
+    #[test]
+    fn show_compare_text_digest_covers_deltas_and_status() {
+        let a = IterationSlice {
+            iteration: 1,
+            runs: vec![run(1, 1, "manager", true), run(2, 1, "tester", false)],
+            notes: vec![],
+            scores: vec![score(1, "scorer", 0.70)],
+        };
+        let b = IterationSlice {
+            iteration: 2,
+            runs: vec![run(3, 2, "manager", true), run(4, 2, "tester", true)],
+            notes: vec![],
+            scores: vec![score(2, "scorer", 0.80), score(2, "verifyer", 0.50)],
+        };
+        let text = show_compare(&a, &b, false, false).unwrap();
+        assert!(text.contains("== compare iter1 vs iter2 =="), "{text}");
+        assert!(text.contains("iter1: 2 (1 failed)"), "{text}");
+        assert!(text.contains("iter2: 2 (0 failed)"), "{text}");
+        assert!(text.contains("scorer: 0.70 -> 0.80 (+0.10)"), "{text}");
+        assert!(text.contains("verifyer: (new) 0.50"), "{text}");
+        assert!(text.contains("manager: ok -> ok"), "{text}");
+        assert!(text.contains("tester: FAIL -> ok"), "{text}");
+        // Token totals only with --tokens.
+        let with_tok = show_compare(&a, &b, true, false).unwrap();
+        assert!(
+            with_tok.contains("20 prompt / 10 completion tokens"),
+            "{with_tok}"
+        );
+        assert!(!text.contains("prompt"), "{text}");
+    }
+
+    #[test]
+    fn show_compare_json_shape_and_missing_roles() {
+        let a = IterationSlice {
+            iteration: 1,
+            runs: vec![run(1, 1, "manager", true)],
+            notes: vec![],
+            scores: vec![score(1, "scorer", 0.70)],
+        };
+        let b = IterationSlice {
+            iteration: 3,
+            runs: vec![],
+            notes: vec![],
+            scores: vec![],
+        };
+        let text = show_compare(&a, &b, false, true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["iterations"], serde_json::json!([1, 3]));
+        assert_eq!(value["runs"]["a"]["count"], 1);
+        assert_eq!(value["runs"]["b"]["failed"], 0);
+        assert_eq!(value["scores"]["scorer"]["delta"], serde_json::json!(null));
+        assert_eq!(value["roles"]["manager"]["a"], "ok");
+        assert_eq!(value["roles"]["manager"]["b"], "absent");
+        // Empty-either-side text digest names the absence.
+        let empty = show_compare(&b, &b, false, false).unwrap();
+        assert!(empty.contains("(none in either iteration)"), "{empty}");
+    }
 
     #[test]
     fn parse_runs_fields_validates_orders_and_dedupes() {

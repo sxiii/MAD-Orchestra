@@ -107,6 +107,9 @@ pub struct NoteFilter<'a> {
     /// Case-insensitive substring of the note body or recipient role
     /// (ASCII case-insensitivity; LIKE wildcards in the needle are escaped).
     pub search: Option<&'a str>,
+    /// Keep only notes with an id strictly greater than this (the
+    /// `notes --unread` marker; ids are monotonic).
+    pub min_id: Option<i64>,
 }
 
 /// Escape LIKE wildcards (`%`, `_`, `\`) so a user-supplied `--search` needle
@@ -340,6 +343,10 @@ fn note_conds(filter: &NoteFilter<'_>) -> (Vec<String>, Vec<String>) {
         conds.push("(body LIKE ? ESCAPE '\\' OR to_role LIKE ? ESCAPE '\\')".to_string());
         params.push(pattern.clone());
         params.push(pattern);
+    }
+    if let Some(min_id) = filter.min_id {
+        conds.push("id > ?".to_string());
+        params.push(min_id.to_string());
     }
     (conds, params)
 }
@@ -725,6 +732,15 @@ impl Db {
             )?;
         }
         Ok(())
+    }
+
+    /// Newest-note watermark for the `notes --mark-read` marker: the highest
+    /// note id currently stored (0 when no notes exist). Ids are monotonic,
+    /// so `id > watermark` is exactly "notes added since".
+    pub fn max_note_id(&self) -> Result<i64> {
+        self.conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM notes", [], |r| r.get(0))
+            .context("taking max_note_id")
     }
 
     /// Insert a score for `role` at `iteration`.

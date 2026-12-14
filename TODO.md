@@ -6,6 +6,27 @@ are listed at the bottom.
 
 ## Done (2026-12-14)
 
+- [x] `show --compare <ITER_A> <ITER_B>` — side-by-side digest of two
+      iterations (run counts/failures, optional token totals, note counts,
+      per-role score deltas, per-role ok/FAIL/absent status); `--json` emits
+      the same comparison machine-readably; pure `show_compare` helper over
+      `IterationSlice`s; conflicts with the other filters/render modes; tests
+      `show_compare_text_digest_covers_deltas_and_status`,
+      `show_compare_json_shape_and_missing_roles`, `tests/cli_show_compare.rs`
+- [x] Integration test: `run --stop-on-error` halts the chain after a failing
+      stage — e2e via CLI + `tests/fake_engine.py` with new env-gated failure
+      injection (`FAKE_ENGINE_FAIL_ROLE=developer` → HTTP 500); asserts the
+      chain stops at the failure (no later stage, no later iteration); test
+      `tests/cli_stop_on_error.rs`
+- [x] Verified already-implemented ideas pruned from "New ideas":
+      `mad-orchestra status` (`src/status.rs` + `tests/cli_status.rs`),
+      `run --dump-prompts <dir>`, `POST /api/db/maintenance` prune
+      `"dry_run": true` (API side; the UI preview button stays open),
+      `runs --older-than <minutes>` (schema v2 `started_ts`),
+      `mad-orchestra init` (existed as `cmd_init`), `run --notes-file <path>`,
+      `doctor` PLAN.md/STATE.md untracked-in-git check
+      (`plan_state_tracking_check`)
+
 - [x] `doctor` STATE.md/db iteration-consistency check — warns (`db.state_ahead`)
       when STATE.md's `_Last iteration: N_` stamp claims a later iteration than
       the db actually holds (crashed-run residue or a reset that kept STATE.md);
@@ -876,32 +897,33 @@ are listed at the bottom.
 
 ## New ideas (not committed)
 
+- [ ] Concurrent-session guard for the improvement agents: a startup lock
+      (e.g. `.mad-work.lock` with pid + heartbeat) so two agent sessions
+      don't edit the same tree and commit each other's half-done work
+      (observed 2026-12-14)
+- [ ] UI: maintenance "dry-run preview" button for `POST /api/db/maintenance`
+      (`"dry_run": true` is implemented API-side; the UI preview is missing)
+- [ ] `show --compare` note in `docs/cli.md` with the JSON shape of the
+      `--json` output
+
 - [ ] UI: `error_kind` badge on failed runs in the runs browser
 
 - [ ] UI: search input in the notes browser backed by `?search=`, with the
       needle preserved across Prev/Next pagination
 - [ ] UI: search input in the runs browser backed by the new `/runs?search=`,
       same pagination-needle pattern
-- [ ] `doctor` check for PLAN.md/STATE.md missing or untracked in a git
-      workspace (snapshot mode would commit nothing silently)
 - [ ] API `GET /api/config/schema` — JSON schema of project.toml so the UI
       config editor can validate client-side
 
 - [ ] `run --only-iteration <n>` — re-run a single iteration for debugging
       without rewinding the chain
 
-- [ ] `POST /api/db/maintenance` prune with a `"dry_run": true` field (plus a
-      UI preview button) — API/UI parity for the new CLI `--dry-run`
 - [ ] `db prune --force` below the anchor could reset the `state` table's
       `iteration` key (the anchor survives prunes and guards the next one)
 - [ ] `POST /api/run` with `"dry_run": true` — return the resolved plan as
       JSON without starting; a UI "preview" button beside Start
-- [ ] `mad-orchestra init` — scaffold a fresh project (project.toml + a
-      minimal agents/manager skeleton) so a new repo can pass `doctor`
 - [ ] `doctor` check for stale db locks/WAL left behind by a crashed process
       (probe write access, hint at `db maintain` or removing `-wal`/`-shm`)
-- [ ] `runs --since`/`--until`-style time filters — filter by wall-clock age
-      (`--older-than <minutes>`) complementing the iteration-based `--since`
 
 - [ ] `POST /api/agents/{role}/variants` bulk variant import (upload several
       variant files at once instead of one PUT each)
@@ -929,17 +951,14 @@ are listed at the bottom.
 - [ ] `serve --allowed-origin-check` style startup warning when the UI site
   is served but no token is set and the bind is non-loopback (surfaced more
   loudly than the current single warn line)
-- [ ] `run --dump-prompts <dir>` — write each constructed agent prompt to a
   file before sending it (debugging prompt assembly without touching the
   engine; pairs with `run --dry-run` which shows resolution only)
-- [ ] `show --compare <iter-a> <iter-b>` — side-by-side digest diff of two
   iterations (runs/notes/scores deltas) for review after multi-iteration runs
 - [ ] `doctor` check: warn when `serve` would bind without a token file and
   the workspace STATE.md/PLAN.md are missing (fresh workspace + exposed bind
   is an easy misconfiguration)
 - [ ] `serve` per-token request rate limit (`/api/*` write endpoints) to
   bound abuse on exposed binds
-- [ ] Integration test: `run --stop-on-error` actually halts the chain
   after a failing stage (only unit-level coverage today)
 
 - [ ] `notes --since-unread`-style marker — track the newest note id in state
@@ -967,12 +986,6 @@ are listed at the bottom.
 - [ ] UI: show a per-stage duration sparkline on the dashboard from the SSE
       event stream (stage start/finish deltas)
 
-- [ ] `mad-orchestra status` — one-shot "is my project healthy?" summary
-      (db stats, newest runs/scores, STATE.md stamp, engine reachability) in
-      one command instead of chaining `doctor` + `db stats` + `show --stats`
 - [ ] `serve --tls-cert <path>`/`--tls-key <path>` — native TLS so exposed
       binds don't need a reverse proxy for the token to travel encrypted
-- [ ] `run --notes-file <path>` — inject an operator note into the chain
-      context before the first stage (human-in-the-loop steering without
-      editing agent files)
 

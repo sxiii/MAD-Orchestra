@@ -802,6 +802,7 @@ async fn notes(
         since: q.since,
         until: q.until,
         search: q.search.as_deref(),
+        min_id: None,
     };
     let mut notes = state
         .db

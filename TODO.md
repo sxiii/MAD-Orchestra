@@ -4,6 +4,29 @@ Remaining work for MAD-Orchestra. Everything from the original list is done
 except the explicitly-deferred IaC layer; new items discovered along the way
 are listed at the bottom.
 
+## Done (2026-12-14, fifth session)
+
+- [x] `show --summary --json` — machine-readable counts shape
+      (`{"runs_ok", "runs_failed", "notes", "scores"}`) instead of the
+      former `--summary`+`--json` conflict (filters and `--out` honored);
+      test `show_summary_json_emits_counts_shape`
+      (`tests/cli_show_markdown.rs`)
+- [x] `run --heartbeat <secs>` — periodic stderr liveness line (iteration,
+      stage, elapsed; idle note between stages) while the chain runs, for
+      cron/systemd-watchdog logs of long chains; rides the pipeline event
+      hub (shared with `--json-events`), `0` disables, default off; unit
+      test `heartbeat_line_reports_stage_and_idle` +
+      `heartbeat_flag_conflicts_with_dry_run`
+- [x] `init --roles <a,b>` — scaffold only the named roles' `agents/` dirs
+      and a `project.toml` chain of exactly those roles (each with a
+      variant entry) for minimal experiments; unknown/empty role names are
+      rejected with the known-role list; tests
+      `init_roles_scaffolds_only_the_named_roles` and
+      `init_roles_rejects_unknown_and_empty_names`
+      (`tests/cli_ergonomics.rs`)
+- [x] `serve` site tests no longer race on a shared pid-derived port
+      (`free_port(offset)` per test in `tests/serve_site.rs`)
+
 ## Done (2026-12-14, fourth session)
 
 - [x] `serve` static-asset caching headers — every `--site` response now
@@ -1116,12 +1139,13 @@ with tests; the only open items left are the explicitly-deferred IaC layer.
 
 ## New ideas (not committed)
 
-- [ ] `show --summary --json` — machine-readable counts shape
-      (`{"runs_ok", "runs_failed", "notes", "scores"}`) instead of bailing on
-      `--summary` + `--json` (currently a conflict); small CI health probe.
-- [ ] `run --heartbeat <secs>` — a periodic liveness line on stderr while a
-      stage runs (stage, elapsed), for cron/systemd-watchdog logs of long
-      chains; `0` disables, default off.
-- [ ] `init --roles <a,b>` — scaffold only the named roles' `agents/` dirs
-      and `project.toml` chain instead of the full default set, for
-      minimal single-role experiments.
+- [ ] `run --heartbeat` live coverage — an e2e test with a deliberately slow
+      fake engine asserting at least one heartbeat line hits stderr (current
+      coverage is unit-level + flag-conflict only).
+- [ ] `init --roles` beyond the five default roles — allow opt-in roles
+      (scorer, critic, …) with a generic `AGENT.md` stub so single-role
+      experiments don't need a hand-edit.
+- [ ] `Vary: If-None-Match` on `serve --site` conditional responses so
+      shared caches key the 304/200 pair correctly.
+- [ ] `run --heartbeat` through `--json-logs` — emit heartbeat lines as JSON
+      log records instead of raw stderr text when JSON logging is on.

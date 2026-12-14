@@ -180,6 +180,11 @@ enum Command {
         /// `touch` the file to request the stop, remove it to cancel.
         #[arg(long, value_name = "PATH", conflicts_with = "dry_run")]
         stop_file: Option<PathBuf>,
+        /// Print a liveness line to stderr every N seconds while the chain
+        /// runs (current iteration, stage, and elapsed) — a watchdog trail
+        /// for cron/systemd logs of long chains; `0` disables (default off).
+        #[arg(long, value_name = "SECONDS", conflicts_with = "dry_run")]
+        heartbeat: Option<u64>,
     },
     /// Scaffold an agents/ directory and project.toml template.
     Init {
@@ -191,6 +196,12 @@ enum Command {
         /// template update; custom files are never touched).
         #[arg(long)]
         force: bool,
+        /// Scaffold only these roles (comma-separated, e.g.
+        /// `developer,tester`) instead of the full default set: just their
+        /// `agents/` dirs and a `project.toml` chain of exactly those roles
+        /// — for minimal single-role experiments.
+        #[arg(long, value_name = "ROLES", value_delimiter = ',')]
+        roles: Vec<String>,
     },
     /// Print runs, notes, and scores from the project database.
     Show {
@@ -210,9 +221,10 @@ enum Command {
         #[arg(long, conflicts_with = "json")]
         markdown: bool,
         /// Print only per-section counts (runs ok/fail, notes, scores)
-        /// instead of listing rows — a quick health glance; conflicts with
-        /// `--json`/`--markdown`.
-        #[arg(long, conflicts_with_all = ["json", "markdown"])]
+        /// instead of listing rows — a quick health glance. With `--json`
+        /// the counts come out as `{"runs_ok", "runs_failed", "notes",
+        /// "scores"}` for CI probes; conflicts with `--markdown`.
+        #[arg(long, conflicts_with = "markdown")]
         summary: bool,
         /// Print the per-section counts plus a per-recipient note summary
         /// (who is talking to whom, mirroring `notes --stats`); conflicts
@@ -939,6 +951,7 @@ async fn run(cli: Cli) -> Result<()> {
             resume,
             json_events,
             stop_file,
+            heartbeat,
             ..
         } => {
             if dry_run {
@@ -978,11 +991,12 @@ async fn run(cli: Cli) -> Result<()> {
                     resume,
                     json_events.as_deref(),
                     stop_file,
+                    heartbeat,
                 )
                 .await
             }
         }
-        Command::Init { dir, force } => cmd_init(&dir, force),
+        Command::Init { dir, force, roles } => cmd_init(&dir, force, &roles),
         Command::Show {
             project,
             tokens,
@@ -1479,6 +1493,7 @@ async fn cmd_run(
     resume: bool,
     json_events: Option<&Path>,
     stop_file: Option<PathBuf>,
+    heartbeat: Option<u64>,
 ) -> Result<()> {
     use mad_orchestra::{
         config::AgentStore, engine::EngineRegistry, pipeline::ensure_plan_md, Db, Pipeline,
@@ -1642,7 +1657,7 @@ async fn cmd_run(
     // events the SSE endpoint serves) to a file as JSON lines. The subscriber
     // thread owns the receiver; the hub closes the channel once the pipeline
     // (and our local clone) are dropped, so the thread drains and exits.
-    let (events_hub, events_thread) = match json_events {
+    let (mut events_hub, events_thread) = match json_events {
         Some(path) => {
             let hub = mad_orchestra::pipeline::EventHub::new();
             let mut rx = hub.subscribe();
@@ -1684,18 +1699,63 @@ async fn cmd_run(
         }
         None => (None, None),
     };
+    // `--heartbeat <secs>`: a periodic liveness line on stderr (current
+    // iteration, stage, elapsed) while the chain runs — a watchdog trail for
+    // cron/systemd logs. It rides the same event hub as `--json-events`
+    // (created on demand); `0` disables.
+    let heartbeat_task = match heartbeat.filter(|&s| s > 0) {
+        Some(secs) => {
+            let hub = events_hub
+                .get_or_insert_with(mad_orchestra::pipeline::EventHub::new)
+                .clone();
+            Some(tokio::spawn(async move {
+                use tokio::sync::broadcast::error::RecvError;
+                let mut rx = hub.subscribe();
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(secs));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let started = std::time::Instant::now();
+                let mut stage: Option<(u32, String, std::time::Instant)> = None;
+                loop {
+                    tokio::select! {
+                        _ = tick.tick() => {
+                            eprintln!("{}", heartbeat_line(stage.as_ref(), started));
+                        }
+                        ev = rx.recv() => match ev {
+                            Ok((_, mad_orchestra::pipeline::RunEvent::StageStarted { iteration, role })) => {
+                                stage = Some((iteration, role, std::time::Instant::now()));
+                            }
+                            Ok((_, mad_orchestra::pipeline::RunEvent::StageFinished { .. })) => {
+                                stage = None;
+                            }
+                            Ok((_, mad_orchestra::pipeline::RunEvent::IterationStarted { .. })) => {}
+                            Err(RecvError::Closed) => break,
+                            Err(RecvError::Lagged(n)) => {
+                                tracing::warn!("heartbeat subscriber lagged by {n} events");
+                            }
+                        }
+                    }
+                }
+            }))
+        }
+        None => None,
+    };
     if let Some(hub) = events_hub.as_ref() {
         pipeline = pipeline.with_event_tx(hub.clone());
     }
     let report = pipeline.run().await?;
-    // Close the event stream before printing the report: drop the pipeline
-    // (releases its hub clone), then the local hub — the subscriber thread
-    // sees the channel closed, drains, and exits.
+    // Close the event streams before printing the report: drop the pipeline
+    // (releases its hub clone), then the local hub — the subscriber tasks
+    // see the channel closed, drain, and exit.
     drop(pipeline);
+    drop(events_hub);
     if let Some(handle) = events_thread {
-        drop(events_hub);
         if let Err(e) = handle.await {
             tracing::warn!("json-events writer task failed: {e:?}");
+        }
+    }
+    if let Some(handle) = heartbeat_task {
+        if let Err(e) = handle.await {
+            tracing::warn!("heartbeat task failed: {e:?}");
         }
     }
     // `--json-summary -` puts the JSON on stdout; the human-readable lines go
@@ -1786,6 +1846,25 @@ fn stage_failure_exit_code(report: &mad_orchestra::pipeline::PipelineReport, fla
         2
     } else {
         0
+    }
+}
+
+/// One stderr line of the `run --heartbeat` liveness report: the running
+/// stage (iteration, role, elapsed seconds) while a stage is in flight,
+/// otherwise an idle note measured from the run start.
+fn heartbeat_line(
+    stage: Option<&(u32, String, std::time::Instant)>,
+    started: std::time::Instant,
+) -> String {
+    match stage {
+        Some((iteration, role, since)) => format!(
+            "heartbeat: iteration {iteration} stage {role} running {}s",
+            since.elapsed().as_secs()
+        ),
+        None => format!(
+            "heartbeat: no stage running ({}s since start)",
+            started.elapsed().as_secs()
+        ),
     }
 }
 
@@ -2113,7 +2192,7 @@ fn resume_preview(
     }))
 }
 
-fn cmd_init(dir: &Path, force: bool) -> Result<()> {
+fn cmd_init(dir: &Path, force: bool, roles: &[String]) -> Result<()> {
     let agents = dir.join("agents");
     let defaults: [(&str, &str); 5] = [
         (
@@ -2128,7 +2207,32 @@ fn cmd_init(dir: &Path, force: bool) -> Result<()> {
             "Verifies outcomes and may suggest skipping stages next iteration.",
         ),
     ];
-    for (role, desc) in &defaults {
+    // `--roles a,b` scaffolds only the named roles (minimal experiments);
+    // without it the full default set is scaffolded.
+    let selected: Vec<(&str, &str)> = if roles.is_empty() {
+        defaults.to_vec()
+    } else {
+        let known = |name: &str| defaults.iter().find(|(r, _)| *r == name);
+        let mut picked = Vec::with_capacity(roles.len());
+        for name in roles {
+            if name.is_empty() {
+                anyhow::bail!("--roles contains an empty role name");
+            }
+            match known(name) {
+                Some((r, desc)) => picked.push((*r, *desc)),
+                None => anyhow::bail!(
+                    "unknown role `{name}` in --roles (known roles: {})",
+                    defaults
+                        .iter()
+                        .map(|(r, _)| *r)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            }
+        }
+        picked
+    };
+    for (role, desc) in &selected {
         let role_dir = agents.join(role);
         std::fs::create_dir_all(role_dir.join("variants"))
             .with_context(|| format!("creating {}", role_dir.display()))?;
@@ -2154,8 +2258,15 @@ fn cmd_init(dir: &Path, force: bool) -> Result<()> {
     }
     let toml_path = dir.join("project.toml");
     if !toml_path.exists() || force {
-        std::fs::write(
-            &toml_path,
+        // The chain is exactly the scaffolded roles, each with a variant
+        // entry so `--roles developer` yields a runnable minimal project.
+        let stages: Vec<String> = selected.iter().map(|(r, _)| format!("\"{r}\"")).collect();
+        let stages = stages.join(", ");
+        let agent_entries: String = selected
+            .iter()
+            .map(|(r, _)| format!("\n[agents.{r}]\nvariant = \"default\"\n"))
+            .collect();
+        let template = format!(
             r#"[model]
 base_url = "http://127.0.0.1:8080/v1"   # MAD-Engine OpenAI-compatible endpoint
 model = "qwen4-35b-a3b"
@@ -2163,13 +2274,11 @@ temperature = 0.7
 max_tokens = 2048
 
 [chain]
-stages = ["manager", "developer", "tester", "deployer", "verifyer"]
+stages = [{stages}]
 iterations = 2
-
-[agents.manager]
-variant = "default"
-"#,
-        )?;
+{agent_entries}"#
+        );
+        std::fs::write(&toml_path, template)?;
     }
     println!("initialized {} (agents/, project.toml)", dir.display());
     Ok(())
@@ -2438,10 +2547,11 @@ fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
             }
         };
     }
-    if args.json {
+    if args.json && !args.summary {
         // Machine-readable overview: same shape as `export` (runs, notes,
         // scores, token_totals, schema_version), narrowed by --role/
-        // --iteration/--since/--until when given.
+        // --iteration/--since/--until when given. (`--summary --json` is
+        // the counts shape, handled in the digest branch below.)
         let mut value = db.export_json()?;
         if let Some(obj) = value.as_object_mut() {
             obj.insert(
@@ -2539,6 +2649,18 @@ fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
             .into_iter()
             .filter(|s| in_set(s.iteration, &s.role, &s.role))
             .collect();
+        if args.summary && args.json {
+            // `show --summary --json`: machine-readable counts (a small CI
+            // health probe), honoring the same filters and `--out`.
+            let counts = serde_json::json!({
+                "runs_ok": runs.iter().filter(|r| r.ok).count(),
+                "runs_failed": runs.iter().filter(|r| !r.ok).count(),
+                "notes": notes.len(),
+                "scores": scores.len(),
+            });
+            let text = serde_json::to_string_pretty(&counts)?;
+            return write_export_out(args.out, &text);
+        }
         if args.stats {
             // Counts first, then the per-recipient note digest.
             print!("{}", show_summary(&runs, &notes, &scores));
@@ -4463,9 +4585,9 @@ fn cmd_reset(project: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_variant_override, load_iterations_file, min_score_violations, parse_notes_fields,
-        parse_runs_fields, show_compare, stage_failure_exit_code, write_json_summary,
-        IterationSlice,
+        apply_variant_override, heartbeat_line, load_iterations_file, min_score_violations,
+        parse_notes_fields, parse_runs_fields, show_compare, stage_failure_exit_code,
+        write_json_summary, IterationSlice,
     };
     use mad_orchestra::pipeline::PipelineReport;
 
@@ -4679,5 +4801,17 @@ mod tests {
         assert_eq!(value["stages_failed"], 1);
         assert_eq!(value["stages_skipped"], 0);
         assert_eq!(value["benchmarks"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn heartbeat_line_reports_stage_and_idle() {
+        let started = std::time::Instant::now();
+        let idle = heartbeat_line(None, started);
+        assert!(idle.starts_with("heartbeat: no stage running"), "{idle}");
+        let stage = heartbeat_line(Some(&(2, "developer".to_string(), started)), started);
+        assert!(
+            stage.contains("heartbeat: iteration 2 stage developer running"),
+            "{stage}"
+        );
     }
 }

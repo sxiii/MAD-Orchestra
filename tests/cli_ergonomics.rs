@@ -194,3 +194,75 @@ fn show_markdown_out_writes_file() {
     let text = std::fs::read_to_string(&target).unwrap();
     assert!(text.contains("## "), "{text}");
 }
+
+#[test]
+fn init_roles_scaffolds_only_the_named_roles() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = bin()
+        .args(["init", "--roles", "developer,tester"])
+        .arg(dir.path())
+        .output()
+        .expect("running mad-orchestra init --roles");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(dir.path().join("agents/developer/AGENT.md").exists());
+    assert!(dir.path().join("agents/tester/AGENT.md").exists());
+    assert!(
+        !dir.path().join("agents/manager").exists(),
+        "manager scaffolded anyway"
+    );
+    assert!(
+        !dir.path().join("agents/verifyer").exists(),
+        "verifyer scaffolded anyway"
+    );
+    let toml = std::fs::read_to_string(dir.path().join("project.toml")).unwrap();
+    assert!(
+        toml.contains("stages = [\"developer\", \"tester\"]"),
+        "{toml}"
+    );
+    assert!(toml.contains("[agents.developer]"), "{toml}");
+    assert!(!toml.contains("[agents.manager]"), "{toml}");
+    // The scaffold validates as a project config.
+    let out = bin()
+        .args(["validate", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn init_roles_rejects_unknown_and_empty_names() {
+    for roles in ["manager,bogus", "manager,"] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = bin()
+            .args(["init", "--roles", roles])
+            .arg(dir.path())
+            .output()
+            .expect("running mad-orchestra init --roles");
+        assert!(!out.status.success(), "expected --roles {roles} to fail");
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(err.contains("role"), "stderr: {err}");
+    }
+}
+
+#[test]
+fn heartbeat_flag_conflicts_with_dry_run() {
+    let dir = scaffold();
+    let out = bin()
+        .args(["run", "--heartbeat", "5", "--dry-run", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra run");
+    assert!(
+        !out.status.success(),
+        "expected --heartbeat --dry-run conflict"
+    );
+}

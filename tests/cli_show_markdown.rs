@@ -153,14 +153,37 @@ fn show_summary_honors_role_filter() {
 }
 
 #[test]
-fn show_summary_conflicts_with_json_and_markdown() {
+fn show_summary_conflicts_with_markdown() {
     let dir = scaffold();
-    for flag in ["--json", "--markdown"] {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
-            .args(["show", "--summary", flag, "--project"])
-            .arg(dir.path().join("project.toml"))
-            .output()
-            .expect("running mad-orchestra show");
-        assert!(!out.status.success(), "expected --summary {flag} conflict");
-    }
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["show", "--summary", "--markdown", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .output()
+        .expect("running mad-orchestra show");
+    assert!(
+        !out.status.success(),
+        "expected --summary --markdown conflict"
+    );
+}
+
+#[test]
+fn show_summary_json_emits_counts_shape() {
+    let dir = scaffold();
+    let stdout = show_cmd(dir.path(), &["--summary", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "runs_ok": 1,
+            "runs_failed": 0,
+            "notes": 1,
+            "scores": 1
+        }),
+        "{value}"
+    );
+    // The same filters narrow the counts (`--role` keeps matching runs only).
+    let stdout = show_cmd(dir.path(), &["--summary", "--json", "--role", "tester"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(value["runs_ok"], 0, "{value}");
+    assert_eq!(value["scores"], 0, "{value}");
 }

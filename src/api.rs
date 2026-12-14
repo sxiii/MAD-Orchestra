@@ -368,6 +368,10 @@ pub struct NoteQuery {
     /// `true` adds a `total` field: the unpaginated match count for paging
     /// consumers (same semantics as the CLI `notes --total`).
     pub total: Option<bool>,
+    /// Machine-readable per-recipient digest instead of the listing (parity
+    /// with the CLI `notes --stats --json`; pagination is ignored, other
+    /// filters honored).
+    pub stats: Option<bool>,
 }
 
 /// Query parameters for `GET /runs`, mirroring [`RunFilter`].
@@ -421,6 +425,10 @@ pub struct RunQuery {
     /// Keep only runs carrying this exact experiment label
     /// (`run --label` bookkeeping; exact match).
     pub label: Option<String>,
+    /// Machine-readable per-role digest instead of the listing (parity with
+    /// the CLI `runs --stats --json`; pagination is ignored, other filters
+    /// honored).
+    pub stats: Option<bool>,
 }
 
 /// Query parameters for `GET /scores`, mirroring [`crate::db::ScoreFilter`].
@@ -952,6 +960,31 @@ async fn runs(
         older_than: q.older_than,
         label: q.label.as_deref(),
     };
+    if q.stats.unwrap_or(false) {
+        // Per-role digest over every matching run (pagination ignored),
+        // mirroring the CLI `runs --stats --json` shape.
+        let all = state
+            .db
+            .lock()
+            .unwrap()
+            .query_runs(&RunFilter {
+                limit: None,
+                offset: None,
+                ..filter
+            })
+            .unwrap_or_default();
+        return Json(serde_json::json!({
+            "stats": crate::db::runs_stats(&all)
+                .iter()
+                .map(|(role, runs, failed, prompt, completion, latest)| serde_json::json!({
+                    "role": role, "runs": runs, "failed": failed,
+                    "prompt_tokens": prompt, "completion_tokens": completion,
+                    "latest_iteration": latest,
+                }))
+                .collect::<Vec<_>>(),
+        }))
+        .into_response();
+    }
     let mut runs = state
         .db
         .lock()
@@ -1037,6 +1070,29 @@ async fn notes(
         search: q.search.as_deref(),
         min_id: None,
     };
+    if q.stats.unwrap_or(false) {
+        // Per-recipient digest over every matching note (pagination
+        // ignored), mirroring the CLI `notes --stats --json` shape.
+        let all = state
+            .db
+            .lock()
+            .unwrap()
+            .query_notes(&NoteFilter {
+                limit: None,
+                offset: None,
+                ..filter
+            })
+            .unwrap_or_default();
+        return Json(serde_json::json!({
+            "stats": crate::db::notes_stats(&all)
+                .iter()
+                .map(|(to, count, newest)| serde_json::json!({
+                    "to": to, "count": count, "newest_iteration": newest,
+                }))
+                .collect::<Vec<_>>(),
+        }))
+        .into_response();
+    }
     let mut notes = state
         .db
         .lock()
@@ -2931,6 +2987,47 @@ mod tests {
 
         let (_, body) = get_json(seeded_state(), "/runs?role=nobody").await;
         assert_eq!(body["runs"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn runs_endpoint_stats_digest() {
+        // `?stats=true` is the per-role digest (CLI `runs --stats --json`
+        // parity): most-runs role first, then alphabetical.
+        let (_, body) = get_json(seeded_state(), "/runs?stats=true").await;
+        let stats = body["stats"].as_array().unwrap();
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[0]["role"], "developer");
+        assert_eq!(stats[0]["runs"], 1);
+        assert_eq!(stats[0]["failed"], 1);
+        assert_eq!(stats[1]["role"], "manager");
+        assert_eq!(stats[1]["runs"], 1);
+        assert_eq!(stats[1]["failed"], 0);
+
+        // The digest honors the other filters and ignores pagination.
+        let (_, body) = get_json(seeded_state(), "/runs?stats=true&failed=true").await;
+        let stats = body["stats"].as_array().unwrap();
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0]["role"], "developer");
+        let (_, body) = get_json(seeded_state(), "/runs?stats=true&limit=1").await;
+        assert_eq!(body["stats"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn notes_endpoint_stats_digest() {
+        // `?stats=true` is the per-recipient digest (CLI `notes --stats
+        // --json` parity): most-noted recipient first.
+        let (_, body) = get_json(seeded_state(), "/notes?stats=true").await;
+        let stats = body["stats"].as_array().unwrap();
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0]["to"], "developer");
+        assert_eq!(stats[0]["count"], 1);
+        assert_eq!(stats[0]["newest_iteration"], 1);
+
+        // The digest honors the other filters and ignores pagination.
+        let (_, body) = get_json(seeded_state(), "/notes?stats=true&to=nobody").await;
+        assert_eq!(body["stats"].as_array().unwrap().len(), 0);
+        let (_, body) = get_json(seeded_state(), "/notes?stats=true&limit=1").await;
+        assert_eq!(body["stats"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]

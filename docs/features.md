@@ -85,7 +85,9 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   CLI `--sort` enums and is applied after limit/offset — unknown slugs are
   a 400; `?fields=` keeps only the named item keys per row, e.g.
   `?fields=id,iteration,role`, with unknown fields rejected as 400;
-  `/runs`, `/notes`, and
+  `?stats=true` on `/runs`, `/notes`, or `/scores` swaps the listing for the
+  machine-readable per-role/per-recipient digest (same shape as the CLI
+  `runs`/`notes`/`scores --stats --json`); `/runs`, `/notes`, and
   `/scores` also answer `HEAD` as body-less liveness probes);
   `/export` mirrors the CLI export JSON with `?role=`, `?iteration=`,
   `?since=`, `?until=`, plus the section filters `?tokens_only=`, `?notes_only=`, and

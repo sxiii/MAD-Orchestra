@@ -4,6 +4,24 @@ Remaining work for MAD-Orchestra. Everything from the original list is done
 except the explicitly-deferred IaC layer; new items discovered along the way
 are listed at the bottom.
 
+## Done (2026-12-14, seventh session)
+
+- [x] `db::runs_stats` / `db::notes_stats` — the per-role run digest and
+      per-recipient note digest helpers moved from `main.rs` into `db.rs`
+      next to `scores_stats` (shared CLI+API, same ordering/semantics);
+      db unit tests `runs_stats_digests_per_role_counts_tokens_and_ordering`
+      / `notes_stats_groups_recipients_with_broadcast_bucket` (2026-12-14)
+- [x] API `GET /runs?stats=true` — machine-readable per-role run digest
+      (`{"stats": [{"role", "runs", "failed", "prompt_tokens",
+      "completion_tokens", "latest_iteration"}]}`), pagination ignored and
+      other filters honored; parity with the CLI `runs --stats --json`;
+      api test `runs_endpoint_stats_digest` (2026-12-14)
+- [x] API `GET /notes?stats=true` — per-recipient note digest
+      (`{"stats": [{"to", "count", "newest_iteration"}]}`) with the same
+      parity/semantics; api test `notes_endpoint_stats_digest`;
+      docs/features.md documents `?stats=true` on all three listing
+      endpoints (2026-12-14)
+
 ## Done (2026-12-14, sixth session)
 
 - [x] `run --heartbeat` live e2e coverage — `tests/cli_heartbeat.rs` asserts
@@ -1190,4 +1208,10 @@ with tests; the only open items left are the explicitly-deferred IaC layer.
 
 ## New ideas (not committed)
 
-(none open — add candidates here)
+- [ ] `db restore <file>` — restore a `db backup` copy back over the
+      project db (refuse without `--force` when a run is anchored); the
+      backup half exists, the restore half does not.
+- [ ] `export --label <text>` — filter the dumped runs by experiment label
+      (`/runs` already has `?label=`, export does not).
+- [ ] `notes --mark-read` polling e2e — a test that cycles
+      `notes --unread --json` → `notes --mark-read` against a seeded db.

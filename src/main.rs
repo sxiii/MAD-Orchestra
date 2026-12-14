@@ -2729,7 +2729,7 @@ fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
             if notes.is_empty() {
                 println!("notes: no recipients match the filters");
             }
-            for (to, count, newest) in notes_stats(&notes) {
+            for (to, count, newest) in mad_orchestra::db::notes_stats(&notes) {
                 println!("  {to}: {count} notes (newest iter {newest})");
             }
         } else if args.summary {
@@ -2949,32 +2949,6 @@ fn runs_markdown(runs: &[mad_orchestra::db::Run], tokens: bool) -> String {
     out
 }
 
-/// Per-role run digest for `runs --stats`: `(role, runs, failures, prompt
-/// tokens, completion tokens, newest iteration)`, most-runs role first
-/// then alphabetical; mirrors [`notes_stats`]/[`scores_stats`].
-fn runs_stats(runs: &[mad_orchestra::db::Run]) -> Vec<(String, u64, u64, u64, u64, u32)> {
-    use std::collections::BTreeMap;
-    let mut map: BTreeMap<String, (u64, u64, u64, u64, u32)> = BTreeMap::new();
-    for r in runs {
-        let entry = map.entry(r.role.clone()).or_insert((0, 0, 0, 0, 0));
-        entry.0 += 1;
-        if !r.ok {
-            entry.1 += 1;
-        }
-        entry.2 += u64::from(r.prompt_tokens.unwrap_or(0));
-        entry.3 += u64::from(r.completion_tokens.unwrap_or(0));
-        entry.4 = entry.4.max(r.iteration);
-    }
-    let mut out: Vec<(String, u64, u64, u64, u64, u32)> = map
-        .into_iter()
-        .map(|(role, (runs, failed, prompt, completion, latest))| {
-            (role, runs, failed, prompt, completion, latest)
-        })
-        .collect();
-    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    out
-}
-
 /// Count lines for `show --summary`: one line per section (runs with the
 /// failure count, notes, scores), no listing.
 fn show_summary(
@@ -3166,7 +3140,7 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
             offset: None,
             ..filter
         })?;
-        let stats = runs_stats(&all);
+        let stats = mad_orchestra::db::runs_stats(&all);
         if args.json {
             // Machine-readable shape for automation: per-role entries in
             // the same order as the text output.
@@ -3329,7 +3303,7 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
             offset: None,
             ..filter
         })?;
-        let stats = notes_stats(&all);
+        let stats = mad_orchestra::db::notes_stats(&all);
         if args.json {
             // Machine-readable shape for automation: an array of per-
             // recipient entries, newest-recipient first (same order).
@@ -3396,24 +3370,6 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
 /// Per-recipient note summary for `notes --stats`: `(recipient, count,
 /// newest iteration)`, most notes first then alphabetical by recipient;
 /// broadcasts (empty recipient) render as `team`.
-fn notes_stats(notes: &[mad_orchestra::db::StoredNote]) -> Vec<(String, u64, u32)> {
-    use std::collections::BTreeMap;
-    let mut map: BTreeMap<String, (u64, u32)> = BTreeMap::new();
-    for n in notes {
-        let to = if n.to_role.is_empty() {
-            "team".to_string()
-        } else {
-            n.to_role.clone()
-        };
-        let entry = map.entry(to).or_insert((0, 0));
-        entry.0 += 1;
-        entry.1 = entry.1.max(n.iteration);
-    }
-    let mut out: Vec<(String, u64, u32)> = map.into_iter().map(|(k, (c, m))| (k, c, m)).collect();
-    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    out
-}
-
 /// One Markdown bullet line for a note (shared by `notes --markdown` and
 /// `show --markdown`): id, author, recipient (`team` for broadcasts), and
 /// the body flattened to one line.

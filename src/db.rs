@@ -156,6 +156,55 @@ pub fn scores_stats(scores: &[Score]) -> Vec<(String, f64, f64, f64, u64)> {
     out
 }
 
+/// Per-role run digest shared by the CLI `runs --stats` and the API
+/// `/runs?stats=true`: `(role, run count, failed count, prompt tokens,
+/// completion tokens, latest iteration)`, most-runs role first then
+/// alphabetical (same ordering as the CLI text output).
+pub fn runs_stats(runs: &[Run]) -> Vec<(String, u64, u64, u64, u64, u32)> {
+    use std::collections::BTreeMap;
+    let mut map: BTreeMap<String, (u64, u64, u64, u64, u32)> = BTreeMap::new();
+    for r in runs {
+        let entry = map.entry(r.role.clone()).or_insert((0, 0, 0, 0, 0));
+        entry.0 += 1;
+        if !r.ok {
+            entry.1 += 1;
+        }
+        entry.2 += u64::from(r.prompt_tokens.unwrap_or(0));
+        entry.3 += u64::from(r.completion_tokens.unwrap_or(0));
+        entry.4 = entry.4.max(r.iteration);
+    }
+    let mut out: Vec<(String, u64, u64, u64, u64, u32)> = map
+        .into_iter()
+        .map(|(role, (runs, failed, prompt, completion, latest))| {
+            (role, runs, failed, prompt, completion, latest)
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    out
+}
+
+/// Per-recipient note digest shared by the CLI `notes --stats` and the API
+/// `/notes?stats=true`: `(recipient, count, newest iteration)`; broadcasts
+/// (empty recipient) count as `team`. Most-noted recipient first, then
+/// alphabetical (same ordering as the CLI text output).
+pub fn notes_stats(notes: &[StoredNote]) -> Vec<(String, u64, u32)> {
+    use std::collections::BTreeMap;
+    let mut map: BTreeMap<String, (u64, u32)> = BTreeMap::new();
+    for n in notes {
+        let to = if n.to_role.is_empty() {
+            "team".to_string()
+        } else {
+            n.to_role.clone()
+        };
+        let entry = map.entry(to).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 = entry.1.max(n.iteration);
+    }
+    let mut out: Vec<(String, u64, u32)> = map.into_iter().map(|(k, (c, m))| (k, c, m)).collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    out
+}
+
 /// Filters for [`Db::query_scores`] — all optional, combined with AND.
 #[derive(Debug, Default)]
 pub struct ScoreFilter<'a> {
@@ -1591,6 +1640,84 @@ mod tests {
         assert_eq!(scores[0].iteration, 1);
         sort_scores(&mut scores, ScoreSort::Score);
         assert_eq!(scores[0].score, 0.9);
+    }
+
+    #[test]
+    fn runs_stats_digests_per_role_counts_tokens_and_ordering() {
+        // One failure and tokens on the manager role; iteration 2 present.
+        let runs = vec![
+            Run {
+                id: 1,
+                iteration: 1,
+                stage: 0,
+                role: "manager".into(),
+                variant: None,
+                ok: false,
+                summary: String::new(),
+                error: Some("boom".into()),
+                prompt_tokens: Some(100),
+                completion_tokens: Some(20),
+                started_ts: None,
+                label: None,
+            },
+            Run {
+                id: 2,
+                iteration: 2,
+                stage: 0,
+                role: "manager".into(),
+                variant: None,
+                ok: true,
+                summary: String::new(),
+                error: None,
+                prompt_tokens: None, // NULL counts as 0
+                completion_tokens: Some(5),
+                started_ts: None,
+                label: None,
+            },
+            Run {
+                id: 3,
+                iteration: 1,
+                stage: 0,
+                role: "developer".into(),
+                variant: None,
+                ok: true,
+                summary: String::new(),
+                error: None,
+                prompt_tokens: Some(1),
+                completion_tokens: None,
+                started_ts: None,
+                label: None,
+            },
+        ];
+        let stats = runs_stats(&runs);
+        // Most runs first; the tied manager/developer pair stays alphabetical.
+        assert_eq!(stats[0].0, "manager");
+        assert_eq!(stats[0], ("manager".into(), 2, 1, 100, 25, 2));
+        assert_eq!(stats[1], ("developer".into(), 1, 0, 1, 0, 1));
+        assert!(runs_stats(&[]).is_empty());
+    }
+
+    #[test]
+    fn notes_stats_groups_recipients_with_broadcast_bucket() {
+        let note = |id: i64, iteration: u32, to: &str| StoredNote {
+            id,
+            iteration,
+            from_role: "a".into(),
+            to_role: to.into(),
+            body: String::new(),
+        };
+        let notes = vec![
+            note(1, 1, ""), // broadcast counts as "team"
+            note(2, 3, "manager"),
+            note(3, 2, "manager"),
+            note(4, 2, "developer"),
+        ];
+        let stats = notes_stats(&notes);
+        assert_eq!(stats[0], ("manager".into(), 2, 3));
+        // Tied count: alphabetical, then broadcast last.
+        assert_eq!(stats[1], ("developer".into(), 1, 2));
+        assert_eq!(stats[2], ("team".into(), 1, 1));
+        assert!(notes_stats(&[]).is_empty());
     }
 
     #[test]

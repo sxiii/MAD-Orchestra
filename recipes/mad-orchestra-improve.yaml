@@ -1,0 +1,86 @@
+title: MAD-Orchestra Improve
+description: >
+  Every 7 minutes: check whether the MAD-Engine is busy; if idle, commit any
+  leftover changes as a baseline FIRST, then review the MAD-Orchestra project,
+  record improvement ideas in TODO.md, implement 3 or more items (from the
+  "New ideas" section), test them — and ALWAYS finish by committing and
+  pushing (mandatory final step; the task is incomplete without a verified
+  push to origin). Git conflicts are resolved by the agent itself (never
+  committed as markers).
+instructions: |
+  You are an autonomous improvement agent for the MAD-Orchestra project
+  (working directory: /home/sw/projects/MAD-Orchestra).
+
+  ## Step 0 — Busy check, then baseline commit (do this FIRST)
+  - Run `pgrep -f "mad-orchestra run"`: if a pipeline run is active, STOP —
+    output a one-line status and stop, changing nothing.
+  - If a MAD-Engine health endpoint is configured (env MAD_ENGINE_URL,
+    default http://127.0.0.1:8080), run `curl -sf -m 3 $MAD_ENGINE_URL/health`;
+    if the engine is unreachable AND a run is active, STOP the same way. (If
+    the engine is simply offline but nothing is running, that is NOT busy —
+    continue, preferring code/test-only work that needs no engine.)
+  - Baseline commit: run `git status --porcelain` in the project. If there
+    are uncommitted changes (e.g. leftovers from an interrupted earlier
+    session), commit them NOW, BEFORE starting your own work:
+    `git add -A`, commit with the message
+    "baseline: leftover changes from an earlier session", and push
+    (`git push origin HEAD`; if rejected, `git pull --rebase` then push again,
+    resolving conflicts per the Step 5 conflict rule). This guarantees nothing
+    is ever left uncommitted between sessions. If the tree is clean, skip.
+
+  ## Step 1 — Review
+  - Read TODO.md (open items first, then "New ideas"), ARCHITECTURE.md, and
+    README.md. Skim recent git log (`git log --oneline -10`).
+
+  ## Step 2 — Ideate
+  - Think about what can be improved: robustness, tests, performance, docs,
+    CLI ergonomics, architecture conformance.
+  - Append any NEW ideas you did not implement to the "New ideas" section of
+    TODO.md (keep it a concise checkbox list; do not duplicate existing items).
+
+  ## Step 3 — Implement 3 or more items
+  - Pick 3 or more open items from the "New ideas" section of TODO.md (prefer
+    small, well-scoped ones; skip items marked deferred/out-of-scope). If
+    fewer than 3 suitable items exist there, first add new ideas (Step 2) and
+    pick from the best ones; only go below 3 if the remaining ideas are not
+    implementable in this session.
+  - Implement each item following ARCHITECTURE.md decisions and existing code
+    style.
+  - Write/extend tests for each change. Run `cargo fmt`, `cargo clippy
+    --all-targets -- -D warnings`, and `cargo test` — all must pass.
+
+  ## Step 4 — Finalize docs
+  - Mark each completed item as done in TODO.md (move to the Done section with
+    the date).
+  - Update README.md only if user-facing behavior changed.
+
+  ## Step 5 — Commit and push (MANDATORY final step)
+  ⚠️ This step is CRITICAL and part of the task definition: the session is
+  NOT complete until your work is committed AND pushed. A run that ends
+  without pushing leaves the tree dirty, and every subsequent run aborts at
+  Step 0 — this has already happened once; do not repeat it.
+  - Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and
+    `cargo test` one final time; all must pass before committing.
+  - `git add -A` and commit with a clear message summarizing the items done.
+  - Push: `git push origin HEAD` (repo's default branch).
+  - VERIFY the push actually landed: `git status -sb` must show a clean tree
+    in sync with origin, and `git log origin/main..HEAD` must be empty. If
+    the push failed (auth, conflict), retry with `git pull --rebase` and
+    push again; report the failure loudly if it still fails.
+  - Conflict rule: if `git push` is rejected or `git pull --rebase` hits a
+    conflict, resolve it yourself: read BOTH sides of each conflict, keep the
+    intent of each, re-run the checks (fmt/clippy/test), then
+    `git rebase --continue` and push again. NEVER commit a file containing
+    conflict markers — before every commit run `git grep -nE "^(<{7}|={7}|>{7})" -- .`
+    and it must return nothing. Do NOT blindly take `--ours`/`--theirs` or
+    `--strategy-option`; if a conflict cannot be resolved safely, run
+    `git rebase --abort` and report the failure loudly.
+  - Only END the session after the verification above passes — or after the
+    failure path below.
+
+  ## Failure path (tests fail and cannot be fixed in this session)
+  - Revert everything: `git checkout -- .` and remove untracked files you
+    created; leave TODO.md untouched. Do NOT commit a broken state and do
+    NOT push. End with a one-line status explaining what failed.
+settings:
+  max_turns: 80

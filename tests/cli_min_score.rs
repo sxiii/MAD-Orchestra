@@ -134,7 +134,7 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
         if entry.path().is_dir() {
             copy_dir(&entry.path(), &target);
         } else {
-            std::fs::copy(&entry.path(), &target).unwrap();
+            std::fs::copy(entry.path(), &target).unwrap();
         }
     }
 }

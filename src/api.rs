@@ -2278,6 +2278,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runs_endpoint_older_than_param() {
+        // The seeded runs were recorded just now: `older_than=0` keeps them,
+        // a real age bound drops them (CLI `runs --older-than` parity).
+        let (_, body) = get_json(seeded_state(), "/runs?older_than=0").await;
+        assert!(!body["runs"].as_array().unwrap().is_empty());
+        let (_, body) = get_json(seeded_state(), "/runs?older_than=60").await;
+        assert_eq!(body["runs"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
     async fn runs_endpoint_pagination() {
         let (_, body) = get_json(seeded_state(), "/runs?limit=1").await;
         assert_eq!(body["runs"].as_array().unwrap().len(), 1);
@@ -2529,7 +2539,11 @@ mod tests {
         assert_eq!(body["runs"].as_array().unwrap().len(), 2);
         assert_eq!(body["notes"].as_array().unwrap().len(), 1);
         assert!(body["token_totals"].is_array());
-        assert_eq!(body["schema_version"], 1, "dump ties to its db schema");
+        assert_eq!(
+            body["schema_version"],
+            crate::db::SCHEMA_VERSION,
+            "dump ties to its db schema"
+        );
         let stamp = body["generated_at"].as_str().expect("generated_at stamp");
         assert_eq!(stamp.len(), 20, "RFC 3339 UTC shape: {stamp}");
         assert!(stamp.contains('T') && stamp.ends_with('Z'), "{stamp}");

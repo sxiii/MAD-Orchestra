@@ -2094,7 +2094,7 @@ mod tests {
         assert!(db.all_scores().unwrap().is_empty());
         assert!(db.get_state("iteration").unwrap().is_none());
         // Schema metadata survives (the db stays valid).
-        assert_eq!(db.schema_version().unwrap(), 1);
+        assert_eq!(db.schema_version().unwrap(), crate::db::SCHEMA_VERSION);
     }
 
     #[test]
@@ -2912,6 +2912,28 @@ mod tests {
     }
 
     #[test]
+    fn query_runs_older_than_filters_by_wall_clock() {
+        let db = Db::open_memory().unwrap();
+        db.insert_run(1, 0, "manager", None, Ok(&run_result("ok")), None)
+            .unwrap();
+        // Recorded just now: `--older-than 0` keeps it (started_ts <= now)...
+        let fresh = RunFilter {
+            older_than: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(db.query_runs(&fresh).unwrap().len(), 1);
+        // ...but any real age bound drops a fresh row.
+        let aged = RunFilter {
+            older_than: Some(60),
+            ..Default::default()
+        };
+        assert!(db.query_runs(&aged).unwrap().is_empty());
+        // Counts and listings never disagree.
+        assert_eq!(db.count_runs(&aged).unwrap(), 0);
+        assert_eq!(db.count_runs(&fresh).unwrap(), 1);
+    }
+
+    #[test]
     fn query_runs_error_kind() {
         let db = Db::open_memory().unwrap();
         db.insert_run(1, 0, "manager", None, Ok(&run_result("ok")), None)
@@ -3256,11 +3278,9 @@ mod tests {
         let runs = db.all_runs().unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].started_ts, None);
-        let ok = AgentResult {
-            summary: "new".into(),
-            ..Default::default()
-        };
-        db.insert_run(1, 0, "developer", None, Ok(&ok), None).unwrap();
+        let ok = run_result("new");
+        db.insert_run(1, 0, "developer", None, Ok(&ok), None)
+            .unwrap();
         let runs = db.all_runs().unwrap();
         assert_eq!(runs.len(), 2);
         let new = runs.iter().find(|r| r.role == "developer").unwrap();
@@ -3275,10 +3295,7 @@ mod tests {
     #[test]
     fn older_than_filter_gates_on_wall_clock_age() {
         let db = Db::open_memory().unwrap();
-        let ok = AgentResult {
-            summary: "ok".into(),
-            ..Default::default()
-        };
+        let ok = run_result("ok");
         db.insert_run(1, 0, "manager", None, Ok(&ok), None).unwrap();
         // Age the row two hours into the past; `--older-than 60` keeps it,
         // a fresh insert is excluded.
@@ -3294,10 +3311,14 @@ mod tests {
             .unwrap();
         assert_eq!(old_only.len(), 1);
         assert_eq!(old_only[0].iteration, 1);
-        assert_eq!(db.count_runs(&RunFilter {
-            older_than: Some(60),
-            ..Default::default()
-        }).unwrap(), 1);
+        assert_eq!(
+            db.count_runs(&RunFilter {
+                older_than: Some(60),
+                ..Default::default()
+            })
+            .unwrap(),
+            1
+        );
         // A zero-minute gate keeps every timestamped row.
         assert_eq!(
             db.query_runs(&RunFilter {

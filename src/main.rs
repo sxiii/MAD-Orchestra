@@ -130,6 +130,12 @@ enum Command {
         /// `-` writes it to stdout instead, so it can pipe into `jq`.
         #[arg(long, value_name = "FILE")]
         json_summary: Option<PathBuf>,
+        /// Write every constructed agent prompt (system + user) to files in
+        /// this directory before sending it to the engine — debugging prompt
+        /// assembly without touching the engine; pairs with `--dry-run`,
+        /// which shows resolution only.
+        #[arg(long, value_name = "DIR")]
+        dump_prompts: Option<PathBuf>,
     },
     /// Scaffold an agents/ directory and project.toml template.
     Init {
@@ -544,6 +550,21 @@ enum Command {
         strict: bool,
     },
     /// Preflight a project: config validity, agent files, engine reachability.
+    /// One-shot "is my project healthy?" snapshot: db row counts, newest
+    /// runs and per-role scores, the STATE.md iteration stamp, and a
+    /// best-effort engine reachability probe — the `doctor` + `db stats` +
+    /// `show` chain in one command.
+    Status {
+        /// Path to project.toml, or a workspace directory containing one.
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        project: PathBuf,
+        /// Skip the engine reachability probe.
+        #[arg(long)]
+        no_engine: bool,
+        /// Emit machine-readable JSON instead of the text summary.
+        #[arg(long)]
+        json: bool,
+    },
     Doctor {
         /// Path to project.toml, or a workspace directory containing one.
         #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
@@ -756,6 +777,7 @@ async fn run(cli: Cli) -> Result<()> {
             benchmark,
             json,
             json_summary,
+            dump_prompts,
             ..
         } => {
             if dry_run {
@@ -779,6 +801,7 @@ async fn run(cli: Cli) -> Result<()> {
                     no_snapshot,
                     benchmark,
                     json_summary.as_deref(),
+                    dump_prompts.as_deref(),
                 )
                 .await
             }
@@ -999,6 +1022,11 @@ async fn run(cli: Cli) -> Result<()> {
             json,
             strict,
         } => cmd_validate(&project, json, strict),
+        Command::Status {
+            project,
+            no_engine,
+            json,
+        } => cmd_status(&project, !no_engine, json),
         Command::Doctor {
             project,
             no_engine,
@@ -1164,6 +1192,7 @@ async fn cmd_run(
     no_snapshot: bool,
     benchmark: bool,
     json_summary: Option<&Path>,
+    prompt_dump: Option<&Path>,
 ) -> Result<()> {
     use mad_orchestra::{
         config::AgentStore, engine::EngineRegistry, pipeline::ensure_plan_md, Db, Pipeline,
@@ -1246,6 +1275,7 @@ async fn cmd_run(
     )
     .with_stop_flag(stop_flag)
     .with_stop_on_error(stop_on_error)
+    .with_prompt_dump(prompt_dump.map(|p| p.to_path_buf()))
     .with_git_snapshot(cfg.snapshot.git && !no_snapshot);
     let mut pipeline = match max_runtime_mins {
         Some(mins) => pipeline.with_max_runtime(std::time::Duration::from_secs(mins * 60)),
@@ -3106,6 +3136,85 @@ fn cmd_doctor(
     let checks =
         mad_orchestra::doctor::doctor_opts(project, check_engine, engine_timeout, skip_db)?;
     report_checks(&checks, json, strict, project)
+}
+
+/// One-shot project health snapshot (see [`mad_orchestra::status`]): db
+/// counts, newest runs/scores, STATE.md stamp, engine probe. `--json` emits
+/// the full snapshot for automation; the text form is a human glance.
+fn cmd_status(project: &Path, probe_engine: bool, json: bool) -> Result<()> {
+    let cfg = load_cfg_with_overrides(project, None)?;
+    let workspace = workspace_for(project)?;
+    let db = mad_orchestra::Db::open(&db_path_for(project)?)?;
+    let status = mad_orchestra::status::build_status(
+        &db,
+        Some(workspace.as_path()),
+        Some(cfg.model.base_url.as_str()),
+        probe_engine,
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&status)?);
+        return Ok(());
+    }
+    let counts = status
+        .db
+        .counts
+        .iter()
+        .map(|(table, n)| format!("{table}={n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    println!("project:  {}", project.display());
+    println!(
+        "db:       {counts} (max iteration {})",
+        status.db.max_iteration
+    );
+    match status.state_md_iteration {
+        Some(n) if n == status.db.max_iteration => {
+            println!("state.md: iteration {n} (matches db)")
+        }
+        Some(n) => println!(
+            "state.md: iteration {n} — db only holds {} (crashed-run residue?)",
+            status.db.max_iteration
+        ),
+        None => println!("state.md: no iteration stamp"),
+    }
+    match &status.engine {
+        Some(e) => println!(
+            "engine:   {} ({})",
+            if e.reachable {
+                "reachable"
+            } else {
+                "UNREACHABLE"
+            },
+            e.base_url
+        ),
+        None => println!("engine:   probe skipped"),
+    }
+    if status.latest_runs.is_empty() {
+        println!("runs:     none recorded");
+    } else {
+        println!("runs:");
+        for r in &status.latest_runs {
+            println!(
+                "  #{} iter {} {} {}",
+                r.id,
+                r.iteration,
+                r.role,
+                if r.ok { "ok" } else { "FAILED" }
+            );
+        }
+    }
+    if status.latest_scores.is_empty() {
+        println!("scores:   none recorded");
+    } else {
+        let list = status
+            .latest_scores
+            .iter()
+            .map(|(role, score)| format!("{role} {score:.2}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("scores:   {list}");
+    }
+    Ok(())
 }
 
 fn cmd_validate(project: &Path, json: bool, strict: bool) -> Result<()> {

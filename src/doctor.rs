@@ -749,7 +749,7 @@ fn db_dir_writable_check(db_path: &Path) -> Option<Check> {
 /// The `_Last iteration: N_` stamp [`Pipeline::write_state_md`] writes into
 /// STATE.md, parsed back out. `None` when the file is missing, unreadable,
 /// or carries no valid stamp.
-fn state_md_iteration(workspace: &Path) -> Option<u32> {
+pub fn state_md_iteration(workspace: &Path) -> Option<u32> {
     let text = std::fs::read_to_string(workspace.join("STATE.md")).ok()?;
     for line in text.lines() {
         let line = line.trim();

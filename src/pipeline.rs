@@ -4,7 +4,7 @@
 //! Git-tracked PLAN.md / STATE.md digests.
 
 use std::collections::{BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -180,6 +180,10 @@ pub struct Pipeline<'a, E: Engine> {
     /// Live event sink (control center); send failures (no/lagging
     /// subscribers) are ignored.
     event_tx: Option<EventHub>,
+    /// `run --dump-prompts <dir>`: write every constructed prompt (system +
+    /// user) to a file before sending it to the engine, for debugging prompt
+    /// assembly without touching the engine.
+    prompt_dump: Option<PathBuf>,
 }
 
 impl<'a, E: Engine> Pipeline<'a, E> {
@@ -211,6 +215,7 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             max_runtime: None,
             git_snapshot: false,
             event_tx: None,
+            prompt_dump: None,
         }
     }
 
@@ -248,6 +253,13 @@ impl<'a, E: Engine> Pipeline<'a, E> {
     }
 
     /// `git commit` PLAN.md/STATE.md after each iteration (needs a git repo).
+    /// Write each constructed agent prompt to files under `dir` before the
+    /// engine call (`run --dump-prompts`).
+    pub fn with_prompt_dump(mut self, dir: Option<PathBuf>) -> Self {
+        self.prompt_dump = dir;
+        self
+    }
+
     pub fn with_git_snapshot(mut self, yes: bool) -> Self {
         self.git_snapshot = yes;
         self
@@ -479,6 +491,30 @@ impl<'a, E: Engine> Pipeline<'a, E> {
         })
     }
 
+    /// Write the constructed system/user prompts for one stage to
+    /// `<dir>/it<NNN>_st<NN>_<role>.{system,user}.txt` (`--dump-prompts`).
+    /// The directory is created on demand; write failures are fatal so a
+    /// bad path surfaces immediately instead of silently losing dumps.
+    fn dump_prompt(
+        &self,
+        dir: &Path,
+        iteration: u32,
+        stage: u32,
+        role: &str,
+        system: &str,
+        user: &str,
+    ) -> Result<()> {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("creating prompt dump dir {}", dir.display()))?;
+        let stem = dir.join(format!("it{iteration:03}_st{stage:02}_{role}"));
+        std::fs::write(stem.with_extension("system.txt"), system)
+            .with_context(|| format!("writing {}", stem.display()))?;
+        std::fs::write(stem.with_extension("user.txt"), user)
+            .with_context(|| format!("writing {}.user.txt", stem.display()))?;
+        tracing::debug!(iteration, role, "prompt dumped to {}", dir.display());
+        Ok(())
+    }
+
     /// Runs the stage (with retries) and returns its validity plus benchmark
     /// data (wall time + engine-reported token usage, when available).
     async fn run_stage(&self, iteration: u32, stage: u32, role: &str) -> Result<StageOutcome> {
@@ -490,6 +526,9 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             iteration,
             NOTE_LIMIT,
         )?;
+        if let Some(dir) = &self.prompt_dump {
+            self.dump_prompt(dir, iteration, stage, role, &system, &user)?;
+        }
         let selection = self.storeselection(role);
         let engine = self
             .engines
@@ -1109,6 +1148,36 @@ stages = ["manager", "developer", "verifyer"]
         let report2 = p2.run().await.unwrap();
         assert!(!report2.max_runtime_abort);
         assert_eq!(report2.stages_ok, 1);
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn prompt_dump_writes_system_and_user_files() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        let engine = registry(MockEngine::default());
+        let stages = vec![Stage::One("manager".into())];
+        let dump_dir = f.dir.join("prompts");
+        let p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            1,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        )
+        .with_prompt_dump(Some(dump_dir.clone()));
+        let mut p = p;
+        let report = p.run().await.unwrap();
+        assert_eq!(report.stages_ok, 1);
+        // Both prompt halves landed on disk, keyed by iteration/stage/role.
+        let system = std::fs::read_to_string(dump_dir.join("it001_st00_manager.system.txt"));
+        let user = std::fs::read_to_string(dump_dir.join("it001_st00_manager.user.txt"));
+        assert!(system.is_ok(), "system prompt dump missing: {system:?}");
+        assert!(!user.unwrap().is_empty(), "user prompt dump is empty");
         std::fs::remove_dir_all(&f.dir).ok();
     }
 

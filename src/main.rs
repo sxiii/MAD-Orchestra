@@ -52,41 +52,9 @@ enum DbAction {
     Backup,
 }
 
-/// Sort order for the `runs` listing.
-#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq, Default)]
-enum RunSort {
-    /// Default: newest first (by run id).
-    #[default]
-    Id,
-    /// Most tokens first (prompt + completion per run).
-    Tokens,
-    /// Alphabetical by role, then newest first.
-    Role,
-}
-
-/// Sort order for the `scores` listing.
-#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq, Default)]
-enum ScoreSort {
-    /// Default: newest first (matches the db listing order).
-    #[default]
-    Id,
-    /// Oldest iteration first; newest score first within an iteration.
-    Iteration,
-    /// Highest score first; newest first on ties.
-    Score,
-}
-
-/// Sort order for the `notes` listing.
-#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq, Default)]
-enum NoteSort {
-    /// Default: chronological (oldest first).
-    #[default]
-    Id,
-    /// Reverse-chronological: newest iteration first.
-    Iteration,
-    /// Alphabetical by recipient role (broadcasts first), then newest first.
-    To,
-}
+// Listing sort orders live in `mad_orchestra::db` (shared with the
+// `?sort=` API params); re-exported here for the clap arg definitions.
+use mad_orchestra::db::{NoteSort, RunSort, ScoreSort};
 
 #[derive(Subcommand)]
 enum Command {
@@ -708,8 +676,9 @@ async fn main() {
         // The JSON and plain layers have distinct types, so the two sinks
         // are wired up per format instead of switching layers in place.
         if json_logs {
-            let stderr_layer =
-                tracing_subscriber::fmt::layer().json().with_writer(std::io::stderr);
+            let stderr_layer = tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(std::io::stderr);
             let file_layer = tracing_subscriber::fmt::layer()
                 .json()
                 .with_ansi(false)
@@ -2189,17 +2158,7 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
         return Ok(());
     }
     let mut runs = db.query_runs(&filter)?;
-    match args.sort {
-        RunSort::Id => {}
-        RunSort::Tokens => runs.sort_by(|a, b| {
-            let ta = u64::from(a.prompt_tokens.unwrap_or(0))
-                + u64::from(a.completion_tokens.unwrap_or(0));
-            let tb = u64::from(b.prompt_tokens.unwrap_or(0))
-                + u64::from(b.completion_tokens.unwrap_or(0));
-            tb.cmp(&ta).then(b.id.cmp(&a.id))
-        }),
-        RunSort::Role => runs.sort_by(|a, b| a.role.cmp(&b.role).then(b.id.cmp(&a.id))),
-    }
+    mad_orchestra::db::sort_runs(&mut runs, args.sort);
     if args.json {
         // Each run carries a stable `error_kind` slug (null for successes)
         // so CI can chart failure modes without matching message text.
@@ -2324,13 +2283,7 @@ fn cmd_notes(project: &Path, args: &NotesArgs<'_>) -> Result<()> {
         return Ok(());
     }
     let mut notes = db.query_notes(&filter)?;
-    match args.sort {
-        NoteSort::Id => {}
-        NoteSort::Iteration => {
-            notes.sort_by(|a, b| b.iteration.cmp(&a.iteration).then(b.id.cmp(&a.id)))
-        }
-        NoteSort::To => notes.sort_by(|a, b| a.to_role.cmp(&b.to_role).then(b.id.cmp(&a.id))),
-    }
+    mad_orchestra::db::sort_notes(&mut notes, args.sort);
     if args.json {
         let text = if args.total {
             let total = db.count_notes(&filter)?;
@@ -2492,15 +2445,7 @@ fn cmd_scores(project: &Path, args: &ScoresArgs<'_>) -> Result<()> {
         return Ok(());
     }
     let mut scores = db.query_scores(&filter)?;
-    match args.sort {
-        ScoreSort::Id => {}
-        ScoreSort::Iteration => {
-            scores.sort_by(|a, b| a.iteration.cmp(&b.iteration).then(b.id.cmp(&a.id)))
-        }
-        ScoreSort::Score => {
-            scores.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.id.cmp(&a.id)))
-        }
-    }
+    mad_orchestra::db::sort_scores(&mut scores, args.sort);
     if args.json {
         if args.total {
             let total = db.count_scores(&filter)?;
@@ -2601,35 +2546,15 @@ const RUN_FIELDS: &[&str] = &[
 /// valid targets of `export --notes-fields`.
 const NOTE_FIELDS: &[&str] = &["id", "iteration", "from_role", "to_role", "body"];
 
-/// Parse a field-projection CSV (shared by `--runs-fields`/`--notes-fields`):
-/// trim/split on commas, reject empty entries and unknown fields (with the
-/// valid set named), dedupe while keeping the requested order.
-fn parse_field_projection(csv: &str, valid: &[&str], flag: &str) -> Result<Vec<String>> {
-    let mut fields: Vec<String> = Vec::new();
-    for part in csv.split(',') {
-        let f = part.trim();
-        anyhow::ensure!(!f.is_empty(), "{flag} has an empty entry in `{csv}`");
-        anyhow::ensure!(
-            valid.contains(&f),
-            "{flag}: unknown field `{f}` (valid: {})",
-            valid.join(", ")
-        );
-        if !fields.iter().any(|x| x == f) {
-            fields.push(f.to_string());
-        }
-    }
-    anyhow::ensure!(!fields.is_empty(), "{flag} must name at least one field");
-    Ok(fields)
-}
-
-/// Parse `export --runs-fields <csv>`.
+/// Parse `export --runs-fields <csv>` (shared [`parse_field_projection`]
+/// helper lives in `mad_orchestra::db` with the `?fields=` API params).
 fn parse_runs_fields(csv: &str) -> Result<Vec<String>> {
-    parse_field_projection(csv, RUN_FIELDS, "--runs-fields")
+    mad_orchestra::db::parse_field_projection(csv, RUN_FIELDS, "--runs-fields")
 }
 
 /// Parse `export --notes-fields <csv>`.
 fn parse_notes_fields(csv: &str) -> Result<Vec<String>> {
-    parse_field_projection(csv, NOTE_FIELDS, "--notes-fields")
+    mad_orchestra::db::parse_field_projection(csv, NOTE_FIELDS, "--notes-fields")
 }
 
 /// The `state` key/value pairs of a db as a JSON object (sorted keys).
@@ -2941,7 +2866,10 @@ fn export_markdown(value: &serde_json::Value) -> String {
                 let role = t.get("role").and_then(|v| v.as_str()).unwrap_or("?");
                 let runs = t.get("runs").and_then(|v| v.as_u64()).unwrap_or(0);
                 let p = t.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-                let c = t.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                let c = t
+                    .get("completion_tokens")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
                 tp += p;
                 tc += c;
                 out.push_str(&format!("| {it} | {role} | {runs} | {p} | {c} |\n"));
@@ -2995,8 +2923,7 @@ fn gzip_file(src: &Path, dst: &Path) -> Result<()> {
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use std::io::BufWriter;
-    let input =
-        std::fs::File::open(src).with_context(|| format!("opening {}", src.display()))?;
+    let input = std::fs::File::open(src).with_context(|| format!("opening {}", src.display()))?;
     let output =
         std::fs::File::create(dst).with_context(|| format!("creating {}", dst.display()))?;
     let mut encoder = GzEncoder::new(BufWriter::new(output), Compression::default());

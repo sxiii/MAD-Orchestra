@@ -1377,10 +1377,7 @@ fn serve_log_file_mirrors_logs_to_disk() {
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let log_path = dir.path().join("logs").join("serve.log");
-    let (mut child, base) = spawn_serve(
-        dir.path(),
-        &["--log-file", log_path.to_str().unwrap()],
-    );
+    let (mut child, base) = spawn_serve(dir.path(), &["--log-file", log_path.to_str().unwrap()]);
 
     // Generate a bit of log traffic the request logger will emit.
     let client = reqwest::blocking::Client::new();
@@ -1395,8 +1392,8 @@ fn serve_log_file_mirrors_logs_to_disk() {
     let _ = child.kill();
     let _ = child.wait();
 
-    let text = std::fs::read_to_string(&log_path)
-        .unwrap_or_else(|e| panic!("log file should exist: {e}"));
+    let text =
+        std::fs::read_to_string(&log_path).unwrap_or_else(|e| panic!("log file should exist: {e}"));
     assert!(text.contains("api request"), "request log mirrored to file");
     assert!(text.contains("/runs"), "request path in file log");
     assert!(
@@ -1407,12 +1404,12 @@ fn serve_log_file_mirrors_logs_to_disk() {
     let dir2 = tempfile::tempdir().unwrap();
     seeded_db(dir2.path());
     let log2 = dir2.path().join("nested").join("serve.log");
-    let (mut child2, _b) = spawn_serve(
-        dir2.path(),
-        &["--log-file", log2.to_str().unwrap()],
-    );
+    let (mut child2, _b) = spawn_serve(dir2.path(), &["--log-file", log2.to_str().unwrap()]);
     let _ = child2.kill();
     let _ = child2.wait();
     let text2 = std::fs::read_to_string(&log2).unwrap();
-    assert!(text2.contains("listening"), "second run logged to its own file");
+    assert!(
+        text2.contains("listening"),
+        "second run logged to its own file"
+    );
 }

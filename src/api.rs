@@ -200,6 +200,12 @@ pub struct NoteQuery {
     pub until: Option<u32>,
     /// Case-insensitive substring of the note body or recipient role.
     pub search: Option<String>,
+    /// Listing sort order (mirrors the CLI `notes --sort`): `id` (default,
+    /// chronological), `iteration`, or `to`. Applied after limit/offset.
+    pub sort: Option<crate::db::NoteSort>,
+    /// Comma-separated list of item keys to keep in the `notes` section
+    /// (`id,iteration,from,to,body`); unknown fields are rejected with 400.
+    pub fields: Option<String>,
     /// `true` adds a `total` field: the unpaginated match count for paging
     /// consumers (same semantics as the CLI `notes --total`).
     pub total: Option<bool>,
@@ -241,6 +247,12 @@ pub struct RunQuery {
     /// Keep only runs whose total token usage is below this bound (strictly
     /// less; mirrors the CLI `runs --tokens-lt`).
     pub tokens_lt: Option<u64>,
+    /// Listing sort order (mirrors the CLI `runs --sort`): `id` (default,
+    /// newest first), `tokens`, or `role`. Applied after limit/offset.
+    pub sort: Option<crate::db::RunSort>,
+    /// Comma-separated list of item keys to keep in the `runs` section
+    /// (e.g. `id,iteration,role`); unknown fields are rejected with 400.
+    pub fields: Option<String>,
     /// `true` adds a `total` field: the unpaginated match count for paging
     /// consumers (same semantics as the CLI `runs --total`).
     pub total: Option<bool>,
@@ -270,6 +282,12 @@ pub struct ScoreQuery {
     /// Keep only scores with a value <= this bound (inclusive; pairs with
     /// `min` for a range; mirrors the CLI `scores --max`).
     pub max: Option<f64>,
+    /// Listing sort order (mirrors the CLI `scores --sort`): `id` (default,
+    /// newest first), `iteration`, or `score`. Applied after limit/offset.
+    pub sort: Option<crate::db::ScoreSort>,
+    /// Comma-separated list of item keys to keep in the `scores` section
+    /// (`id,iteration,role,score`); unknown fields are rejected with 400.
+    pub fields: Option<String>,
     /// Machine-readable per-role score digest instead of the listing
     /// (parity with the CLI `scores --stats --json`; pagination is ignored).
     pub stats: Option<bool>,
@@ -651,10 +669,38 @@ async fn export(
     Json(value).into_response()
 }
 
+/// Keys a `/runs` listing item carries — the valid `?fields=` targets.
+const RUN_LIST_FIELDS: &[&str] = &[
+    "id",
+    "iteration",
+    "stage",
+    "role",
+    "variant",
+    "ok",
+    "summary",
+    "error",
+    "error_kind",
+];
+
+/// Keys a `/notes` listing item carries — the valid `?fields=` targets.
+const NOTE_LIST_FIELDS: &[&str] = &["id", "iteration", "from", "to", "body"];
+
+/// Keys a `/scores` listing item carries — the valid `?fields=` targets.
+const SCORE_LIST_FIELDS: &[&str] = &["id", "iteration", "role", "score"];
+
+/// 400 JSON error body for a bad `?fields=` (or similar) query parameter.
+fn bad_query(msg: String) -> axum::response::Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": msg })),
+    )
+        .into_response()
+}
+
 async fn runs(
     State(state): State<std::sync::Arc<ApiState>>,
     Query(q): Query<RunQuery>,
-) -> Json<serde_json::Value> {
+) -> axum::response::Response {
     let filter = RunFilter {
         role: q.role.as_deref(),
         iteration: q.iteration,
@@ -670,26 +716,37 @@ async fn runs(
         tokens_gt: q.tokens_gt,
         tokens_lt: q.tokens_lt,
     };
-    let runs = state
+    let mut runs = state
         .db
         .lock()
         .unwrap()
         .query_runs(&filter)
         .unwrap_or_default();
-    let mut body = serde_json::json!({
-        "runs": runs.iter().map(|r| serde_json::json!({
-            "id": r.id, "iteration": r.iteration, "stage": r.stage, "role": r.role,
-            "variant": r.variant, "ok": r.ok, "summary": r.summary, "error": r.error,
-            "error_kind": crate::db::run_error_kind(r.ok, r.error.as_deref()),
-        })).collect::<Vec<_>>(),
-    });
+    crate::db::sort_runs(&mut runs, q.sort.unwrap_or_default());
+    let mut items: Vec<serde_json::Value> = runs
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id, "iteration": r.iteration, "stage": r.stage, "role": r.role,
+                "variant": r.variant, "ok": r.ok, "summary": r.summary, "error": r.error,
+                "error_kind": crate::db::run_error_kind(r.ok, r.error.as_deref()),
+            })
+        })
+        .collect();
+    if let Some(csv) = q.fields.as_deref() {
+        match crate::db::parse_field_projection(csv, RUN_LIST_FIELDS, "fields") {
+            Ok(fields) => items = crate::db::project_json_fields(&items, &fields),
+            Err(e) => return bad_query(e.to_string()),
+        }
+    }
+    let mut body = serde_json::json!({ "runs": items });
     if q.total.unwrap_or(false) {
         // count_* ignores limit/offset: the unpaginated match count.
         if let Ok(total) = state.db.lock().unwrap().count_runs(&filter) {
             body["total"] = serde_json::json!(total);
         }
     }
-    Json(body)
+    Json(body).into_response()
 }
 
 /// `GET /runs/{id}` — a single run by primary key with the same field shape
@@ -731,7 +788,7 @@ async fn run_detail(
 async fn notes(
     State(state): State<std::sync::Arc<ApiState>>,
     Query(q): Query<NoteQuery>,
-) -> Json<serde_json::Value> {
+) -> axum::response::Response {
     let filter = NoteFilter {
         to: q.to.as_deref(),
         from: q.from_role.as_deref(),
@@ -742,30 +799,41 @@ async fn notes(
         until: q.until,
         search: q.search.as_deref(),
     };
-    let notes = state
+    let mut notes = state
         .db
         .lock()
         .unwrap()
         .query_notes(&filter)
         .unwrap_or_default();
-    let mut body = serde_json::json!({
-        "notes": notes.iter().map(|n| serde_json::json!({
-            "id": n.id, "iteration": n.iteration, "from": n.from_role,
-            "to": n.to_role, "body": n.body,
-        })).collect::<Vec<_>>(),
-    });
+    crate::db::sort_notes(&mut notes, q.sort.unwrap_or_default());
+    let mut items: Vec<serde_json::Value> = notes
+        .iter()
+        .map(|n| {
+            serde_json::json!({
+                "id": n.id, "iteration": n.iteration, "from": n.from_role,
+                "to": n.to_role, "body": n.body,
+            })
+        })
+        .collect();
+    if let Some(csv) = q.fields.as_deref() {
+        match crate::db::parse_field_projection(csv, NOTE_LIST_FIELDS, "fields") {
+            Ok(fields) => items = crate::db::project_json_fields(&items, &fields),
+            Err(e) => return bad_query(e.to_string()),
+        }
+    }
+    let mut body = serde_json::json!({ "notes": items });
     if q.total.unwrap_or(false) {
         if let Ok(total) = state.db.lock().unwrap().count_notes(&filter) {
             body["total"] = serde_json::json!(total);
         }
     }
-    Json(body)
+    Json(body).into_response()
 }
 
 async fn scores(
     State(state): State<Arc<ApiState>>,
     Query(q): Query<ScoreQuery>,
-) -> Json<serde_json::Value> {
+) -> axum::response::Response {
     let filter = crate::db::ScoreFilter {
         role: q.role.as_deref(),
         iteration: q.iteration,
@@ -798,19 +866,31 @@ async fn scores(
                     "average_score": avg, "count": count,
                 }))
                 .collect::<Vec<_>>(),
-        }));
+        }))
+        .into_response();
     }
-    let scores = state
+    let mut scores = state
         .db
         .lock()
         .unwrap()
         .query_scores(&filter)
         .unwrap_or_default();
-    Json(serde_json::json!({
-        "scores": scores.iter().map(|s| serde_json::json!({
-            "id": s.id, "iteration": s.iteration, "role": s.role, "score": s.score,
-        })).collect::<Vec<_>>(),
-    }))
+    crate::db::sort_scores(&mut scores, q.sort.unwrap_or_default());
+    let mut items: Vec<serde_json::Value> = scores
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "id": s.id, "iteration": s.iteration, "role": s.role, "score": s.score,
+            })
+        })
+        .collect();
+    if let Some(csv) = q.fields.as_deref() {
+        match crate::db::parse_field_projection(csv, SCORE_LIST_FIELDS, "fields") {
+            Ok(fields) => items = crate::db::project_json_fields(&items, &fields),
+            Err(e) => return bad_query(e.to_string()),
+        }
+    }
+    Json(serde_json::json!({ "scores": items })).into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -2142,6 +2222,119 @@ mod tests {
         let runs = body["runs"].as_array().unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0]["role"], "manager");
+    }
+
+    #[tokio::test]
+    async fn runs_endpoint_sort_param() {
+        // Default order is newest first (db listing order).
+        let (_, body) = get_json(seeded_state(), "/runs").await;
+        let ids: Vec<i64> = body["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, vec![2, 1]);
+
+        // `?sort=role` → alphabetical by role (mirrors `runs --sort role`).
+        let (_, body) = get_json(seeded_state(), "/runs?sort=role").await;
+        let roles: Vec<&str> = body["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, vec!["developer", "manager"]);
+
+        // Unknown sort slug is rejected with 400, not silently ignored
+        // (the rejection body is plain text, so probe the status directly).
+        use axum::body::Body;
+        use tower::ServiceExt;
+        let req = axum::http::Request::builder()
+            .uri("/runs?sort=bogus")
+            .body(Body::empty())
+            .unwrap();
+        let res = router(seeded_state()).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn runs_endpoint_fields_projection() {
+        // Only the requested keys survive on each item.
+        let (_, body) = get_json(seeded_state(), "/runs?fields=role,id").await;
+        let first = &body["runs"][0];
+        let mut keys: Vec<&str> = first
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        keys.sort();
+        assert_eq!(keys, vec!["id", "role"]);
+        assert_eq!(first["id"], 2);
+
+        // Unknown fields → 400 with the valid set named in the error.
+        let (status, body) = get_json(seeded_state(), "/runs?fields=bogus").await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("error_kind"));
+    }
+
+    #[tokio::test]
+    async fn notes_and_scores_sort_and_fields() {
+        let state = seeded_state();
+        {
+            // Seed a second recipient note and two scores.
+            let db = state.db.lock().unwrap();
+            db.insert_notes(
+                2,
+                "tester",
+                &[crate::types::Note {
+                    to: "manager".into(),
+                    body: "looks good".into(),
+                }],
+            )
+            .unwrap();
+            db.insert_score(1, "manager", 0.9).unwrap();
+            db.insert_score(2, "developer", 0.4).unwrap();
+        }
+
+        // Notes: default chronological, `?sort=to` alphabetical by recipient.
+        let (_, body) = get_json(state.clone(), "/notes").await;
+        assert_eq!(body["notes"][0]["to"], "developer");
+        let (_, body) = get_json(state.clone(), "/notes?sort=iteration").await;
+        assert_eq!(body["notes"][0]["to"], "manager"); // newest iteration first
+
+        // Scores: `?sort=score` highest first, `?sort=iteration` oldest first.
+        let (_, body) = get_json(state.clone(), "/scores?sort=score").await;
+        let scores = body["scores"].as_array().unwrap();
+        assert_eq!(scores[0]["score"], 0.9);
+        let (_, body) = get_json(state.clone(), "/scores?sort=iteration").await;
+        let scores = body["scores"].as_array().unwrap();
+        assert_eq!(scores[0]["iteration"], 1);
+
+        // Fields projection on both endpoints; unknown field → 400.
+        let (_, body) = get_json(state.clone(), "/notes?fields=id,body").await;
+        let mut keys: Vec<&str> = body["notes"][0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        keys.sort();
+        assert_eq!(keys, vec!["body", "id"]);
+        let (_, body) = get_json(state.clone(), "/scores?fields=score,role").await;
+        let mut keys: Vec<&str> = body["scores"][0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        keys.sort();
+        assert_eq!(keys, vec!["role", "score"]);
+        let (status, _) = get_json(state, "/notes?fields=nope").await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        let (status, _) = get_json(seeded_state(), "/scores?fields=nope").await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

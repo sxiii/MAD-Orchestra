@@ -380,6 +380,171 @@ fn page_clause(limit: Option<usize>, offset: Option<usize>) -> Option<String> {
     }
 }
 
+/// Sort order for the `runs` listing (shared by the CLI `runs --sort` and
+/// the `/runs?sort=` API param). Applied after `limit`/`offset`, matching
+/// the CLI semantics.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    clap::ValueEnum,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum RunSort {
+    /// Default: newest first (by run id — the db listing order).
+    #[default]
+    Id,
+    /// Most tokens first (prompt + completion per run).
+    Tokens,
+    /// Alphabetical by role, then newest first.
+    Role,
+}
+
+/// Sort order for the `scores` listing (CLI `scores --sort` and
+/// `/scores?sort=`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    clap::ValueEnum,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ScoreSort {
+    /// Default: newest first (matches the db listing order).
+    #[default]
+    Id,
+    /// Oldest iteration first; newest score first within an iteration.
+    Iteration,
+    /// Highest score first; newest first on ties.
+    Score,
+}
+
+/// Sort order for the `notes` listing (CLI `notes --sort` and
+/// `/notes?sort=`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    clap::ValueEnum,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteSort {
+    /// Default: chronological (oldest first — the db listing order).
+    #[default]
+    Id,
+    /// Reverse-chronological: newest iteration first.
+    Iteration,
+    /// Alphabetical by recipient role (broadcasts first), then newest first.
+    To,
+}
+
+/// Re-order a run listing per [`RunSort`] (in place; the `Id` order is the
+/// db listing order and needs no work).
+pub fn sort_runs(runs: &mut [Run], sort: RunSort) {
+    match sort {
+        RunSort::Id => {}
+        RunSort::Tokens => runs.sort_by(|a, b| {
+            let ta = u64::from(a.prompt_tokens.unwrap_or(0))
+                + u64::from(a.completion_tokens.unwrap_or(0));
+            let tb = u64::from(b.prompt_tokens.unwrap_or(0))
+                + u64::from(b.completion_tokens.unwrap_or(0));
+            tb.cmp(&ta).then(b.id.cmp(&a.id))
+        }),
+        RunSort::Role => runs.sort_by(|a, b| a.role.cmp(&b.role).then(b.id.cmp(&a.id))),
+    }
+}
+
+/// Re-order a score listing per [`ScoreSort`] (in place).
+pub fn sort_scores(scores: &mut [Score], sort: ScoreSort) {
+    match sort {
+        ScoreSort::Id => {}
+        ScoreSort::Iteration => {
+            scores.sort_by(|a, b| a.iteration.cmp(&b.iteration).then(b.id.cmp(&a.id)))
+        }
+        ScoreSort::Score => {
+            scores.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.id.cmp(&a.id)))
+        }
+    }
+}
+
+/// Re-order a note listing per [`NoteSort`] (in place).
+pub fn sort_notes(notes: &mut [StoredNote], sort: NoteSort) {
+    match sort {
+        NoteSort::Id => {}
+        NoteSort::Iteration => {
+            notes.sort_by(|a, b| b.iteration.cmp(&a.iteration).then(b.id.cmp(&a.id)))
+        }
+        NoteSort::To => notes.sort_by(|a, b| a.to_role.cmp(&b.to_role).then(b.id.cmp(&a.id))),
+    }
+}
+
+/// Parse a field-projection CSV (shared by the CLI `export --runs-fields`/
+/// `--notes-fields` and the `?fields=` list-endpoint params): trim/split on
+/// commas, reject empty entries and unknown fields (with the valid set
+/// named), dedupe while keeping the requested order.
+pub fn parse_field_projection(
+    csv: &str,
+    valid: &[&str],
+    flag: &str,
+) -> anyhow::Result<Vec<String>> {
+    let mut fields: Vec<String> = Vec::new();
+    for part in csv.split(',') {
+        let f = part.trim();
+        anyhow::ensure!(!f.is_empty(), "{flag} has an empty entry in `{csv}`");
+        anyhow::ensure!(
+            valid.contains(&f),
+            "{flag}: unknown field `{f}` (valid: {})",
+            valid.join(", ")
+        );
+        if !fields.iter().any(|x| x == f) {
+            fields.push(f.to_string());
+        }
+    }
+    anyhow::ensure!(!fields.is_empty(), "{flag} must name at least one field");
+    Ok(fields)
+}
+
+/// Keep only the requested keys of each JSON object in `items` (the payload
+/// projection behind `?fields=` list params and
+/// `export --runs-fields`/`--notes-fields`). Non-object items pass through
+/// untouched. (Object key order in the output follows serde_json's map
+/// ordering, not the requested order.)
+pub fn project_json_fields(
+    items: &[serde_json::Value],
+    fields: &[String],
+) -> Vec<serde_json::Value> {
+    items
+        .iter()
+        .map(|item| {
+            let Some(obj) = item.as_object() else {
+                return item.clone();
+            };
+            let mut out = serde_json::Map::new();
+            for f in fields {
+                if let Some(v) = obj.get(f) {
+                    out.insert(f.clone(), v.clone());
+                }
+            }
+            serde_json::Value::Object(out)
+        })
+        .collect()
+}
+
 /// Schema version this build expects and stamps into `schema_meta`. Databases
 /// carrying a different version were written by another mad-orchestra build;
 /// `doctor` warns on the mismatch (future migrations will read the stamp and
@@ -1229,6 +1394,103 @@ pub fn auto_vacuum_if_larger(db_path: &Path, threshold_bytes: u64) -> Result<boo
 mod tests {
     use super::*;
     use crate::types::AgentResult;
+
+    fn run(id: i64, role: &str, tokens: Option<u32>) -> Run {
+        Run {
+            id,
+            iteration: 1,
+            stage: 0,
+            role: role.to_string(),
+            variant: None,
+            ok: true,
+            summary: String::new(),
+            error: None,
+            prompt_tokens: tokens,
+            completion_tokens: None,
+        }
+    }
+
+    #[test]
+    fn sort_runs_reorders_by_tokens_and_role() {
+        let mut runs = vec![
+            run(1, "manager", Some(10)),
+            run(2, "developer", Some(100)),
+            run(3, "manager", None),
+        ];
+        sort_runs(&mut runs, RunSort::Id); // default: untouched
+        assert_eq!(runs.iter().map(|r| r.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        sort_runs(&mut runs, RunSort::Tokens); // most tokens first, NULL counts as 0
+        assert_eq!(runs.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2, 1, 3]);
+        sort_runs(&mut runs, RunSort::Role); // alphabetical, newest first within a role
+        assert_eq!(runs.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2, 3, 1]);
+    }
+
+    #[test]
+    fn sort_notes_and_scores_cover_every_ordering() {
+        let mut notes = vec![
+            StoredNote {
+                id: 1,
+                iteration: 2,
+                from_role: "a".into(),
+                to_role: "manager".into(),
+                body: String::new(),
+            },
+            StoredNote {
+                id: 2,
+                iteration: 1,
+                from_role: "a".into(),
+                to_role: "developer".into(),
+                body: String::new(),
+            },
+        ];
+        sort_notes(&mut notes, NoteSort::Iteration);
+        assert_eq!(notes[0].id, 1);
+        sort_notes(&mut notes, NoteSort::To);
+        assert_eq!(notes[0].to_role, "developer");
+
+        let mut scores = vec![
+            Score {
+                id: 1,
+                iteration: 1,
+                role: "a".into(),
+                score: 0.2,
+            },
+            Score {
+                id: 2,
+                iteration: 2,
+                role: "b".into(),
+                score: 0.9,
+            },
+        ];
+        sort_scores(&mut scores, ScoreSort::Iteration);
+        assert_eq!(scores[0].iteration, 1);
+        sort_scores(&mut scores, ScoreSort::Score);
+        assert_eq!(scores[0].score, 0.9);
+    }
+
+    #[test]
+    fn field_projection_parses_and_projects() {
+        // Ordered dedupe + trim.
+        let fields =
+            parse_field_projection(" id , role,id ", &["id", "role", "ok"], "fields").unwrap();
+        assert_eq!(fields, vec!["id".to_string(), "role".to_string()]);
+        // Unknown field / empty entry / empty list are all rejected.
+        assert!(parse_field_projection("nope", &["id"], "fields").is_err());
+        assert!(parse_field_projection("id,", &["id"], "fields").is_err());
+        assert!(parse_field_projection("", &["id"], "fields").is_err());
+
+        let items = vec![serde_json::json!({"id": 1, "role": "manager", "ok": true})];
+        let projected = project_json_fields(&items, &["role".to_string(), "id".to_string()]);
+        assert_eq!(projected.len(), 1);
+        let mut keys: Vec<&str> = projected[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        keys.sort();
+        assert_eq!(keys, vec!["id", "role"]); // only the requested keys survive
+    }
 
     #[test]
     fn since_window_filters_runs_and_notes() {

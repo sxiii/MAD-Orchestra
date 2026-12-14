@@ -1026,7 +1026,10 @@ fn export_markdown_renders_digest_sections() {
         db.insert_score(1, "manager", 0.75).unwrap();
     }
     let stdout = export_cmd(dir.path(), &["--markdown"]);
-    assert!(stdout.starts_with("# MAD-Orchestra Export\n"), "digest heading");
+    assert!(
+        stdout.starts_with("# MAD-Orchestra Export\n"),
+        "digest heading"
+    );
     assert!(stdout.contains("schema v"), "schema stamp");
     assert!(stdout.contains("generated "), "generated stamp");
     assert!(stdout.contains("## Pipeline"), "pipeline section");
@@ -1042,7 +1045,10 @@ fn export_markdown_renders_digest_sections() {
     assert!(stdout.contains("## Scores"), "scores section");
     assert!(stdout.contains("**manager**: 0.75"), "score bullet");
     assert!(stdout.contains("## Token totals"), "token totals section");
-    assert!(stdout.contains("| 1 | manager | 1 | 5 | 10 |"), "totals row");
+    assert!(
+        stdout.contains("| 1 | manager | 1 | 5 | 10 |"),
+        "totals row"
+    );
     assert!(stdout.contains("**total**"), "totals total row");
     // Not JSON when --markdown is given.
     assert!(serde_json::from_str::<serde_json::Value>(&stdout).is_err());

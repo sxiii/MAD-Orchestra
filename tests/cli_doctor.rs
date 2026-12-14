@@ -92,6 +92,39 @@ fn json_report_shape_matches_cli_contract() {
 }
 
 #[test]
+fn json_report_checks_carry_stable_ids() {
+    let dir = healthy_project();
+    let out = doctor_output(dir.path(), &["--json"]);
+    assert!(out.status.success());
+    let v: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    let checks = v["checks"].as_array().unwrap();
+    assert!(!checks.is_empty());
+    // Every check carries a non-empty dotted-slug id so CI dashboards can
+    // track checks across versions without matching on message text.
+    for c in checks {
+        let id = c["id"].as_str().unwrap_or_else(|| {
+            panic!("check without an id: {c}");
+        });
+        assert!(!id.is_empty());
+        assert!(id.contains('.'), "check id `{id}` should be a dotted slug");
+    }
+    // Specific well-known slugs are present in a healthy-project report.
+    let ids: Vec<&str> = checks.iter().filter_map(|c| c["id"].as_str()).collect();
+    for expected in [
+        "config.parse",
+        "agents.load",
+        "db.not_created",
+        "engine.skipped",
+    ] {
+        assert!(
+            ids.contains(&expected),
+            "missing id `{expected}` in {ids:?}"
+        );
+    }
+}
+
+#[test]
 fn strict_fails_on_warnings_without_it() {
     let dir = tempfile::tempdir().unwrap();
     write_base_config(

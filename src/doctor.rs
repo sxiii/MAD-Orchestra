@@ -21,9 +21,13 @@ pub enum Severity {
 }
 
 /// One preflight check result; `fix` carries an actionable project.toml edit
-/// hint (`doctor --fix`-style guidance printed under the warning).
+/// hint (`doctor --fix`-style guidance printed under the warning). `id` is a
+/// stable dotted slug (`config.parse`, `db.open`, ...) that survives message
+/// rewording, so CI dashboards can track individual checks across versions
+/// instead of matching on message text.
 #[derive(Debug, serde::Serialize)]
 pub struct Check {
+    pub id: &'static str,
     pub severity: Severity,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -31,22 +35,25 @@ pub struct Check {
 }
 
 impl Check {
-    fn ok(msg: impl Into<String>) -> Self {
+    fn ok(id: &'static str, msg: impl Into<String>) -> Self {
         Self {
+            id,
             severity: Severity::Ok,
             message: msg.into(),
             fix: None,
         }
     }
-    fn warn(msg: impl Into<String>) -> Self {
+    fn warn(id: &'static str, msg: impl Into<String>) -> Self {
         Self {
+            id,
             severity: Severity::Warn,
             message: msg.into(),
             fix: None,
         }
     }
-    fn error(msg: impl Into<String>) -> Self {
+    fn error(id: &'static str, msg: impl Into<String>) -> Self {
         Self {
+            id,
             severity: Severity::Error,
             message: msg.into(),
             fix: None,
@@ -99,16 +106,22 @@ pub fn doctor_opts(
 
     let cfg = match ProjectConfig::load(project) {
         Ok(cfg) => {
-            checks.push(Check::ok(format!(
-                "{} parsed and valid ({} stages, {} iterations)",
-                project.display(),
-                cfg.chain.stages().len(),
-                cfg.chain.iterations
-            )));
+            checks.push(Check::ok(
+                "config.parse",
+                format!(
+                    "{} parsed and valid ({} stages, {} iterations)",
+                    project.display(),
+                    cfg.chain.stages().len(),
+                    cfg.chain.iterations
+                ),
+            ));
             cfg
         }
         Err(e) => {
-            checks.push(Check::error(format!("{}: {e:#}", project.display())));
+            checks.push(Check::error(
+                "config.parse",
+                format!("{}: {e:#}", project.display()),
+            ));
             return Ok(checks);
         }
     };
@@ -125,18 +138,24 @@ pub fn doctor_opts(
     let agents_dir = workspace.join("agents");
     match AgentStore::load(&agents_dir, &cfg) {
         Ok(store) => {
-            checks.push(Check::ok(format!(
-                "agents/ loaded ({} roles) from {}",
-                store.roster().len(),
-                agents_dir.display()
-            )));
+            checks.push(Check::ok(
+                "agents.load",
+                format!(
+                    "agents/ loaded ({} roles) from {}",
+                    store.roster().len(),
+                    agents_dir.display()
+                ),
+            ));
             let unknown = store.unknown_stage_roles(&cfg);
             if !unknown.is_empty() {
                 checks.push(
-                    Check::warn(format!(
-                        "chain stages with no agent dir (will be skipped): {}",
-                        unknown.join(", ")
-                    ))
+                    Check::warn(
+                        "agents.unknown_stages",
+                        format!(
+                            "chain stages with no agent dir (will be skipped): {}",
+                            unknown.join(", ")
+                        ),
+                    )
                     .with_fix(format!(
                         "create agents/<role>/AGENT.md for each of [{}], \
                          or remove them from chain.stages",
@@ -147,11 +166,14 @@ pub fn doctor_opts(
             let empty = chain_roles_without_variants(&cfg, &agents_dir);
             if !empty.is_empty() {
                 checks.push(
-                    Check::warn(format!(
-                        "chain roles with no prompt variants (variants/ dir \
+                    Check::warn(
+                        "agents.missing_variants",
+                        format!(
+                            "chain roles with no prompt variants (variants/ dir \
                          missing or empty): {}",
-                        empty.join(", ")
-                    ))
+                            empty.join(", ")
+                        ),
+                    )
                     .with_fix(format!(
                         "add at least one agents/<role>/variants/<name>.md \
                          file for each of [{}]",
@@ -162,11 +184,14 @@ pub fn doctor_opts(
             let blank_variants = blank_variant_files(&cfg, &agents_dir);
             if !blank_variants.is_empty() {
                 checks.push(
-                    Check::warn(format!(
-                        "empty prompt variant files (blank variant content): \
+                    Check::warn(
+                        "agents.blank_variants",
+                        format!(
+                            "empty prompt variant files (blank variant content): \
                          {}",
-                        blank_variants.join(", ")
-                    ))
+                            blank_variants.join(", ")
+                        ),
+                    )
                     .with_fix(
                         "write variant content into the empty files listed \
                          above, or remove them",
@@ -176,11 +201,14 @@ pub fn doctor_opts(
             let dupes = duplicate_variant_files(&cfg, &agents_dir);
             if !dupes.is_empty() {
                 checks.push(
-                    Check::warn(format!(
-                        "byte-identical variant files (a real choice needs \
+                    Check::warn(
+                        "agents.duplicate_variants",
+                        format!(
+                            "byte-identical variant files (a real choice needs \
                          distinct prompts): {}",
-                        dupes.join(", ")
-                    ))
+                            dupes.join(", ")
+                        ),
+                    )
                     .with_fix(
                         "differentiate or remove the identical variant files \
                          listed above",
@@ -190,11 +218,14 @@ pub fn doctor_opts(
             let blank = chain_roles_with_blank_agent_md(&cfg, &agents_dir);
             if !blank.is_empty() {
                 checks.push(
-                    Check::warn(format!(
-                        "chain roles with an empty AGENT.md (blank role \
+                    Check::warn(
+                        "agents.blank_agent_md",
+                        format!(
+                            "chain roles with an empty AGENT.md (blank role \
                          description): {}",
-                        blank.join(", ")
-                    ))
+                            blank.join(", ")
+                        ),
+                    )
                     .with_fix(format!(
                         "write a role description into agents/<role>/AGENT.md \
                          for each of [{}]",
@@ -203,7 +234,7 @@ pub fn doctor_opts(
                 );
             }
         }
-        Err(e) => checks.push(Check::error(format!("agents/: {e:#}"))),
+        Err(e) => checks.push(Check::error("agents.load", format!("agents/: {e:#}"))),
     }
 
     checks.extend(lint_checks(&cfg));
@@ -212,10 +243,13 @@ pub fn doctor_opts(
         plain_http_remote(&cfg.model.base_url).filter(|_| cfg.model.api_key.is_none())
     {
         checks.push(
-            Check::warn(format!(
-                "[model] base_url is plain HTTP on non-loopback host `{host}` \
+            Check::warn(
+                "model.plain_http",
+                format!(
+                    "[model] base_url is plain HTTP on non-loopback host `{host}` \
                  with no api_key — traffic is unencrypted"
-            ))
+                ),
+            )
             .with_fix(
                 "switch to https:// or set an api_key via [model] api_key \
                  / $MAD_API_KEY",
@@ -226,13 +260,16 @@ pub fn doctor_opts(
     if let Some(root) = &cfg.root {
         if !workspace.exists() {
             checks.push(
-                Check::warn(format!(
-                    "[root] = \"{}\" points at {} which does not exist — db \
+                Check::warn(
+                    "root.missing",
+                    format!(
+                        "[root] = \"{}\" points at {} which does not exist — db \
                      and workspace lookups would silently create it \
                      somewhere surprising",
-                    root.display(),
-                    workspace.display()
-                ))
+                        root.display(),
+                        workspace.display()
+                    ),
+                )
                 .with_fix(format!(
                     "fix the [root] path, or create the directory {}",
                     workspace.display()
@@ -243,7 +280,7 @@ pub fn doctor_opts(
 
     let db_path = workspace.join("orchestra.db");
     if skip_db {
-        checks.push(Check::ok("db checks skipped (--no-db)"));
+        checks.push(Check::ok("db.skipped", "db checks skipped (--no-db)"));
     } else if db_path.exists() {
         // Size-only wal inspection, before any db open: a stale `-wal` from
         // a crashed run must be reported even when the db itself no longer
@@ -253,47 +290,57 @@ pub fn doctor_opts(
         }
         match crate::Db::open(&db_path) {
             Ok(db) => {
-                checks.push(Check::ok(format!(
-                    "database {} openable",
-                    db_path.display()
-                )));
+                checks.push(Check::ok(
+                    "db.open",
+                    format!("database {} openable", db_path.display()),
+                ));
                 match db.schema_version() {
                     Ok(v) if v == crate::db::SCHEMA_VERSION => {}
                     Ok(v) => checks.push(
-                        Check::warn(format!(
-                            "database schema version {v}, but this build \
+                        Check::warn(
+                            "db.schema",
+                            format!(
+                                "database schema version {v}, but this build \
                              expects {} — the db was written by another \
                              mad-orchestra version",
-                            crate::db::SCHEMA_VERSION
-                        ))
+                                crate::db::SCHEMA_VERSION
+                            ),
+                        )
                         .with_fix(
                             "use the mad-orchestra version that owns this db, \
                              or run `mad-orchestra reset` (after backing up) \
                              to recreate it with the current schema",
                         ),
                     ),
-                    Err(e) => {
-                        checks.push(Check::warn(format!("could not read schema version: {e:#}")))
-                    }
+                    Err(e) => checks.push(Check::warn(
+                        "db.schema",
+                        format!("could not read schema version: {e:#}"),
+                    )),
                 }
             }
-            Err(e) => checks.push(Check::error(format!("database: {e:#}"))),
+            Err(e) => checks.push(Check::error("db.open", format!("database: {e:#}"))),
         }
     } else {
-        checks.push(Check::ok(format!(
-            "database {} not yet created (fine; created on first run)",
-            db_path.display()
-        )));
+        checks.push(Check::ok(
+            "db.not_created",
+            format!(
+                "database {} not yet created (fine; created on first run)",
+                db_path.display()
+            ),
+        ));
     }
 
     if !skip_db && cfg.maintenance.auto_vacuum_mb.is_some() && !db_path.exists() {
         checks.push(
-            Check::warn(format!(
-                "[maintenance] auto_vacuum_mb is set, but the database {} \
+            Check::warn(
+                "db.autovacuum_without_db",
+                format!(
+                    "[maintenance] auto_vacuum_mb is set, but the database {} \
                  does not exist yet — the post-run vacuum has nothing to do \
                  (stale or mistyped setting?)",
-                db_path.display()
-            ))
+                    db_path.display()
+                ),
+            )
             .with_fix(
                 "remove the `[maintenance] auto_vacuum_mb` line, or keep it \
                  only once the project has a db to maintain",
@@ -318,11 +365,14 @@ pub fn doctor_opts(
     };
     if !tracked.is_empty() {
         checks.push(
-            Check::warn(format!(
-                "db file(s) tracked by git: {} — machine state shouldn't be \
+            Check::warn(
+                "db.tracked_by_git",
+                format!(
+                    "db file(s) tracked by git: {} — machine state shouldn't be \
                  committed",
-                tracked.join(", ")
-            ))
+                    tracked.join(", ")
+                ),
+            )
             .with_fix(
                 "git rm --cached <file(s)> and add `orchestra.db*` (db plus \
                  its -wal/-shm sidecars) to .gitignore",
@@ -333,7 +383,7 @@ pub fn doctor_opts(
     if check_engine {
         check_engine_reachability(&cfg.model.base_url, engine_timeout, &mut checks);
     } else {
-        checks.push(Check::ok("engine check skipped"));
+        checks.push(Check::ok("engine.skipped", "engine check skipped"));
     }
 
     Ok(checks)
@@ -346,21 +396,28 @@ pub fn validate(project: &Path) -> Result<Vec<Check>> {
     let mut checks = Vec::new();
     let cfg = match ProjectConfig::load(project) {
         Ok(cfg) => {
-            checks.push(Check::ok(format!(
-                "{} parsed and valid ({} stages, {} iterations)",
-                project.display(),
-                cfg.chain.stages().len(),
-                cfg.chain.iterations
-            )));
+            checks.push(Check::ok(
+                "config.parse",
+                format!(
+                    "{} parsed and valid ({} stages, {} iterations)",
+                    project.display(),
+                    cfg.chain.stages().len(),
+                    cfg.chain.iterations
+                ),
+            ));
             cfg
         }
         Err(e) => {
-            checks.push(Check::error(format!("{}: {e:#}", project.display())));
+            checks.push(Check::error(
+                "config.parse",
+                format!("{}: {e:#}", project.display()),
+            ));
             return Ok(checks);
         }
     };
     checks.extend(lint_checks(&cfg));
     checks.push(Check::ok(
+        "validate.scope",
         "config-only check (no agents/, database, or engine)",
     ));
     Ok(checks)
@@ -372,13 +429,19 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
     let mut checks = Vec::new();
     let unused = cfg.unused_agents();
     if unused.is_empty() {
-        checks.push(Check::ok("no unused [agents] entries"));
+        checks.push(Check::ok(
+            "lint.unused_agents",
+            "no unused [agents] entries",
+        ));
     } else {
         checks.push(
-            Check::warn(format!(
-                "unused [agents] entries (not in any chain stage): {}",
-                unused.join(", ")
-            ))
+            Check::warn(
+                "lint.unused_agents",
+                format!(
+                    "unused [agents] entries (not in any chain stage): {}",
+                    unused.join(", ")
+                ),
+            )
             .with_fix(format!(
                 "remove the dead sections: {}",
                 unused
@@ -391,13 +454,16 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
     }
     let unused_nodes = cfg.unused_nodes();
     if unused_nodes.is_empty() {
-        checks.push(Check::ok("no unused [nodes] entries"));
+        checks.push(Check::ok("lint.unused_nodes", "no unused [nodes] entries"));
     } else {
         checks.push(
-            Check::warn(format!(
-                "unused [nodes] entries (not selected by any agent): {}",
-                unused_nodes.join(", ")
-            ))
+            Check::warn(
+                "lint.unused_nodes",
+                format!(
+                    "unused [nodes] entries (not selected by any agent): {}",
+                    unused_nodes.join(", ")
+                ),
+            )
             .with_fix(format!(
                 "remove {} or select it via [agents.<role>] node = \"<name>\"",
                 unused_nodes
@@ -411,6 +477,7 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
     if cfg.chain.stages().is_empty() {
         checks.push(
             Check::warn(
+                "lint.empty_chain",
                 "[chain] stages is empty — a chain run would iterate without \
                  doing anything (silent no-op)",
             )
@@ -419,11 +486,14 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
     }
     if let Some(desc) = placeholder_model_description(&cfg.model.model) {
         checks.push(
-            Check::warn(format!(
-                "[model] model is {} — the engine would reject every run at \
-                 the first stage",
-                desc
-            ))
+            Check::warn(
+                "lint.model_placeholder",
+                format!(
+                    "[model] model is {} — the engine would reject every run \
+                     at the first stage",
+                    desc
+                ),
+            )
             .with_fix(
                 "set [model] model to the id the engine serves \
                  (e.g. model = \"qwen4-35b-a3b\")",
@@ -433,6 +503,7 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
     if cfg.retry.attempts < 1 {
         checks.push(
             Check::warn(
+                "lint.retry_attempts",
                 "[retry] attempts = 0 — usually a typo; the pipeline clamps it \
                  to 1, so engine errors would never be retried",
             )
@@ -442,6 +513,7 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
     if cfg.context.note_ttl_iterations == Some(0) {
         checks.push(
             Check::warn(
+                "lint.note_ttl",
                 "[context] note_ttl_iterations = 0 — every note goes stale \
                  immediately, so prompts would silently drop all notes",
             )
@@ -453,14 +525,15 @@ fn lint_checks(cfg: &ProjectConfig) -> Vec<Check> {
     }
     if let Some(n) = cfg.warn_large_iterations() {
         checks.push(
-            Check::warn(format!(
-                "chain.iterations = {n} — unusually large, check for typos"
-            ))
+            Check::warn(
+                "lint.large_iterations",
+                format!("chain.iterations = {n} — unusually large, check for typos"),
+            )
             .with_fix("set chain.iterations to the intended number"),
         );
     }
     for line in cfg.active_env_overrides().describe() {
-        checks.push(Check::ok(line));
+        checks.push(Check::ok("lint.env_overrides", line));
     }
     checks
 }
@@ -648,11 +721,14 @@ fn db_dir_writable_check(db_path: &Path) -> Option<Check> {
             None
         }
         Err(e) => Some(
-            Check::warn(format!(
-                "database directory {} is not writable ({e}) — a run would \
+            Check::warn(
+                "db.dir_writable",
+                format!(
+                    "database directory {} is not writable ({e}) — a run would \
                  burn engine time and fail at the first commit",
-                dir.display()
-            ))
+                    dir.display()
+                ),
+            )
             .with_fix(format!(
                 "make the directory writable: chmod u+w {}",
                 dir.display()
@@ -697,13 +773,16 @@ fn wal_starvation_check(db_path: &Path) -> Option<Check> {
     }
     let mb = |b: u64| format!("{:.1} MiB", b as f64 / (1024.0 * 1024.0));
     Some(
-        Check::warn(format!(
-            "database wal is {} but the main db file is only {} — a long-\
+        Check::warn(
+            "db.wal_starvation",
+            format!(
+                "database wal is {} but the main db file is only {} — a long-\
              running transaction or checkpoint starvation (the wal is not \
              being folded back)",
-            mb(wal_bytes),
-            mb(db_bytes)
-        ))
+                mb(wal_bytes),
+                mb(db_bytes)
+            ),
+        )
         .with_fix(
             "stop any long-running readers, then run `mad-orchestra db \
              maintain` (vacuum forces a checkpoint) and watch whether the \
@@ -722,11 +801,14 @@ fn snapshot_git_check(cfg: &ProjectConfig, workspace: &Path) -> Option<Check> {
         return None;
     }
     Some(
-        Check::warn(format!(
-            "[snapshot] git = true but {} is not a git repository — iteration \
+        Check::warn(
+            "snapshot.git_repo",
+            format!(
+                "[snapshot] git = true but {} is not a git repository — iteration \
              snapshots would be skipped",
-            workspace.display()
-        ))
+                workspace.display()
+            ),
+        )
         .with_fix(format!(
             "run `git init {}` (or in an ancestor directory), or set \
              `[snapshot] git = false` in project.toml",
@@ -781,14 +863,21 @@ fn plain_http_remote(url: &str) -> Option<String> {
 /// TCP-probe `host:port` from the base URL; unreachable is a warning.
 fn check_engine_reachability(base_url: &str, timeout: Duration, checks: &mut Vec<Check>) {
     let Some(addr) = host_port_of(base_url) else {
-        checks.push(Check::warn(format!(
-            "cannot parse host:port from base_url `{base_url}`"
-        )));
+        checks.push(Check::warn(
+            "engine.parse",
+            format!("cannot parse host:port from base_url `{base_url}`"),
+        ));
         return;
     };
     match TcpStream::connect_timeout(&addr, timeout) {
-        Ok(_) => checks.push(Check::ok(format!("engine {addr} reachable"))),
-        Err(e) => checks.push(Check::warn(format!("engine {addr} unreachable: {e}"))),
+        Ok(_) => checks.push(Check::ok(
+            "engine.reachable",
+            format!("engine {addr} reachable"),
+        )),
+        Err(e) => checks.push(Check::warn(
+            "engine.unreachable",
+            format!("engine {addr} unreachable: {e}"),
+        )),
     }
 }
 

@@ -751,12 +751,7 @@ fn backup_compress_json_reports_compressed_flag() {
     let out = db_cmd_extra(
         dir.path(),
         "backup",
-        &[
-            "--out",
-            copy.to_str().unwrap(),
-            "--compress",
-            "--json",
-        ],
+        &["--out", copy.to_str().unwrap(), "--compress", "--json"],
     );
     assert!(out.status.success());
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();

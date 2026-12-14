@@ -27,6 +27,24 @@ are listed at the bottom.
 - [x] `serve` site tests no longer race on a shared pid-derived port
       (`free_port(offset)` per test in `tests/serve_site.rs`)
 
+## Done (2026-12-14, fifth session)
+
+- [x] `Vary: If-None-Match` on `serve --site` responses — every site 200 and
+      304 now carries `Vary: If-None-Match` so shared caches key the
+      revalidation pair correctly; serve_site caching test asserts the header
+      on both the 200 and the 304 path
+- [x] `init --roles` opt-in roles — role names beyond the default five
+      (scorer, critic, …) are accepted with a generic `AGENT.md` stub
+      (“Performs the named role in the chain.”); names must be
+      filesystem-safe (alphanumeric, `-`, `_`), empty/unsafe names still
+      error; tests `init_roles_scaffolds_opt_in_roles_with_generic_stub` and
+      `init_roles_rejects_empty_and_unsafe_names`
+- [x] `run --heartbeat` JSON-log mode — with `--json-logs` the heartbeat
+      tick emits a tracing-style JSON record (`level`/`fields.message`/
+      `target`) instead of the raw text line; pure helper
+      `heartbeat_record`, unit test
+      `heartbeat_record_wraps_json_when_logs_are_json`
+
 ## Done (2026-12-14, fourth session)
 
 - [x] `serve` static-asset caching headers — every `--site` response now
@@ -1142,10 +1160,3 @@ with tests; the only open items left are the explicitly-deferred IaC layer.
 - [ ] `run --heartbeat` live coverage — an e2e test with a deliberately slow
       fake engine asserting at least one heartbeat line hits stderr (current
       coverage is unit-level + flag-conflict only).
-- [ ] `init --roles` beyond the five default roles — allow opt-in roles
-      (scorer, critic, …) with a generic `AGENT.md` stub so single-role
-      experiments don't need a hand-edit.
-- [ ] `Vary: If-None-Match` on `serve --site` conditional responses so
-      shared caches key the 304/200 pair correctly.
-- [ ] `run --heartbeat` through `--json-logs` — emit heartbeat lines as JSON
-      log records instead of raw stderr text when JSON logging is on.

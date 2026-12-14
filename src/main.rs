@@ -554,6 +554,12 @@ enum Command {
         /// front, other sections are untouched.
         #[arg(long, value_name = "CSV")]
         notes_fields: Option<String>,
+        /// Comma-separated list of score fields to keep in the `scores`
+        /// section (e.g. `id,iteration,role,score`) — the same projection as
+        /// `--runs-fields` applied to scores; unknown fields are rejected up
+        /// front, other sections are untouched.
+        #[arg(long, value_name = "CSV")]
+        scores_fields: Option<String>,
         /// Dump just the `scores` section (drops runs and notes); conflicts
         /// with `--tokens-only`, `--notes-only`, and `--runs-only`.
         #[arg(long, conflicts_with_all = ["tokens_only", "notes_only", "runs_only"])]
@@ -664,6 +670,11 @@ enum Command {
         /// Treat lint warnings as errors (non-zero exit) — CI gating.
         #[arg(long)]
         strict: bool,
+        /// Write the `--json` report to this file (missing parent directories
+        /// are created) instead of stdout — parity with `notes --out`;
+        /// requires `--json`.
+        #[arg(long, value_name = "FILE", requires = "json")]
+        out: Option<PathBuf>,
     },
     /// Preflight a project: config validity, agent files, engine reachability.
     /// One-shot "is my project healthy?" snapshot: db row counts, newest
@@ -703,6 +714,11 @@ enum Command {
         /// Treat lint warnings as errors (non-zero exit) — CI gating.
         #[arg(long)]
         strict: bool,
+        /// Write the `--json` report to this file (missing parent directories
+        /// are created) instead of stdout — parity with `notes --out`;
+        /// requires `--json`.
+        #[arg(long, value_name = "FILE", requires = "json")]
+        out: Option<PathBuf>,
     },
     /// Serve the read-only API (and a minimal embedded UI at `/`) over the
     /// project database. `--addr` is `host:port`; the default binds
@@ -1184,6 +1200,7 @@ async fn run(cli: Cli) -> Result<()> {
             failed_only,
             runs_fields,
             notes_fields,
+            scores_fields,
             scores_only,
             schema_only,
             include_state,
@@ -1205,6 +1222,7 @@ async fn run(cli: Cli) -> Result<()> {
             failed_only,
             runs_fields: runs_fields.as_deref(),
             notes_fields: notes_fields.as_deref(),
+            scores_fields: scores_fields.as_deref(),
             scores_only,
             schema_only,
             include_state,
@@ -1241,7 +1259,8 @@ async fn run(cli: Cli) -> Result<()> {
             project,
             json,
             strict,
-        } => cmd_validate(&project, json, strict),
+            out,
+        } => cmd_validate(&project, json, strict, out.as_deref()),
         Command::Status {
             project,
             no_engine,
@@ -1254,6 +1273,7 @@ async fn run(cli: Cli) -> Result<()> {
             engine_timeout,
             json,
             strict,
+            out,
         } => cmd_doctor(
             &project,
             !no_engine,
@@ -1261,6 +1281,7 @@ async fn run(cli: Cli) -> Result<()> {
             no_db,
             json,
             strict,
+            out.as_deref(),
         ),
         Command::Serve {
             project,
@@ -3093,33 +3114,28 @@ fn cmd_runs(project: &Path, args: &RunsArgs<'_>) -> Result<()> {
         match newest.first() {
             None => {
                 if args.json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "failed": null,
-                        }))?
-                    );
-                } else {
-                    println!("no failed runs match the filters");
+                    let text = serde_json::to_string_pretty(&serde_json::json!({
+                        "failed": null,
+                    }))?;
+                    return write_export_out(args.out.as_deref(), &text);
                 }
+                println!("no failed runs match the filters");
             }
             Some(r) => {
                 let kind = mad_orchestra::db::run_error_kind(r.ok, r.error.as_deref());
                 if args.json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "failed": {
-                                "id": r.id,
-                                "iteration": r.iteration,
-                                "stage": r.stage,
-                                "role": r.role,
-                                "error": r.error,
-                                "error_kind": kind,
-                                "label": r.label,
-                            },
-                        }))?
-                    );
+                    let text = serde_json::to_string_pretty(&serde_json::json!({
+                        "failed": {
+                            "id": r.id,
+                            "iteration": r.iteration,
+                            "stage": r.stage,
+                            "role": r.role,
+                            "error": r.error,
+                            "error_kind": kind,
+                            "label": r.label,
+                        },
+                    }))?;
+                    return write_export_out(args.out.as_deref(), &text);
                 } else {
                     println!(
                         "last failure: #{} iter{} stage{} {} [{}]{}",
@@ -3576,6 +3592,7 @@ struct ExportArgs<'a> {
     failed_only: bool,
     runs_fields: Option<&'a str>,
     notes_fields: Option<&'a str>,
+    scores_fields: Option<&'a str>,
     scores_only: bool,
     schema_only: bool,
     include_state: bool,
@@ -3612,6 +3629,15 @@ fn parse_runs_fields(csv: &str) -> Result<Vec<String>> {
 /// Parse `export --notes-fields <csv>`.
 fn parse_notes_fields(csv: &str) -> Result<Vec<String>> {
     mad_orchestra::db::parse_field_projection(csv, NOTE_FIELDS, "--notes-fields")
+}
+
+/// The fields a serialized [`mad_orchestra::db::Score`] carries — the valid
+/// targets of `export --scores-fields`.
+const SCORE_FIELDS: &[&str] = &["id", "iteration", "role", "score"];
+
+/// Parse `export --scores-fields <csv>`.
+fn parse_scores_fields(csv: &str) -> Result<Vec<String>> {
+    mad_orchestra::db::parse_field_projection(csv, SCORE_FIELDS, "--scores-fields")
 }
 
 /// The `state` key/value pairs of a db as a JSON object (sorted keys).
@@ -3745,6 +3771,27 @@ fn cmd_export(args: &ExportArgs<'_>) -> Result<()> {
                             })
                             .collect();
                         *note = serde_json::Value::Object(kept);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(csv) = args.scores_fields {
+        // Field projection: trim each score object to the requested fields
+        // (validated + ordered by the parse, so every key exists).
+        let fields = parse_scores_fields(csv)?;
+        if let Some(obj) = value.as_object_mut() {
+            if let Some(scores) = obj.get_mut("scores").and_then(|s| s.as_array_mut()) {
+                for score in scores.iter_mut() {
+                    if let Some(map) = score.as_object() {
+                        let kept: serde_json::Map<String, serde_json::Value> = fields
+                            .iter()
+                            .filter_map(|f| {
+                                map.get_key_value(f.as_str())
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                            })
+                            .collect();
+                        *score = serde_json::Value::Object(kept);
                     }
                 }
             }
@@ -4022,10 +4069,11 @@ fn cmd_doctor(
     skip_db: bool,
     json: bool,
     strict: bool,
+    out: Option<&Path>,
 ) -> Result<()> {
     let checks =
         mad_orchestra::doctor::doctor_opts(project, check_engine, engine_timeout, skip_db)?;
-    report_checks(&checks, json, strict, project)
+    report_checks(&checks, json, strict, project, out)
 }
 
 /// One-shot project health snapshot (see [`mad_orchestra::status`]): db
@@ -4107,9 +4155,9 @@ fn cmd_status(project: &Path, probe_engine: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn cmd_validate(project: &Path, json: bool, strict: bool) -> Result<()> {
+fn cmd_validate(project: &Path, json: bool, strict: bool, out: Option<&Path>) -> Result<()> {
     let checks = mad_orchestra::doctor::validate(project)?;
-    report_checks(&checks, json, strict, project)
+    report_checks(&checks, json, strict, project, out)
 }
 
 /// Print a check list (with `fix` hints under warnings); fail if any check is
@@ -4122,6 +4170,7 @@ fn report_checks(
     json: bool,
     strict: bool,
     project: &Path,
+    out: Option<&Path>,
 ) -> Result<()> {
     use mad_orchestra::doctor::Severity;
 
@@ -4147,16 +4196,15 @@ fn report_checks(
         }
     }
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "project": project.display().to_string(),
-                "checks": checks,
-                "problems": problems,
-                "warnings": warnings,
-                "strict": strict,
-            }))?
-        );
+        let text = serde_json::to_string_pretty(&serde_json::json!({
+            "project": project.display().to_string(),
+            "checks": checks,
+            "problems": problems,
+            "warnings": warnings,
+            "strict": strict,
+        }))?;
+        // Written (or printed) first, so the exit code below still gates CI.
+        write_export_out(out, &text)?;
     }
     let failing = problems + if strict { warnings } else { 0 };
     if failing > 0 {
@@ -4625,8 +4673,8 @@ fn cmd_reset(project: &Path) -> Result<()> {
 mod tests {
     use super::{
         apply_variant_override, heartbeat_line, heartbeat_record, load_iterations_file,
-        min_score_violations, parse_notes_fields, parse_runs_fields, show_compare,
-        stage_failure_exit_code, write_json_summary, IterationSlice,
+        min_score_violations, parse_notes_fields, parse_runs_fields, parse_scores_fields,
+        show_compare, stage_failure_exit_code, write_json_summary, IterationSlice,
     };
     use mad_orchestra::pipeline::PipelineReport;
 
@@ -4712,6 +4760,18 @@ mod tests {
         // Empty-either-side text digest names the absence.
         let empty = show_compare(&b, &b, false, false).unwrap();
         assert!(empty.contains("(none in either iteration)"), "{empty}");
+    }
+
+    #[test]
+    fn parse_scores_fields_validates_and_orders() {
+        assert_eq!(
+            parse_scores_fields("score, id, score").unwrap(),
+            vec!["score", "id"]
+        );
+        let err = parse_scores_fields("id,nosuch").unwrap_err().to_string();
+        assert!(err.contains("nosuch"), "{err}");
+        assert!(err.contains("iteration"), "{err}");
+        assert!(parse_scores_fields("").is_err());
     }
 
     #[test]

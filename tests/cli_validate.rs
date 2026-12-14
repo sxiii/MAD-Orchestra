@@ -120,6 +120,38 @@ fn strict_treats_warnings_as_errors() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("problem"));
 }
 
+/// `validate --json --out <file>` writes the report to the file (missing
+/// parent dirs created, stdout empty) and `--out` requires `--json`.
+#[test]
+fn json_out_writes_report_to_file() {
+    let dir = valid_config();
+    let path = dir.path().join("nested").join("report.json");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["validate", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--json", "--out"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty(), "stdout: {:?}", out.stdout);
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(value["problems"].as_u64(), Some(0));
+    // --out without --json is rejected.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["validate", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--out"])
+        .arg("x.json")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
 #[test]
 fn unparseable_toml_fails() {
     let dir = tempfile::tempdir().unwrap();

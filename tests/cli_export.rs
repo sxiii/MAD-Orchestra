@@ -990,6 +990,51 @@ fn export_notes_fields_projects_each_note() {
 }
 
 #[test]
+fn export_scores_fields_projects_each_score() {
+    let dir = scaffold();
+    {
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.insert_score(1, "manager", 0.75).unwrap();
+    }
+    let stdout = export_cmd(dir.path(), &["--scores-fields", "id,iteration,role"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let scores = v["scores"].as_array().unwrap();
+    assert_eq!(scores.len(), 1);
+    // (serde_json maps serialize key-sorted, so compare as a set.)
+    let mut keys: Vec<&str> = scores[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["id", "iteration", "role"]);
+    assert_eq!(scores[0]["role"], "manager");
+    // Other sections are untouched.
+    assert!(v["runs"].is_array());
+    assert!(v["notes"].is_array());
+}
+
+#[test]
+fn export_scores_fields_rejects_unknown_field() {
+    let dir = scaffold();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args([
+            "export",
+            "--project",
+            dir.path().join("project.toml").to_str().unwrap(),
+            "--scores-fields",
+            "id,nosuchfield",
+        ])
+        .output()
+        .expect("running mad-orchestra export");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("nosuchfield"), "{stderr}");
+    assert!(stderr.contains("score"), "{stderr}");
+}
+
+#[test]
 fn export_notes_fields_rejects_unknown_field() {
     let dir = scaffold();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))

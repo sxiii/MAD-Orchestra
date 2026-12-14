@@ -148,6 +148,35 @@ fn strict_fails_on_warnings_without_it() {
     assert_eq!(v["strict"], true);
 }
 
+/// `doctor --json --out <file>` writes the report to the file (missing
+/// parent dirs created) and still gates the exit code on problems.
+#[test]
+fn json_out_writes_report_to_file_and_gates_exit_code() {
+    let dir = healthy_project();
+    let path = dir.path().join("nested").join("doctor.json");
+    let out = doctor_output(dir.path(), &["--json", "--out", path.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(value["problems"].as_u64(), Some(0));
+    // A failing project still exits non-zero even with --out (the report is
+    // written first, then the exit code gates CI).
+    let bad = tempfile::tempdir().unwrap();
+    std::fs::write(bad.path().join("project.toml"), "not = valid = toml").unwrap();
+    let bad_path = bad.path().join("nested").join("doctor.json");
+    let out = doctor_output(
+        bad.path(),
+        &["--no-db", "--json", "--out", bad_path.to_str().unwrap()],
+    );
+    assert!(!out.status.success(), "broken config must fail doctor");
+    let value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&bad_path).unwrap()).unwrap();
+    assert!(value["problems"].as_u64().unwrap_or(0) >= 1, "{value}");
+}
+
 #[test]
 fn broken_config_fails_with_error_check() {
     let dir = tempfile::tempdir().unwrap();

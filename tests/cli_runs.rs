@@ -456,6 +456,38 @@ iterations = 1
     assert!(value["failed"].is_null(), "{value}");
 }
 
+/// `runs --last-failure --json --out <file>` writes the digest to the file
+/// (parity with every other `--out`), and `--out` still requires `--json`.
+#[test]
+fn runs_last_failure_out_writes_json_to_file() {
+    let dir = scaffold();
+    let path = dir.path().join("nested").join("last-failure.json");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["runs", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--last-failure", "--json", "--out"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty(), "nothing on stdout: {:?}", out.stdout);
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(value["failed"]["role"].as_str(), Some("developer"));
+    // --out without a render mode is still rejected.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
+        .args(["runs", "--project"])
+        .arg(dir.path().join("project.toml"))
+        .args(["--last-failure", "--out"])
+        .arg("x.json")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
 #[test]
 fn runs_out_writes_json_and_markdown_to_file() {
     let dir = scaffold();

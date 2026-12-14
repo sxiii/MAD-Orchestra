@@ -2674,7 +2674,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn min_id_watermark_filters_notes_above_marker() {
         let db = Db::open_memory().unwrap();
         db.insert_notes(
@@ -2709,6 +2708,7 @@ mod tests {
         assert_eq!(db.query_notes(&NoteFilter::default()).unwrap().len(), 2);
     }
 
+    #[test]
     fn query_notes_filters() {
         let db = Db::open_memory().unwrap();
         db.insert_notes(

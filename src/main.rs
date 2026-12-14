@@ -87,9 +87,24 @@ enum Command {
         /// configs; `--max-iterations` still caps the result.
         #[arg(long, value_name = "FILE")]
         iterations_file: Option<PathBuf>,
+        /// Execute exactly this one iteration (re-run debugging): the chain
+        /// is not rewound or replayed; the iteration's skip flags and state
+        /// anchor still apply. Must be >= 1.
+        #[arg(long, value_name = "N", conflicts_with = "dry_run")]
+        only_iteration: Option<u32>,
         /// Halt the pipeline on the first failed stage (debugging aid).
         #[arg(long)]
         stop_on_error: bool,
+        /// Per-stage wall-clock budget in seconds: a stage whose engine call
+        /// exceeds it is recorded as a failed run (error kind `timeout`)
+        /// instead of hanging the whole chain (not retried).
+        #[arg(long, value_name = "SECONDS")]
+        stage_timeout: Option<u64>,
+        /// Halt the chain once any single role has failed this many
+        /// consecutive stages (crash-loop guard beyond `--stop-on-error`;
+        /// a success resets that role's streak).
+        #[arg(long, value_name = "N")]
+        stop_after_failures: Option<usize>,
         /// One-off variant override `role=variant` (repeatable): selects a
         /// different variant file for that role without editing project.toml
         /// (quick experiments; errors when the role or variant is unknown).
@@ -550,6 +565,8 @@ enum Command {
         dry_run: bool,
         /// Allow a `prune` below the iteration recorded in `state` (the
         /// current-run anchor is protected by default; `db prune` only).
+        /// When a prune deletes the anchored iteration, the stale `state`
+        /// anchor is reset (reported as `state_reset` in `--json`).
         #[arg(long)]
         force: bool,
         /// Destination path for `backup` (required for `db backup`,
@@ -803,7 +820,10 @@ async fn run(cli: Cli) -> Result<()> {
             print_notes,
             max_iterations,
             iterations_file,
+            only_iteration,
             stop_on_error,
+            stage_timeout,
+            stop_after_failures,
             variant,
             max_runtime,
             exit_code_on_failure,
@@ -829,7 +849,10 @@ async fn run(cli: Cli) -> Result<()> {
                     base_url,
                     max_iterations,
                     iterations_file.as_deref(),
+                    only_iteration,
                     stop_on_error,
+                    stage_timeout,
+                    stop_after_failures,
                     &variant,
                     max_runtime,
                     exit_code_on_failure,
@@ -857,9 +880,16 @@ async fn run(cli: Cli) -> Result<()> {
             until,
             compare,
         } => {
-            if compare.len() != 2 {
-                anyhow::bail!("--compare takes exactly two iterations: ITER_A ITER_B");
-            }
+            // `--compare` is optional: absent (None), exactly two
+            // iterations (the pair), or anything else is a usage error.
+            let compare = match compare.len() {
+                0 => None,
+                2 => Some([compare[0], compare[1]]),
+                _ => anyhow::bail!(
+                    "--compare takes exactly two iterations: ITER_A ITER_B (got {})",
+                    compare.len()
+                ),
+            };
             cmd_show(
                 &project,
                 &ShowArgs {
@@ -872,7 +902,7 @@ async fn run(cli: Cli) -> Result<()> {
                     iteration,
                     since,
                     until,
-                    compare: Some([compare[0], compare[1]]),
+                    compare,
                 },
             )
         }
@@ -1258,7 +1288,10 @@ async fn cmd_run(
     base_url: Option<String>,
     max_iterations: Option<u32>,
     iterations_file: Option<&Path>,
+    only_iteration: Option<u32>,
     stop_on_error: bool,
+    stage_timeout: Option<u64>,
+    stop_after_failures: Option<usize>,
     variant_overrides: &[String],
     max_runtime_mins: Option<u64>,
     exit_code_on_failure: bool,
@@ -1312,6 +1345,17 @@ async fn cmd_run(
          ok (check `chain.iterations`, `--iterations-file`, and \
          `--max-iterations`)"
     );
+    // `--only-iteration <n>` runs exactly one iteration; 0 would silently
+    // no-op, and n beyond the resolved chain is suspicious (typo guard).
+    if let Some(n) = only_iteration {
+        anyhow::ensure!(n >= 1, "`--only-iteration` must be >= 1");
+        if n > iterations {
+            tracing::warn!(
+                "--only-iteration {n} is beyond the resolved chain \
+                 ({iterations} iterations); the iteration may not exist yet"
+            );
+        }
+    }
     for line in cfg.active_env_overrides().describe() {
         tracing::info!("{line}");
     }
@@ -1355,9 +1399,16 @@ async fn cmd_run(
     .with_stop_on_error(stop_on_error)
     .with_prompt_dump(prompt_dump.map(|p| p.to_path_buf()))
     .with_git_snapshot(cfg.snapshot.git && !no_snapshot);
-    let mut pipeline = match max_runtime_mins {
-        Some(mins) => pipeline.with_max_runtime(std::time::Duration::from_secs(mins * 60)),
-        None => pipeline,
+    let mut pipeline = match (only_iteration, max_runtime_mins) {
+        (Some(n), mins) => {
+            let p = pipeline.with_only_iteration(n);
+            match mins {
+                Some(mins) => p.with_max_runtime(std::time::Duration::from_secs(mins * 60)),
+                None => p,
+            }
+        }
+        (None, Some(mins)) => pipeline.with_max_runtime(std::time::Duration::from_secs(mins * 60)),
+        (None, None) => pipeline,
     };
     let report = pipeline.run().await?;
     // `--json-summary -` puts the JSON on stdout; the human-readable lines go
@@ -3831,6 +3882,7 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
                             "dry_run": true,
                             "state_iteration": anchor,
                             "forced": force,
+                            "state_reset": false,
                             "pruned": {"runs": runs, "notes": notes, "scores": scores},
                         }))?
                     );
@@ -3841,6 +3893,16 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
                 }
             } else {
                 let (runs, notes, scores) = db.prune_older_than(cutoff)?;
+                // A prune deletes iterations < cutoff, so the `state` anchor
+                // goes stale exactly when its iteration was among them
+                // (`anchor < cutoff` — the guard permits this even without
+                // --force). Retire the stale anchor instead of leaving it to
+                // guard (and misreport) the next prune; when the cutoff stays
+                // at or below the anchor the anchored iteration survives.
+                let state_reset = anchor.is_some_and(|a| a < cutoff);
+                if state_reset {
+                    db.clear_state_key("iteration")?;
+                }
                 if json {
                     println!(
                         "{}",
@@ -3851,11 +3913,18 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
                             "dry_run": false,
                             "state_iteration": anchor,
                             "forced": force,
+                            "state_reset": state_reset,
                             "pruned": {"runs": runs, "notes": notes, "scores": scores},
                         }))?
                     );
                 } else {
                     println!("pruned {runs} runs, {notes} notes, {scores} scores ({cutoff_desc})");
+                    if state_reset {
+                        println!(
+                            "reset the state iteration anchor (it pointed at pruned iteration {})",
+                            anchor.unwrap_or(cutoff)
+                        );
+                    }
                 }
             }
         }

@@ -948,6 +948,15 @@ impl Db {
             .context("getting state")
     }
 
+    /// Clear a single state key (exact match; used when a forced `db prune`
+    /// retires the `iteration` anchor).
+    pub fn clear_state_key(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM state WHERE key = ?1", [key])
+            .context("clearing state key")?;
+        Ok(())
+    }
+
     /// Clear all state keys (used between iterations for transient flags).
     pub fn clear_state_keys(&self, prefix: &str) -> Result<()> {
         self.conn.execute(
@@ -2157,6 +2166,27 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].role, "manager");
         assert!(runs[0].ok);
+    }
+
+    #[test]
+    fn clear_state_key_removes_only_the_exact_key() {
+        let db = Db::open_memory().unwrap();
+        db.set_state("iteration", "2").unwrap();
+        db.set_state("iteration_extra", "keep").unwrap();
+        db.set_state("flag.skip_developer", "true").unwrap();
+        db.clear_state_key("iteration").unwrap();
+        assert_eq!(db.state_iteration().unwrap(), None);
+        assert_eq!(
+            db.get_state("iteration_extra").unwrap().as_deref(),
+            Some("keep"),
+            "exact-match delete must not sweep prefix siblings"
+        );
+        assert_eq!(
+            db.get_state("flag.skip_developer").unwrap().as_deref(),
+            Some("true")
+        );
+        // Clearing an absent key is a no-op, not an error.
+        db.clear_state_key("nope").unwrap();
     }
 
     #[test]

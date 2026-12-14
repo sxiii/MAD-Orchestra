@@ -184,6 +184,21 @@ pub struct Pipeline<'a, E: Engine> {
     /// user) to a file before sending it to the engine, for debugging prompt
     /// assembly without touching the engine.
     prompt_dump: Option<PathBuf>,
+    /// `run --only-iteration <n>`: execute exactly this one iteration (the
+    /// chain's skip flags and state anchor still apply to it) instead of the
+    /// full `1..=iterations` loop — re-run debugging without rewinding.
+    only_iteration: Option<u32>,
+    /// `run --stage-timeout <secs>`: per-engine-call wall-clock budget. A
+    /// stage that exceeds it is recorded as a failed run (error kind
+    /// `timeout`) instead of hanging the whole chain; the timeout is not
+    /// retried (a hung engine stays hung).
+    stage_timeout: Option<std::time::Duration>,
+    /// `run --stop-after-failures <n>`: halt the chain once any single role
+    /// has failed `n` consecutive stages (crash-loop guard beyond
+    /// `--stop-on-error`, which stops on the very first failure).
+    stop_after_failures: Option<usize>,
+    /// Consecutive-failure streak per role for [`Self::stop_after_failures`].
+    fail_streaks: std::collections::BTreeMap<String, usize>,
 }
 
 impl<'a, E: Engine> Pipeline<'a, E> {
@@ -216,6 +231,10 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             git_snapshot: false,
             event_tx: None,
             prompt_dump: None,
+            only_iteration: None,
+            stage_timeout: None,
+            stop_after_failures: None,
+            fail_streaks: Default::default(),
         }
     }
 
@@ -260,6 +279,29 @@ impl<'a, E: Engine> Pipeline<'a, E> {
         self
     }
 
+    /// Execute only iteration `n` (`run --only-iteration`): the loop runs
+    /// exactly `n..=n`, keeping the iteration's skip flags and state anchor
+    /// semantics; the chain is not rewound or replayed.
+    pub fn with_only_iteration(mut self, n: u32) -> Self {
+        self.only_iteration = Some(n);
+        self
+    }
+
+    /// Per-stage wall-clock budget (`run --stage-timeout`): a stage whose
+    /// engine call exceeds it fails with a `timeout` error (recorded in the
+    /// db like any other stage failure) instead of stalling the chain.
+    pub fn with_stage_timeout(mut self, budget: std::time::Duration) -> Self {
+        self.stage_timeout = Some(budget);
+        self
+    }
+
+    /// Halt the chain once any role fails this many consecutive stages
+    /// (`run --stop-after-failures`); a success resets that role's streak.
+    pub fn with_stop_after_failures(mut self, n: usize) -> Self {
+        self.stop_after_failures = Some(n);
+        self
+    }
+
     pub fn with_git_snapshot(mut self, yes: bool) -> Self {
         self.git_snapshot = yes;
         self
@@ -281,7 +323,13 @@ impl<'a, E: Engine> Pipeline<'a, E> {
     pub async fn run(&mut self) -> Result<PipelineReport> {
         let mut report = PipelineReport::default();
         let started = Instant::now();
-        'outer: for iteration in 1..=self.iterations {
+        // `--only-iteration <n>` collapses the loop to the single iteration
+        // `n` (debugging aid); otherwise the full `1..=iterations` chain.
+        let chain = match self.only_iteration {
+            Some(n) => n..=n,
+            None => 1..=self.iterations,
+        };
+        'outer: for iteration in chain {
             if self.stopped() {
                 warn!(iteration, "stop requested; keeping committed state");
                 break;
@@ -350,11 +398,19 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                                     break 'outer;
                                 }
                             }
+                            if self.note_stage_outcome(one, out.ok) {
+                                warn!(iteration, role = %one, "stage failed repeatedly, stopping (--stop-after-failures)");
+                                break 'outer;
+                            }
                         }
                         Err(e) => {
                             report.stages_failed += 1;
                             warn!(iteration, role = %one, error = %e, "stage crashed");
                             if self.stop_on_error {
+                                break 'outer;
+                            }
+                            if self.note_stage_outcome(one, false) {
+                                warn!(iteration, role = %one, "stage crashed repeatedly, stopping (--stop-after-failures)");
                                 break 'outer;
                             }
                         }
@@ -386,7 +442,12 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                     // filter_map borrows it while the futures run).
                     let results = futures_util::future::join_all(futs).await;
                     let mut failed_here = false;
+                    let mut halted_here = false;
                     for (role, result) in started_roles.into_iter().zip(results) {
+                        let ok = match &result {
+                            Ok(out) => out.ok,
+                            Err(_) => false,
+                        };
                         match result {
                             Ok(out) => {
                                 self.emit(RunEvent::StageFinished {
@@ -409,6 +470,13 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                                 warn!(iteration, error = %e, "group stage crashed");
                             }
                         }
+                        if self.note_stage_outcome(&role, ok) {
+                            warn!(iteration, role = %role, "stage failed repeatedly, stopping (--stop-after-failures)");
+                            halted_here = true;
+                        }
+                    }
+                    if halted_here {
+                        break 'outer;
                     }
                     if failed_here && self.stop_on_error {
                         warn!(iteration, "group stage failed, stopping (--stop-on-error)");
@@ -416,7 +484,9 @@ impl<'a, E: Engine> Pipeline<'a, E> {
                     }
                 }
             }
-            report.iterations_run = iteration;
+            // Count completed iterations (not the iteration number) so
+            // `--only-iteration <n>` reports 1, not n.
+            report.iterations_run += 1;
             self.write_state_md()?;
             self.write_plan_md()?;
             if self.git_snapshot {
@@ -476,6 +546,33 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             info!(iteration, "iteration snapshot committed");
         }
         Ok(())
+    }
+
+    /// Track one stage outcome for the `--stop-after-failures` guard: a
+    /// success resets the role's streak, a failure extends it. Returns
+    /// `true` when the streak reached the configured limit and the chain
+    /// should halt (a crash-loop guard: one role failing repeatedly stops
+    /// the run instead of burning iterations).
+    fn note_stage_outcome(&mut self, role: &str, ok: bool) -> bool {
+        let Some(limit) = self.stop_after_failures else {
+            return false;
+        };
+        let streak = self.fail_streaks.entry(role.to_string()).or_default();
+        if ok {
+            *streak = 0;
+            return false;
+        }
+        *streak += 1;
+        if *streak >= limit {
+            warn!(
+                role,
+                streak = *streak,
+                limit,
+                "consecutive stage failures reached limit"
+            );
+            return true;
+        }
+        false
     }
 
     /// Roles flagged for skipping at this iteration (set by a previous stage
@@ -547,15 +644,29 @@ impl<'a, E: Engine> Pipeline<'a, E> {
         let mut attempt = 0;
         let last_err = loop {
             attempt += 1;
-            match engine
-                .complete(Completion {
-                    system: &system,
-                    user: &user,
-                    temperature: selection.and_then(|s| s.temperature),
-                    max_tokens: selection.and_then(|s| s.max_tokens),
-                })
-                .await
-            {
+            let call = engine.complete(Completion {
+                system: &system,
+                user: &user,
+                temperature: selection.and_then(|s| s.temperature),
+                max_tokens: selection.and_then(|s| s.max_tokens),
+            });
+            // `--stage-timeout`: bound each engine call so one hung agent
+            // cannot stall the whole chain. The timeout is recorded as a
+            // failure (error kind `timeout`) and is *not* retried — a hung
+            // engine stays hung.
+            let result = match self.stage_timeout {
+                Some(budget) => match tokio::time::timeout(budget, call).await {
+                    Ok(res) => res,
+                    Err(_) => {
+                        break anyhow!(
+                            "stage timed out after {}s (--stage-timeout)",
+                            budget.as_secs()
+                        )
+                    }
+                },
+                None => call.await,
+            };
+            match result {
                 Ok(out) => match AgentResult::parse(&out.text) {
                     Ok(result) => {
                         let usage = match (out.prompt_tokens, out.completion_tokens) {
@@ -1104,6 +1215,38 @@ stages = ["manager", "developer", "verifyer"]
         assert_eq!(report.stages_failed, 1);
         assert_eq!(db.all_runs().unwrap().len(), 1);
         assert_eq!(report.iterations_run, 0);
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn only_iteration_runs_just_that_iteration() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        let engine = registry(MockEngine::default());
+        let stages = vec![Stage::One("manager".into())];
+        // A 3-iteration chain collapsed to iteration 2 only: one stage runs,
+        // the run row and the state anchor land on iteration 2, and the
+        // report counts a single iteration (not 2).
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            3,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        )
+        .with_only_iteration(2);
+        let report = p.run().await.unwrap();
+        assert_eq!(report.iterations_run, 1);
+        assert_eq!(report.stages_ok, 1);
+        assert_eq!(engine.local().call_count(), 1);
+        let runs = db.all_runs().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].iteration, 2);
+        assert_eq!(db.state_iteration().unwrap(), Some(2));
         std::fs::remove_dir_all(&f.dir).ok();
     }
 

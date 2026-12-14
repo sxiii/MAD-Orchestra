@@ -492,7 +492,9 @@ fn prune_below_state_anchor_requires_force() {
     assert_eq!(value["state_iteration"].as_i64().unwrap(), 2, "{value}");
     assert!(!value["forced"].as_bool().unwrap());
 
-    // ...and --force overrides it (reported in the JSON as well).
+    // ...and --force overrides it (reported in the JSON as well). The
+    // cutoff stays at the anchor, so the anchored iteration survives and
+    // the anchor is kept (`state_reset` false).
     let out = db_cmd_extra(
         dir.path(),
         "prune",
@@ -507,18 +509,61 @@ fn prune_below_state_anchor_requires_force() {
         serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim()).unwrap();
     assert_eq!(value["state_iteration"].as_i64().unwrap(), 2, "{value}");
     assert!(value["forced"].as_bool().unwrap());
+    assert!(!value["state_reset"].as_bool().unwrap(), "{value}");
     let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
     assert_eq!(db.all_runs().unwrap().len(), 1, "only iter 3 survives");
+    assert_eq!(
+        db.state_iteration().unwrap(),
+        Some(2),
+        "the anchor survives a below-anchor prune"
+    );
 
-    // A prune strictly above the anchor is allowed without --force.
-    let out = db_cmd_extra(dir.path(), "prune", &["--older-than", "4"]);
+    // A prune past the anchor deletes the anchored iteration; the stale
+    // anchor is reset instead of lingering (even without --force, which the
+    // guard allows above the anchor).
+    {
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.set_state("iteration", "3").unwrap();
+        db.insert_run(4, 0, "manager", None, Ok(&ok), None).unwrap();
+    }
+    let out = db_cmd_extra(dir.path(), "prune", &["--older-than", "4", "--json"]);
     assert!(
         out.status.success(),
-        "prune above the anchor failed: {}",
+        "above-anchor prune failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let value: serde_json::Value =
+        serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim()).unwrap();
+    assert!(value["state_reset"].as_bool().unwrap(), "{value}");
     let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
     assert_eq!(db.all_runs().unwrap().len(), 0);
+    assert_eq!(
+        db.state_iteration().unwrap(),
+        None,
+        "the retired anchor must not linger in state"
+    );
+
+    // The dry run reports the anchor without resetting anything.
+    {
+        let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+        db.set_state("iteration", "1").unwrap();
+        db.insert_run(5, 0, "manager", None, Ok(&ok), None).unwrap();
+    }
+    let out = db_cmd_extra(
+        dir.path(),
+        "prune",
+        &["--older-than", "2", "--dry-run", "--json"],
+    );
+    assert!(out.status.success());
+    let value: serde_json::Value =
+        serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim()).unwrap();
+    assert!(!value["state_reset"].as_bool().unwrap(), "{value}");
+    let db = Db::open(&dir.path().join("orchestra.db")).unwrap();
+    assert_eq!(
+        db.state_iteration().unwrap(),
+        Some(1),
+        "a dry run must not touch state"
+    );
 
     // --force is rejected for non-prune actions.
     let out = db_cmd_extra(dir.path(), "vacuum", &["--force"]);

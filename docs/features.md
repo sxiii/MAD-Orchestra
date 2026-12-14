@@ -216,7 +216,10 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   (`## Runs`/`## Notes`/`## Scores` sections with the filtered entries as
   bullets, conflicts with `--json`); `show --summary` prints only
   per-section counts (runs ok/fail, notes, scores) for a quick health
-  glance.
+  glance; `show --compare <ITER_A> <ITER_B>` prints a side-by-side digest
+  of two iterations (run counts/failures, optional token totals, note
+  counts, per-role score deltas, per-role ok/FAIL/absent status) with a
+  matching `--json` shape (see [cli.md](cli.md)).
 - **Shell completions** — `mad-orchestra completions <shell>` prints a
   bash/zsh/fish completion script.
 - **Dry run** — `mad-orchestra run --dry-run` prints the resolved chain,
@@ -226,7 +229,10 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   instead of the secret, chain with per-role resolution, nodes, context
   budget, retry, agents on disk, and warnings). `run --print-config` dumps
   the fully resolved config (env/CLI overrides applied, `api_key` redacted)
-  as TOML for debugging env/monorepo setups.
+  as TOML for debugging env/monorepo setups. `run --only-iteration <n>`
+  executes exactly one iteration (re-run debugging) without rewinding or
+  replaying the chain; the iteration's skip flags and state anchor still
+  apply.
 - **DB maintenance** — `mad-orchestra db vacuum` reclaims free pages (reports
   file size before/after); `mad-orchestra db integrity-check` runs SQLite's
   `PRAGMA integrity_check` and exits non-zero if the database is unhealthy;

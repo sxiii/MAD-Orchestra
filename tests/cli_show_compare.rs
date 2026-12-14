@@ -130,4 +130,30 @@ fn compare_requires_exactly_two_iterations() {
     let dir = scaffold();
     let out = show_out(dir.path(), &["--compare", "1"]);
     assert!(!out.status.success(), "--compare 1 must be rejected");
+    let out = show_out(dir.path(), &["--compare", "1", "2", "3"]);
+    assert!(
+        !out.status.success(),
+        "--compare with three iterations must be rejected"
+    );
+}
+
+#[test]
+fn plain_show_works_without_compare() {
+    // Regression: the compare dispatch must not hijack plain `show`
+    // invocations (no `--compare` at all).
+    let dir = scaffold();
+    let out = show_out(dir.path(), &[]);
+    assert!(
+        out.status.success(),
+        "plain show failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = show_out(dir.path(), &["--json"]);
+    assert!(
+        out.status.success(),
+        "plain show --json failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(value.get("runs").is_some(), "{value}");
 }

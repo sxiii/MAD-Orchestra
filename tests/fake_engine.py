@@ -10,6 +10,7 @@ Usage:
 import json
 import os
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # Per-role canned AgentResults. The verifyer skips the developer on its
@@ -21,6 +22,10 @@ verifyer_count = 0
 # so the orchestrator records a failed stage instead of a result.
 #   FAKE_ENGINE_FAIL_ROLE=developer python3 tests/fake_engine.py
 FAIL_ROLES = {r for r in os.environ.get("FAKE_ENGINE_FAIL_ROLE", "").split(",") if r}
+
+# Optional per-request delay in seconds (e.g. 2) so tests can observe
+# mid-stage behavior (heartbeat liveness lines) without a real GPU.
+DELAY_SECS = float(os.environ.get("FAKE_ENGINE_DELAY", "0") or 0)
 
 def result_for(role: str) -> dict:
     if role == "manager":
@@ -72,6 +77,8 @@ class Handler(BaseHTTPRequestHandler):
             if f"You are the {r} agent" in sys_text:
                 role = r
                 break
+        if DELAY_SECS > 0:
+            time.sleep(DELAY_SECS)
         if role in FAIL_ROLES:
             # Failure injection: a plain 500 makes the engine client fail
             # the stage (recorded as a failed run, error_kind "engine").

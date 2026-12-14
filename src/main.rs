@@ -1712,9 +1712,13 @@ async fn cmd_run(
             let hub = events_hub
                 .get_or_insert_with(mad_orchestra::pipeline::EventHub::new)
                 .clone();
+            // Subscribe before spawning and move only the receiver: capturing
+            // the hub clone in the task would keep the broadcast sender alive
+            // after `drop(events_hub)`, so `recv()` never sees `Closed` and
+            // the `handle.await` below deadlocks.
+            let mut rx = hub.subscribe();
             Some(tokio::spawn(async move {
                 use tokio::sync::broadcast::error::RecvError;
-                let mut rx = hub.subscribe();
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(secs));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 let started = std::time::Instant::now();

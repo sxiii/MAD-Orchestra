@@ -598,6 +598,10 @@ enum Command {
         /// Path to project.toml, or a workspace directory containing one.
         #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
+        /// Emit a machine-readable `{workspace, removed, kept}` result
+        /// instead of the human-readable line.
+        #[arg(long)]
+        json: bool,
     },
     /// Maintain the project database: `vacuum` reclaims free pages,
     /// `integrity-check` runs SQLite's PRAGMA integrity_check, `stats` shows
@@ -607,16 +611,14 @@ enum Command {
     /// `prune --older-than <n>` / `prune --keep-latest <n>` drop old rows
     /// (`--dry-run` reports what it would drop without deleting; a prune
     /// below the `state` iteration anchor is refused without `--force`);
-    /// `--json` emits a machine-readable object for `stats`, `maintain`,
-    /// and `prune`.
+    /// `--json` emits a machine-readable object for every action.
     Db {
         /// Path to project.toml, or a workspace directory containing one.
         #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
         /// Maintenance action to perform.
         action: DbAction,
-        /// Emit JSON instead of the human-readable output (`db stats`,
-        /// `db maintain`, and `db prune` only).
+        /// Emit JSON instead of the human-readable output (every action).
         #[arg(long)]
         json: bool,
         /// Iteration cutoff for `prune` (one of the two cutoffs is required
@@ -1229,7 +1231,7 @@ async fn run(cli: Cli) -> Result<()> {
             state_only,
             generated_at: generated_at.as_deref(),
         }),
-        Command::Reset { project } => cmd_reset(&project),
+        Command::Reset { project, json } => cmd_reset(&project, json),
         Command::Db {
             project,
             action,
@@ -4245,16 +4247,6 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
     let verify = args.verify;
     let compress = args.compress;
     let rotate = args.rotate;
-    if json
-        && action != DbAction::Stats
-        && action != DbAction::Maintain
-        && action != DbAction::Prune
-        && action != DbAction::Backup
-    {
-        anyhow::bail!(
-            "--json is only supported for `db stats`/`db maintain`/`db prune`/`db backup`"
-        );
-    }
     if action == DbAction::Prune && older_than.is_none() && keep_latest.is_none() {
         anyhow::bail!("`db prune` requires --older-than <n> or --keep-latest <n>");
     }
@@ -4491,23 +4483,49 @@ fn cmd_db(args: &DbArgs<'_>) -> Result<()> {
             let before = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
             db.vacuum()?;
             let after = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
-            println!(
-                "vacuum complete ({} -> {} bytes)",
-                human_bytes(before),
-                human_bytes(after)
-            );
+            if json {
+                // Machine-readable result for cron jobs (parity with
+                // `db maintain --json`).
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "before_bytes": before,
+                        "after_bytes": after,
+                        "freed_bytes": before.saturating_sub(after),
+                    }))?
+                );
+            } else {
+                println!(
+                    "vacuum complete ({} -> {} bytes)",
+                    human_bytes(before),
+                    human_bytes(after)
+                );
+            }
         }
         DbAction::IntegrityCheck => {
             let result = db.integrity_check()?;
-            if result == "ok" {
-                println!("integrity check: ok");
-            } else {
+            if result != "ok" {
                 anyhow::bail!("integrity check reported problems: {result}");
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({"status": "ok"}))?
+                );
+            } else {
+                println!("integrity check: ok");
             }
         }
         DbAction::Analyze => {
             db.analyze()?;
-            println!("analyze complete (planner statistics refreshed)");
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({"status": "ok"}))?
+                );
+            } else {
+                println!("analyze complete (planner statistics refreshed)");
+            }
         }
         DbAction::Maintain => {
             let result = db.integrity_check()?;
@@ -4656,16 +4674,36 @@ fn human_bytes(bytes: u64) -> String {
     }
 }
 
-fn cmd_reset(project: &Path) -> Result<()> {
+fn cmd_reset(project: &Path, json: bool) -> Result<()> {
     let workspace = workspace_for(project)?;
+    let mut removed = Vec::new();
     for suffix in ["orchestra.db", "orchestra.db-wal", "orchestra.db-shm"] {
-        let _ = std::fs::remove_file(workspace.join(suffix));
+        let path = workspace.join(suffix);
+        if std::fs::remove_file(&path).is_ok() {
+            removed.push(suffix.to_string());
+        }
     }
-    let _ = std::fs::remove_file(workspace.join("STATE.md"));
-    println!(
-        "reset {} (db + STATE.md removed; PLAN.md kept)",
-        workspace.display()
-    );
+    let state = workspace.join("STATE.md");
+    if std::fs::remove_file(&state).is_ok() {
+        removed.push("STATE.md".to_string());
+    }
+    if json {
+        // Machine-readable result for automation: what was wiped, and the
+        // files deliberately kept (PLAN.md, agents/, project.toml).
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "workspace": workspace.display().to_string(),
+                "removed": removed,
+                "kept": ["PLAN.md"],
+            }))?
+        );
+    } else {
+        println!(
+            "reset {} (db + STATE.md removed; PLAN.md kept)",
+            workspace.display()
+        );
+    }
     Ok(())
 }
 

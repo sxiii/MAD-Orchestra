@@ -375,16 +375,80 @@ fn prune_keep_latest_keeps_newest_iterations() {
 }
 
 #[test]
-fn json_flag_rejected_for_non_stats_actions() {
+fn reset_json_reports_removed_and_kept() {
     let dir = scaffold();
+    // PLAN.md is kept by design; STATE.md/db get wiped.
+    std::fs::write(dir.path().join("PLAN.md"), "# plan\n").unwrap();
+    std::fs::write(dir.path().join("STATE.md"), "iteration = 1\n").unwrap();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_mad-orchestra"))
-        .args(["db", "vacuum", "--json", "--project"])
+        .args(["reset", "--json", "--project"])
         .arg(dir.path().join("project.toml"))
         .output()
-        .expect("running mad-orchestra db vacuum --json");
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("db stats"), "stderr: {stderr}");
+        .expect("running mad-orchestra reset --json");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let removed = value["removed"].as_array().unwrap();
+    assert!(
+        removed.contains(&serde_json::json!("orchestra.db")),
+        "{value}"
+    );
+    assert!(removed.contains(&serde_json::json!("STATE.md")), "{value}");
+    assert_eq!(value["kept"], serde_json::json!(["PLAN.md"]), "{value}");
+    assert!(dir.path().join("PLAN.md").exists());
+    assert!(!dir.path().join("STATE.md").exists());
+    assert!(!dir.path().join("orchestra.db").exists());
+}
+
+#[test]
+fn vacuum_json_reports_machine_readable_result() {
+    let dir = scaffold();
+    let out = db_cmd_extra(dir.path(), "vacuum", &["--json"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let before = value["before_bytes"].as_u64().unwrap();
+    let after = value["after_bytes"].as_u64().unwrap();
+    assert!(before > 0 && after > 0, "{value}");
+    assert_eq!(
+        value["freed_bytes"].as_u64().unwrap(),
+        before.saturating_sub(after)
+    );
+}
+
+#[test]
+fn integrity_check_json_reports_status_ok() {
+    let dir = scaffold();
+    let out = db_cmd_extra(dir.path(), "integrity-check", &["--json"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["status"], "ok", "{value}");
+}
+
+#[test]
+fn analyze_json_reports_status_ok() {
+    let dir = scaffold();
+    let out = db_cmd_extra(dir.path(), "analyze", &["--json"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["status"], "ok", "{value}");
+    // The text path still prints the human line (parity, no regression).
+    let text = db_cmd_str(dir.path(), "analyze");
+    assert!(text.contains("analyze complete"), "{text}");
 }
 
 #[test]
@@ -639,9 +703,6 @@ fn backup_json_reports_machine_readable_result() {
     );
     assert_eq!(value["dest"], serde_json::json!(copy));
     assert!(value["bytes"].as_u64().unwrap() > 0);
-    // --json stays rejected for actions without a machine-readable result.
-    let out = db_cmd_extra(dir.path(), "vacuum", &["--json"]);
-    assert!(!out.status.success(), "--json must be rejected for vacuum");
 }
 
 #[test]

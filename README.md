@@ -32,15 +32,15 @@ OpenAI-compatible endpoint) — resetting the context between every agent run.
 - **CLI inspection** — `show`, `runs`, `notes`, `scores` (filters, sorting,
   `--json` / `--markdown` / `--stats`), `export` (section/range/failed-only
   filters, reproducible stamps), `db` maintenance (`vacuum` / `prune` / `stats` /
-  `maintain`), `doctor` / `validate` preflight checks.
+  `maintain` — every action takes `--json`), `doctor` / `validate` preflight checks.
 - **Ops-friendly** — `--dry-run`, `--print-config`, `--quiet`, `--json-logs`,
   `run --json-summary <file|->` CI artifacts (stdout with `-`),
   `run --stop-file <path>` sentinel-file stop, `run --heartbeat <secs>`
   stderr liveness lines, `init --roles <a,b>` minimal scaffold,
   `show --summary --json` counts probe, `$MAD_PROJECT` env fallback
   for `--project`, `serve --probe-engine` startup
-  check, graceful SIGINT, shell completions (`completions --install`),
-  Docker/Coolify recipe.
+  check, `reset --json` wipe report, graceful SIGINT, shell completions
+  (`completions --install`), Docker/Coolify recipe.
 
 See [docs/features.md](docs/features.md) for the full annotated list.
 

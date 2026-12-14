@@ -278,15 +278,18 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   executes exactly one iteration (re-run debugging) without rewinding or
   replaying the chain; the iteration's skip flags and state anchor still
   apply.
-- **DB maintenance** — `mad-orchestra db vacuum` reclaims free pages (reports
-  file size before/after); `mad-orchestra db integrity-check` runs SQLite's
+- **DB maintenance** — every `db` action accepts `--json` for cron/automation.
+  `mad-orchestra db vacuum` reclaims free pages (reports
+  file size before/after; `--json` emits
+  `{"before_bytes", "after_bytes", "freed_bytes"}`); `mad-orchestra db integrity-check` runs SQLite's
   `PRAGMA integrity_check` and exits non-zero if the database is unhealthy;
   `mad-orchestra db stats` prints the db file size, per-table row counts, and
   page metrics (`page_count`, free/reclaimable pages — tells you whether a
   `vacuum` would help; `--json` emits a machine-readable object, including
   `wal_file_bytes`/`shm_file_bytes` for the `-wal`/`-shm` sidecars so a
   WAL-starvation check has a data source);
-  `mad-orchestra db analyze` refreshes SQLite's query-planner statistics;
+  `mad-orchestra db analyze` refreshes SQLite's query-planner statistics
+  (`--json` emits `{"status": "ok"}`);
   `mad-orchestra db maintain` bundles the full cleanup (integrity check,
   vacuum, analyze) and finishes with a stats summary (`--json` emits a
   machine-readable bundle summary for cron jobs); `mad-orchestra db prune`

@@ -4,6 +4,39 @@ Remaining work for MAD-Orchestra. Everything from the original list is done
 except the explicitly-deferred IaC layer; new items discovered along the way
 are listed at the bottom.
 
+## Done (2026-12-14, sixth session)
+
+- [x] `run --heartbeat` live e2e coverage — `tests/cli_heartbeat.rs` asserts
+      stage heartbeat lines hit stderr while a slow stage runs and that
+      elapsed advances, plus JSON-record mode (landed in 9afede2; this entry
+      closes the TODO item)
+- [x] `export --scores-fields <CSV>` — field projection for the `scores`
+      section, parity with `--runs-fields`/`--notes-fields` (valid fields
+      `id,iteration,role,score`; unknown fields rejected up front); unit test
+      `parse_scores_fields_validates_and_orders`, CLI tests
+      `export_scores_fields_projects_each_score` /
+      `export_scores_fields_rejects_unknown_field`
+- [x] `runs --last-failure --json --out <file>` — the last-failure digest now
+      honors `--out` like every other render mode (parent dirs created,
+      stdout stays empty); CLI test
+      `runs_last_failure_out_writes_json_to_file`
+- [x] `validate --out <file>` / `doctor --out <file>` — write the `--json`
+      check report to a file (requires `--json`; the report is written before
+      the exit-code gate, so CI still fails on problems); tests
+      `json_out_writes_report_to_file` (cli_validate) and
+      `json_out_writes_report_to_file_and_gates_exit_code` (cli_doctor)
+- [x] `db --json` for every action — `vacuum` emits
+  `{before_bytes, after_bytes, freed_bytes}`, `integrity-check` and `analyze`
+  emit `{status}` (integrity still exits non-zero on problems); the former
+  "--json only for stats/maintain/prune/backup" guard is gone; CLI tests
+  `vacuum_json_reports_machine_readable_result`,
+  `integrity_check_json_reports_status_ok`, `analyze_json_reports_status_ok`
+  (`tests/cli_db.rs`)
+- [x] `reset --json` — machine-readable `{workspace, removed, kept}` wipe
+  report (lists the db/sidecars/STATE.md files actually removed; PLAN.md
+  reported as kept); test `reset_json_reports_removed_and_kept`
+  (`tests/cli_db.rs`); docs updated (README, docs/features.md)
+
 ## Done (2026-12-14, fifth session)
 
 - [x] `show --summary --json` — machine-readable counts shape
@@ -1157,6 +1190,4 @@ with tests; the only open items left are the explicitly-deferred IaC layer.
 
 ## New ideas (not committed)
 
-- [ ] `run --heartbeat` live coverage — an e2e test with a deliberately slow
-      fake engine asserting at least one heartbeat line hits stderr (current
-      coverage is unit-level + flag-conflict only).
+(none open — add candidates here)

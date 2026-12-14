@@ -4,6 +4,29 @@ Remaining work for MAD-Orchestra. Everything from the original list is done
 except the explicitly-deferred IaC layer; new items discovered along the way
 are listed at the bottom.
 
+## Done (2026-12-14, fourth session)
+
+- [x] `serve` static-asset caching headers — every `--site` response now
+      carries a weak `ETag` (FNV-1a over the bytes) and `Cache-Control`
+      (`no-cache` for `index.html`, `public, max-age=3600` for assets);
+      `If-None-Match` with the current tag revalidates as a body-less 304 so
+      the built UI's assets stop refetching every load; api.rs
+      `site_etag`/`serve_site_file`, serve_site test
+      `serve_site_caching_headers_and_revalidation`
+- [x] `completions --install` — write the completion script to the standard
+      per-shell user location (`~/.local/share/bash-completion/completions/`,
+      `~/.local/share/zsh/site-functions/`, `~/.config/fish/completions/`;
+      parent dirs created, existing scripts replaced) instead of requiring a
+      manual pipe; bash/zsh/fish only, other shells get a clear error; tests
+      `install_writes_to_standard_home_locations` and
+      `install_rejects_powershell`
+- [x] `runs --out <file>` / `scores --out <file>` — write the `--json`
+      (incl. `--total`/`--stats --json`) or `--markdown` output to a file
+      (parent dirs created; requires `--json` or `--markdown`), parity with
+      `notes --out` / `show --out`; tests
+      `runs_out_writes_json_and_markdown_to_file` and
+      `scores_out_writes_json_to_file_and_requires_render_mode`
+
 ## Done (2026-12-14, third session)
 
 - [x] `run --stop-file <path>` — sentinel-file graceful stop: while the file
@@ -1093,9 +1116,12 @@ with tests; the only open items left are the explicitly-deferred IaC layer.
 
 ## New ideas (not committed)
 
-- [ ] `serve` static-asset caching headers — `--site` static files could
-      carry `Cache-Control`/`ETag` so the Leptos UI's hashed assets do not
-      refetch every load (small middleware on the site route only).
-- [ ] `completions --install` — write the completion script to the standard
-      per-shell location (`--install bash` etc.) instead of requiring the
-      user to pipe it somewhere by hand.
+- [ ] `show --summary --json` — machine-readable counts shape
+      (`{"runs_ok", "runs_failed", "notes", "scores"}`) instead of bailing on
+      `--summary` + `--json` (currently a conflict); small CI health probe.
+- [ ] `run --heartbeat <secs>` — a periodic liveness line on stderr while a
+      stage runs (stage, elapsed), for cron/systemd-watchdog logs of long
+      chains; `0` disables, default off.
+- [ ] `init --roles <a,b>` — scaffold only the named roles' `agents/` dirs
+      and `project.toml` chain instead of the full default set, for
+      minimal single-role experiments.

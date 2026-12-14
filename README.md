@@ -37,7 +37,8 @@ OpenAI-compatible endpoint) — resetting the context between every agent run.
   `run --json-summary <file|->` CI artifacts (stdout with `-`),
   `run --stop-file <path>` sentinel-file stop, `$MAD_PROJECT` env fallback
   for `--project`, `serve --probe-engine` startup
-  check, graceful SIGINT, shell completions, Docker/Coolify recipe.
+  check, graceful SIGINT, shell completions (`completions --install`),
+  Docker/Coolify recipe.
 
 See [docs/features.md](docs/features.md) for the full annotated list.
 

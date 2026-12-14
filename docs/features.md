@@ -265,7 +265,8 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   writes the `--json`/`--markdown` output to a file (parity with
   `notes --out`).
 - **Shell completions** — `mad-orchestra completions <shell>` prints a
-  bash/zsh/fish completion script.
+  bash/zsh/fish completion script; `--install` writes it straight to the
+  standard per-shell user location.
 - **Dry run** — `mad-orchestra run --dry-run` prints the resolved chain,
   agents, variants, and node assignments without touching the engine or
   database; useful for CI and config debugging; `--json` emits the same

@@ -2674,6 +2674,41 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn min_id_watermark_filters_notes_above_marker() {
+        let db = Db::open_memory().unwrap();
+        db.insert_notes(
+            1,
+            "manager",
+            &[Note {
+                to: "".into(),
+                body: "old".into(),
+            }],
+        )
+        .unwrap();
+        let watermark = db.max_note_id().unwrap();
+        db.insert_notes(
+            2,
+            "developer",
+            &[Note {
+                to: "".into(),
+                body: "new".into(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(db.max_note_id().unwrap(), watermark + 1);
+        let unread = db
+            .query_notes(&NoteFilter {
+                min_id: Some(watermark),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(unread.len(), 1, "{unread:?}");
+        assert_eq!(unread[0].body, "new");
+        // No marker: everything matches.
+        assert_eq!(db.query_notes(&NoteFilter::default()).unwrap().len(), 2);
+    }
+
     fn query_notes_filters() {
         let db = Db::open_memory().unwrap();
         db.insert_notes(

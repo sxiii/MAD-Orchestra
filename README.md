@@ -35,7 +35,8 @@ OpenAI-compatible endpoint) — resetting the context between every agent run.
   `maintain`), `doctor` / `validate` preflight checks.
 - **Ops-friendly** — `--dry-run`, `--print-config`, `--quiet`, `--json-logs`,
   `run --json-summary <file|->` CI artifacts (stdout with `-`),
-  `serve --probe-engine` startup
+  `run --stop-file <path>` sentinel-file stop, `$MAD_PROJECT` env fallback
+  for `--project`, `serve --probe-engine` startup
   check, graceful SIGINT, shell completions, Docker/Coolify recipe.
 
 See [docs/features.md](docs/features.md) for the full annotated list.

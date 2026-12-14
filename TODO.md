@@ -4,6 +4,27 @@ Remaining work for MAD-Orchestra. Everything from the original list is done
 except the explicitly-deferred IaC layer; new items discovered along the way
 are listed at the bottom.
 
+## Done (2026-12-14, third session)
+
+- [x] `run --stop-file <path>` — sentinel-file graceful stop: while the file
+      exists the chain halts at the next stage/iteration boundary like SIGINT
+      (committed state kept); `Pipeline::with_stop_file`, `stopped()` checks
+      the path, a startup warning fires when the sentinel already exists;
+      unit test `stop_file_halts_at_the_next_boundary`
+- [x] `MAD_PROJECT` env fallback for `--project` — all 12 `--project` args
+      gained `env = "MAD_PROJECT"` (clap `env` feature); an explicit flag
+      still wins; tests `mad_project_env_feeds_project_arg` and
+      `mad_project_env_overrides_default_not_explicit_flag`
+- [x] `init --force` — refreshes the template `AGENT.md` stubs, the
+      `default` variant stub, and `project.toml` over existing files (custom
+      variants and other files are never touched); test
+      `init_force_refreshes_templates_but_keeps_custom_variants`
+- [x] `show --out <file>` — write the `--json`/`--markdown`/`--compare`
+      output to a file (parent dirs created; requires `--json` or
+      `--markdown`, parity with `notes --out`); tests
+      `show_json_out_writes_file_and_requires_render_mode` and
+      `show_markdown_out_writes_file` (`tests/cli_ergonomics.rs`)
+
 ## Done (2026-12-14, second session)
 
 Full pass over the remaining "New ideas" list — everything below landed
@@ -1072,20 +1093,6 @@ with tests; the only open items left are the explicitly-deferred IaC layer.
 
 ## New ideas (not committed)
 
-- [ ] `run --stop-file <path>` — sentinel-file graceful stop: when the file
-      exists the chain halts at the next stage/iteration boundary like
-      SIGINT (committed state kept); works where signals are awkward
-      (containers, remote hosts). Pipeline `stopped()` checks the path.
-- [ ] `MAD_PROJECT` env fallback for `--project` — every subcommand's
-      `--project` gains `env = "MAD_PROJECT"` so CI matrices can point the
-      whole CLI at a workspace without repeating the flag (explicit flag
-      still wins).
-- [ ] `init --force` — overwrite existing `AGENT.md`, variant stubs, and
-      `project.toml` template instead of skipping existing files (re-scaffold
-      after a template update).
-- [ ] `show --out <file>` — write the `--json`/`--markdown` output to a file
-      (parity with `notes --out` / `runs --out`; requires `--json` or
-      `--markdown`, parent dirs created).
 - [ ] `serve` static-asset caching headers — `--site` static files could
       carry `Cache-Control`/`ETag` so the Leptos UI's hashed assets do not
       refetch every load (small middleware on the site route only).

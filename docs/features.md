@@ -63,7 +63,11 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   and `run --json-events <file|->` tees the pipeline lifecycle stream
   (iteration/stage start/finish, one JSON object per line with its sequence
   id) to a file for post-hoc stage-timing analysis without a live SSE
-  subscriber.
+  subscriber; `run --stop-file <path>` halts the chain gracefully (like
+  SIGINT, committed state kept) while that sentinel file exists — a stop
+  mechanism where signals are awkward (containers, remote hosts). Every
+  subcommand's `--project` also reads `$MAD_PROJECT` when the flag is
+  omitted (explicit flag wins) — handy for CI matrices and monorepos.
 - **Iteration snapshots** — `[snapshot] git = true` commits PLAN.md/STATE.md
   after each iteration when the workspace is a git repo (best-effort);
   `doctor` warns when the flag is set but the workspace isn't a git repo
@@ -257,7 +261,9 @@ Full CLI/API behavior: run `mad-orchestra --help`, `serve` flags, or the
   glance; `show --compare <ITER_A> <ITER_B>` prints a side-by-side digest
   of two iterations (run counts/failures, optional token totals, note
   counts, per-role score deltas, per-role ok/FAIL/absent status) with a
-  matching `--json` shape (see [cli.md](cli.md)).
+  matching `--json` shape (see [cli.md](cli.md)); `show --out <file>`
+  writes the `--json`/`--markdown` output to a file (parity with
+  `notes --out`).
 - **Shell completions** — `mad-orchestra completions <shell>` prints a
   bash/zsh/fish completion script.
 - **Dry run** — `mad-orchestra run --dry-run` prints the resolved chain,

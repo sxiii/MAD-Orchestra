@@ -170,6 +170,10 @@ pub struct Pipeline<'a, E: Engine> {
     /// Set by the SIGINT handler; the pipeline finishes the current stage and
     /// then stops with all committed state intact.
     stop_flag: Option<Arc<AtomicBool>>,
+    /// `run --stop-file <path>`: sentinel file — while it exists, the
+    /// pipeline stops at the next stage/iteration boundary like SIGINT
+    /// (committed state kept). Checked in [`Self::stopped`].
+    stop_file: Option<PathBuf>,
     /// Halt the whole pipeline on the first failed stage (debugging aid).
     stop_on_error: bool,
     /// Wall-clock budget (`run --max-runtime`); the chain stops once the
@@ -235,6 +239,7 @@ impl<'a, E: Engine> Pipeline<'a, E> {
             context_cfg,
             retry,
             stop_flag: None,
+            stop_file: None,
             stop_on_error: false,
             max_runtime: None,
             git_snapshot: false,
@@ -265,6 +270,13 @@ impl<'a, E: Engine> Pipeline<'a, E> {
     /// finishes, committed state is kept).
     pub fn with_stop_flag(mut self, flag: Arc<AtomicBool>) -> Self {
         self.stop_flag = Some(flag);
+        self
+    }
+
+    /// Register the `--stop-file` sentinel: while the file exists, the chain
+    /// halts at the next stage/iteration boundary (graceful, like SIGINT).
+    pub fn with_stop_file(mut self, path: PathBuf) -> Self {
+        self.stop_file = Some(path);
         self
     }
 
@@ -340,11 +352,16 @@ impl<'a, E: Engine> Pipeline<'a, E> {
         self
     }
 
-    /// True when a stop was requested (SIGINT handler set the flag).
+    /// True when a stop was requested (SIGINT handler set the flag, or the
+    /// `--stop-file` sentinel exists).
     fn stopped(&self) -> bool {
         self.stop_flag
             .as_ref()
             .is_some_and(|f| f.load(Ordering::Relaxed))
+            || self
+                .stop_file
+                .as_ref()
+                .is_some_and(|p| p.try_exists().unwrap_or(false))
     }
 
     /// True when the `--max-runtime` wall-clock budget is exhausted.
@@ -1523,6 +1540,39 @@ stages = ["manager", "developer", "verifyer"]
         // Committed state survived the graceful stop.
         assert_eq!(db.all_runs().unwrap().len(), 1);
         assert!(f.dir.join("STATE.md").exists());
+        std::fs::remove_dir_all(&f.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn stop_file_halts_at_the_next_boundary() {
+        let f = fixture();
+        let db = Db::open_memory().unwrap();
+        // The sentinel already exists: the chain stops at the first
+        // iteration boundary, before any stage runs (graceful, like SIGINT).
+        let stop_file = f.dir.join("STOP");
+        std::fs::write(&stop_file, "").unwrap();
+        let engine = registry(MockEngine::with_responses(vec![result_json("a")]));
+        let stages = vec![Stage::One("manager".into())];
+        let mut p = Pipeline::new(
+            &db,
+            &engine,
+            &f.store,
+            empty_sel(),
+            &stages,
+            3,
+            f.dir.clone(),
+            ContextConfig::default(),
+            no_retry(),
+        )
+        .with_stop_file(stop_file.clone());
+        let report = p.run().await.unwrap();
+        assert_eq!(report.stages_ok, 0);
+        assert_eq!(report.iterations_run, 0);
+        assert_eq!(engine.local().call_count(), 0);
+        assert!(db.all_runs().unwrap().is_empty());
+        // Removing the sentinel would let the next invocation proceed.
+        std::fs::remove_file(&stop_file).unwrap();
+        assert!(!stop_file.exists());
         std::fs::remove_dir_all(&f.dir).ok();
     }
 

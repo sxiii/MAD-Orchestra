@@ -1072,5 +1072,23 @@ with tests; the only open items left are the explicitly-deferred IaC layer.
 
 ## New ideas (not committed)
 
-(none — every idea from this list landed in the 2026-12-14 sessions; new
-discoveries go here.)
+- [ ] `run --stop-file <path>` — sentinel-file graceful stop: when the file
+      exists the chain halts at the next stage/iteration boundary like
+      SIGINT (committed state kept); works where signals are awkward
+      (containers, remote hosts). Pipeline `stopped()` checks the path.
+- [ ] `MAD_PROJECT` env fallback for `--project` — every subcommand's
+      `--project` gains `env = "MAD_PROJECT"` so CI matrices can point the
+      whole CLI at a workspace without repeating the flag (explicit flag
+      still wins).
+- [ ] `init --force` — overwrite existing `AGENT.md`, variant stubs, and
+      `project.toml` template instead of skipping existing files (re-scaffold
+      after a template update).
+- [ ] `show --out <file>` — write the `--json`/`--markdown` output to a file
+      (parity with `notes --out` / `runs --out`; requires `--json` or
+      `--markdown`, parent dirs created).
+- [ ] `serve` static-asset caching headers — `--site` static files could
+      carry `Cache-Control`/`ETag` so the Leptos UI's hashed assets do not
+      refetch every load (small middleware on the site route only).
+- [ ] `completions --install` — write the completion script to the standard
+      per-shell location (`--install bash` etc.) instead of requiring the
+      user to pipe it somewhere by hand.

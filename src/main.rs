@@ -61,7 +61,7 @@ enum Command {
     /// Run the chain for the given project.
     Run {
         /// Path to project.toml, or a workspace directory containing one.
-        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
         /// Override model base URL (e.g. http://127.0.0.1:8080/v1).
         #[arg(long)]
@@ -174,17 +174,28 @@ enum Command {
         /// subscriber; `-` writes to stdout.
         #[arg(long, value_name = "FILE")]
         json_events: Option<PathBuf>,
+        /// Stop the chain gracefully when this sentinel file exists (checked
+        /// at stage/iteration boundaries, committed state kept) — a stop
+        /// mechanism where signals are awkward (containers, remote hosts);
+        /// `touch` the file to request the stop, remove it to cancel.
+        #[arg(long, value_name = "PATH", conflicts_with = "dry_run")]
+        stop_file: Option<PathBuf>,
     },
     /// Scaffold an agents/ directory and project.toml template.
     Init {
         /// Target directory.
         #[arg(default_value = ".")]
         dir: PathBuf,
+        /// Overwrite existing `AGENT.md`, variant stubs, and `project.toml`
+        /// template files instead of skipping them (re-scaffold after a
+        /// template update; custom files are never touched).
+        #[arg(long)]
+        force: bool,
     },
     /// Print runs, notes, and scores from the project database.
     Show {
         /// Path to project.toml, or a workspace directory containing one.
-        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
         /// Append per-run token usage (prompt/completion) and a total line.
         #[arg(long)]
@@ -241,11 +252,16 @@ enum Command {
             ]
         )]
         compare: Vec<u32>,
+        /// Write the `--json` or `--markdown` output to this file (missing
+        /// parent directories are created) instead of stdout — parity with
+        /// `notes --out`; requires `--json` or `--markdown`.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
     },
     /// List notes from the project database (read-only).
     Notes {
         /// Path to project.toml, or a workspace directory containing one.
-        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
         /// Only notes addressed to this role (broadcasts included).
         #[arg(long)]
@@ -310,7 +326,7 @@ enum Command {
     /// List runs from the project database (read-only).
     Runs {
         /// Path to project.toml, or a workspace directory containing one.
-        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
         /// Only runs of this role.
         #[arg(long)]
@@ -402,7 +418,7 @@ enum Command {
     /// List scores from the project database (read-only).
     Scores {
         /// Path to project.toml, or a workspace directory containing one.
-        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
         /// Only scores of this role.
         #[arg(long)]
@@ -455,7 +471,7 @@ enum Command {
     /// Dump runs, notes, and scores as JSON (for external tooling).
     Export {
         /// Path to project.toml, or a workspace directory containing one.
-        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
         /// Pretty-printed JSON (the default).
         #[arg(long, conflicts_with = "compact")]
@@ -552,7 +568,7 @@ enum Command {
     /// Wipe the database and STATE.md for a fresh run (PLAN.md is kept).
     Reset {
         /// Path to project.toml, or a workspace directory containing one.
-        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
     },
     /// Maintain the project database: `vacuum` reclaims free pages,
@@ -567,7 +583,7 @@ enum Command {
     /// and `prune`.
     Db {
         /// Path to project.toml, or a workspace directory containing one.
-        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
         /// Maintenance action to perform.
         action: DbAction,
@@ -618,7 +634,7 @@ enum Command {
     /// Validate project.toml only (parse + lint; no agents/, db, or engine).
     Validate {
         /// Path to project.toml, or a workspace directory containing one.
-        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
         /// Emit a machine-readable JSON check report.
         #[arg(long)]
@@ -634,7 +650,7 @@ enum Command {
     /// `show` chain in one command.
     Status {
         /// Path to project.toml, or a workspace directory containing one.
-        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
         /// Skip the engine reachability probe.
         #[arg(long)]
@@ -645,7 +661,7 @@ enum Command {
     },
     Doctor {
         /// Path to project.toml, or a workspace directory containing one.
-        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
         /// Skip the engine reachability probe.
         #[arg(long)]
@@ -671,7 +687,7 @@ enum Command {
     /// loopback only — use e.g. `0.0.0.0:7878` to expose on all interfaces.
     Serve {
         /// Path to project.toml, or a workspace directory containing one.
-        #[arg(long, default_value = "project.toml", value_parser = project_path_arg)]
+        #[arg(long, default_value = "project.toml", value_parser = project_path_arg, env = "MAD_PROJECT")]
         project: PathBuf,
         /// Bind address as `host:port` (default loopback-only).
         #[arg(long, default_value = "127.0.0.1:7878")]
@@ -905,6 +921,7 @@ async fn run(cli: Cli) -> Result<()> {
             label,
             resume,
             json_events,
+            stop_file,
             ..
         } => {
             if dry_run {
@@ -943,11 +960,12 @@ async fn run(cli: Cli) -> Result<()> {
                     label.as_deref(),
                     resume,
                     json_events.as_deref(),
+                    stop_file,
                 )
                 .await
             }
         }
-        Command::Init { dir } => cmd_init(&dir),
+        Command::Init { dir, force } => cmd_init(&dir, force),
         Command::Show {
             project,
             tokens,
@@ -960,6 +978,7 @@ async fn run(cli: Cli) -> Result<()> {
             since,
             until,
             compare,
+            out,
         } => {
             // `--compare` is optional: absent (None), exactly two
             // iterations (the pair), or anything else is a usage error.
@@ -984,6 +1003,7 @@ async fn run(cli: Cli) -> Result<()> {
                     since,
                     until,
                     compare,
+                    out: out.as_deref(),
                 },
             )
         }
@@ -1403,6 +1423,7 @@ async fn cmd_run(
     label: Option<&str>,
     resume: bool,
     json_events: Option<&Path>,
+    stop_file: Option<PathBuf>,
 ) -> Result<()> {
     use mad_orchestra::{
         config::AgentStore, engine::EngineRegistry, pipeline::ensure_plan_md, Db, Pipeline,
@@ -1522,9 +1543,22 @@ async fn cmd_run(
         cfg.retry.clone(),
     )
     .with_stop_flag(stop_flag)
-    .with_stop_on_error(stop_on_error)
-    .with_prompt_dump(prompt_dump.map(|p| p.to_path_buf()))
-    .with_git_snapshot(cfg.snapshot.git && !no_snapshot);
+    .with_stop_on_error(stop_on_error);
+    let pipeline = if let Some(path) = stop_file {
+        if path.try_exists().unwrap_or(false) {
+            tracing::warn!(
+                "stop-file {} already exists — the chain will stop at the \
+                 next stage boundary",
+                path.display()
+            );
+        }
+        pipeline.with_stop_file(path)
+    } else {
+        pipeline
+    };
+    let pipeline = pipeline
+        .with_prompt_dump(prompt_dump.map(|p| p.to_path_buf()))
+        .with_git_snapshot(cfg.snapshot.git && !no_snapshot);
     let pipeline = if let Some(secs) = stage_timeout {
         pipeline.with_stage_timeout(std::time::Duration::from_secs(secs))
     } else {
@@ -2024,7 +2058,7 @@ fn resume_preview(
     }))
 }
 
-fn cmd_init(dir: &Path) -> Result<()> {
+fn cmd_init(dir: &Path, force: bool) -> Result<()> {
     let agents = dir.join("agents");
     let defaults: [(&str, &str); 5] = [
         (
@@ -2044,15 +2078,19 @@ fn cmd_init(dir: &Path) -> Result<()> {
         std::fs::create_dir_all(role_dir.join("variants"))
             .with_context(|| format!("creating {}", role_dir.display()))?;
         let agent_md = role_dir.join("AGENT.md");
-        if !agent_md.exists() {
+        // `--force` refreshes the template AGENT.md stubs; custom files
+        // outside the scaffold set are never touched.
+        if !agent_md.exists() || force {
             std::fs::write(&agent_md, format!("# {role}\n\n{desc}\n"))?;
         }
         let variants = role_dir.join("variants");
-        if variants
+        let variants_empty = variants
             .read_dir()
             .map(|mut d| d.next().is_none())
-            .unwrap_or(true)
-        {
+            .unwrap_or(true);
+        // Write the `default` variant stub when the dir is empty, or when
+        // `--force` and the stub already exists (custom variants stay).
+        if variants_empty || (force && variants.join("default.md").exists()) {
             std::fs::write(
                 variants.join("default.md"),
                 format!("Work as the {role}. Be precise and terse.\n"),
@@ -2060,7 +2098,7 @@ fn cmd_init(dir: &Path) -> Result<()> {
         }
     }
     let toml_path = dir.join("project.toml");
-    if !toml_path.exists() {
+    if !toml_path.exists() || force {
         std::fs::write(
             &toml_path,
             r#"[model]
@@ -2106,6 +2144,8 @@ struct ShowArgs<'a> {
     until: Option<u32>,
     /// `Some([a, b])` selects `show --compare a b` (side-by-side digest).
     compare: Option<[u32; 2]>,
+    /// `--out <file>`: write the `--json`/`--markdown` output to this file.
+    out: Option<&'a Path>,
 }
 
 /// `true` when a record's iteration falls inside the `--since`/`--until`
@@ -2305,6 +2345,9 @@ fn show_compare(
 }
 
 fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
+    if args.out.is_some() && !args.json && !args.markdown {
+        anyhow::bail!("--out requires --json or --markdown");
+    }
     let db = mad_orchestra::Db::open(&db_path_best_effort(project)?)?;
     if let Some([iter_a, iter_b]) = args.compare {
         // Side-by-side digest of two iterations (no other filters apply —
@@ -2331,8 +2374,14 @@ fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
         };
         let a = slice_for(iter_a)?;
         let b = slice_for(iter_b)?;
-        print!("{}", show_compare(&a, &b, args.tokens, args.json)?);
-        return Ok(());
+        let text = show_compare(&a, &b, args.tokens, args.json)?;
+        return match args.out {
+            Some(path) => write_export_out(Some(path), &text),
+            None => {
+                print!("{text}");
+                Ok(())
+            }
+        };
     }
     if args.json {
         // Machine-readable overview: same shape as `export` (runs, notes,
@@ -2406,8 +2455,8 @@ fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
                 obj.insert(section.into(), serde_json::Value::Array(kept));
             }
         }
-        println!("{}", serde_json::to_string_pretty(&value)?);
-        return Ok(());
+        let text = serde_json::to_string_pretty(&value)?;
+        return write_export_out(args.out, &text);
     }
     if args.markdown || args.summary || args.stats {
         // Same filtering as the text overview, rendered as a digest,
@@ -2447,7 +2496,14 @@ fn cmd_show(project: &Path, args: &ShowArgs<'_>) -> Result<()> {
         } else if args.summary {
             print!("{}", show_summary(&runs, &notes, &scores));
         } else {
-            print!("{}", show_markdown(&runs, &notes, &scores, args.tokens));
+            let text = show_markdown(&runs, &notes, &scores, args.tokens);
+            return match args.out {
+                Some(path) => write_export_out(Some(path), &text),
+                None => {
+                    print!("{text}");
+                    Ok(())
+                }
+            };
         }
         return Ok(());
     }
